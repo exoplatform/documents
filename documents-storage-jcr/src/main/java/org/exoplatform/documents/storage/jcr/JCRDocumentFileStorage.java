@@ -72,6 +72,7 @@ import org.exoplatform.documents.storage.jcr.search.DocumentPagedTextExtractor;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
 import org.exoplatform.documents.storage.jcr.util.ContentSource;
+import org.exoplatform.documents.storage.jcr.util.DocumentNodeDescriber;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.JCRSQLUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeNameUtil;
@@ -4781,10 +4782,81 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       Session session = sessionProvider.getSession(manageableRepository.getConfiguration().getDefaultWorkspaceName(),
                                                    manageableRepository);
       Node node = getUserNodeByIdentifier(session, nodeId, aclUserIdentity);
-      return node != null && JCRDocumentsUtil.hasEditPermission(session, node);
+      if (node == null) {
+        LOG.debug("No document {} readable by the user, so no edit permission", nodeId);
+        return false;
+      }
+      return JCRDocumentsUtil.hasEditPermission(session, node);
     } catch (Exception e) {
-      LOG.error("Error while checking edit permissions on document {}", nodeId, e);
+      LOG.warn("Error while checking edit permissions on document {}", nodeId, e);
       return false;
+    } finally {
+      if (sessionProvider != null) {
+        sessionProvider.close();
+      }
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<String, Boolean> getDocumentAccess(Collection<String> ids, Identity aclIdentity) {
+    SessionProvider sessionProvider = null;
+    try {
+      ManageableRepository repository = repositoryService.getCurrentRepository();
+      sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
+      Session session = sessionProvider.getSession(COLLABORATION, repository);
+      return withoutHiddenInTrash((ExtendedSession) session,
+                                  DocumentNodeDescriber.getAccess((ExtendedSession) session, ids),
+                                  aclIdentity);
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Error reading the access of a user to " + ids.size() + " documents", e);
+    } finally {
+      if (sessionProvider != null) {
+        sessionProvider.close();
+      }
+    }
+  }
+
+  /**
+   * Leaves out of a batch access answer each node in the trash, as the reads by
+   * identifier answer it as missing: only the platform administrators read it
+   * until it is restored, though a session its own permissions let read it, its
+   * owner's or a collaborator's, still reads it. A node gone or no longer
+   * readable since the first read is left out too.
+   */
+  private Map<String, Boolean> withoutHiddenInTrash(ExtendedSession session,
+                                                    Map<String, Boolean> access,
+                                                    Identity aclIdentity) throws RepositoryException {
+    Iterator<String> ids = access.keySet().iterator();
+    while (ids.hasNext()) {
+      Node node;
+      try {
+        node = session.getNodeByIdentifier(ids.next());
+      } catch (ItemNotFoundException | AccessDeniedException e) {
+        node = null;
+      }
+      if (node == null || isHiddenInTrash(node, aclIdentity)) {
+        ids.remove();
+      }
+    }
+    return access;
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<String, DocumentNodeInfo> describeNodes(Collection<String> ids) {
+    SessionProvider sessionProvider = null;
+    try {
+      ManageableRepository repository = repositoryService.getCurrentRepository();
+      sessionProvider = SessionProvider.createSystemProvider();
+      Session session = sessionProvider.getSession(COLLABORATION, repository);
+      return DocumentNodeDescriber.describe((ExtendedSession) session, ids, spaceService);
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Error describing " + ids.size() + " nodes", e);
     } finally {
       if (sessionProvider != null) {
         sessionProvider.close();
