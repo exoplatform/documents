@@ -72,6 +72,7 @@ import org.exoplatform.documents.storage.jcr.search.DocumentPagedTextExtractor;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
 import org.exoplatform.documents.storage.jcr.util.ContentSource;
+import org.exoplatform.documents.storage.jcr.util.DocumentNodeDescriber;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.JCRSQLUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeNameUtil;
@@ -4780,10 +4781,54 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       Session session = sessionProvider.getSession(manageableRepository.getConfiguration().getDefaultWorkspaceName(),
                                                    manageableRepository);
       Node node = getUserNodeByIdentifier(session, nodeId, aclUserIdentity);
-      return node != null && JCRDocumentsUtil.hasEditPermission(session, node);
+      if (node == null) {
+        LOG.debug("No document {} readable by the user, so no edit permission", nodeId);
+        return false;
+      }
+      return JCRDocumentsUtil.hasEditPermission(session, node);
     } catch (Exception e) {
-      LOG.error("Error while checking edit permissions on document {}", nodeId, e);
+      LOG.warn("Error while checking edit permissions on document {}", nodeId, e);
       return false;
+    } finally {
+      if (sessionProvider != null) {
+        sessionProvider.close();
+      }
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<String, Boolean> getDocumentAccess(Collection<String> ids, Identity aclIdentity) {
+    SessionProvider sessionProvider = null;
+    try {
+      ManageableRepository repository = repositoryService.getCurrentRepository();
+      sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
+      Session session = sessionProvider.getSession(COLLABORATION, repository);
+      return DocumentNodeDescriber.getAccess((ExtendedSession) session, ids);
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Error reading the access of a user to " + ids.size() + " documents", e);
+    } finally {
+      if (sessionProvider != null) {
+        sessionProvider.close();
+      }
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<String, DocumentNodeInfo> describeNodes(Collection<String> ids) {
+    SessionProvider sessionProvider = null;
+    try {
+      ManageableRepository repository = repositoryService.getCurrentRepository();
+      sessionProvider = SessionProvider.createSystemProvider();
+      Session session = sessionProvider.getSession(COLLABORATION, repository);
+      return DocumentNodeDescriber.describe((ExtendedSession) session, ids, spaceService);
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Error describing " + ids.size() + " nodes", e);
     } finally {
       if (sessionProvider != null) {
         sessionProvider.close();
