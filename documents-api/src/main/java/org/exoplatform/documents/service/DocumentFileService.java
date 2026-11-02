@@ -575,8 +575,9 @@ public interface DocumentFileService {
    *         is a node in the trash, itself or under a trashed folder, for every
    *         user but a platform administrator, even when the user's session
    *         reads it
-   * @throws IllegalStateException when the repository fails, never read as a
-   *           refusal
+   * @throws IllegalStateException when the repository fails reading a node,
+   *           never read as a refusal; a failure of the edit check reads as
+   *           read only, never as an edit
    */
   default Map<String, Boolean> getDocumentAccess(Collection<String> ids,
                                                  org.exoplatform.services.security.Identity aclIdentity) {
