@@ -353,7 +353,8 @@ public class EntityBuilder {
    * {@link DocumentFileService#getCollaborators(NodePermission, org.exoplatform.services.security.Identity)}
    * returns for the caller, the service deciding which entries of the node's
    * access the caller may see. The access flags and the visibility are computed
-   * from the whole list of entries, whatever the caller sees of it.
+   * from the whole list of entries, whatever the caller sees of it. The entity also
+   * tells whether the node has a public link.
    *
    * @param documentFileService the documents service
    * @param node the node whose access is built, holding the access computed for
@@ -418,7 +419,13 @@ public class EntityBuilder {
     } else {
       visibilityChoice = Visibility.SPECIFIC_COLLABORATOR.name();
     }
-    return new NodePermissionEntity(nodePermission.isCanAccess(),nodePermission.isCanEdit(),nodePermission.isCanDelete(), allCanEdit, visibilityChoice, new ArrayList<>(map.values()));
+    return new NodePermissionEntity(nodePermission.isCanAccess(),
+                                    nodePermission.isCanEdit(),
+                                    nodePermission.isCanDelete(),
+                                    allCanEdit,
+                                    visibilityChoice,
+                                    new ArrayList<>(map.values()),
+                                    hasPublicAccessLink);
   }
 
   /**
