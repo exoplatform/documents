@@ -38,7 +38,10 @@ import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
+import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.listener.ListenerService;
+import org.exoplatform.social.core.manager.IdentityManager;
+import org.exoplatform.social.core.space.spi.SpaceService;
 
 /**
  * The statement that selects the items a user trashed is run by the
@@ -171,7 +174,13 @@ class TrashStorageImplQueryTest {
     InitParams params = new InitParams();
     params.addParameter(valueParam("trashWorkspace", workspace()));
     params.addParameter(valueParam("trashHomeNodePath", home));
-    return new TrashStorageImpl(repositoryService, mock(SessionProviderService.class), mock(ListenerService.class), params);
+    return new TrashStorageImpl(repositoryService,
+                                mock(SessionProviderService.class),
+                                mock(ListenerService.class),
+                                mock(NodeHierarchyCreator.class),
+                                mock(IdentityManager.class),
+                                mock(SpaceService.class),
+                                params);
   }
 
   private static ValueParam valueParam(String name, String value) {
