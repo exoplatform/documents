@@ -247,6 +247,17 @@ export function canManageAccess(file) {
 }
 
 /**
+ * Tells whether the space of a node keeps the viewer, who may edit it, from
+ * changing its access: the action is then shown disabled, with the reason.
+ *
+ * @param {object} file the listed file or folder
+ * @returns {boolean} true when Manage access is refused by the space
+ */
+export function isAccessManagementLimited(file) {
+  return file?.acl?.canManageAccess === false;
+}
+
+/**
  * Opens Manage access for a node, when the viewer may still change its
  * access, and tells the analytics which view it was opened from.
  *
@@ -256,7 +267,7 @@ export function canManageAccess(file) {
  * @returns {void}
  */
 export function openManageAccess(root, file, view) {
-  if (!canManageAccess(file)) {
+  if (!canManageAccess(file) || isAccessManagementLimited(file)) {
     return;
   }
   root.$emit('open-visibility-drawer', file);
