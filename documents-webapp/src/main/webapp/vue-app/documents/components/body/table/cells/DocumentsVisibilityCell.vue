@@ -5,7 +5,8 @@
         <v-btn
           class="visibility-btn"
           :class="btnClass"
-          :aria-label="$shareDocumentSuspended ? shareDocumentSuspendedLabel : icon.title"
+          :aria-label="tooltipLabel"
+          :aria-disabled="accessManagementLimited ? 'true' : null"
           icon
           v-on="on"
           @click="changeVisibility">
@@ -17,7 +18,7 @@
           </v-icon>
         </v-btn>
       </template>
-      <span class="center">{{ $shareDocumentSuspended ? shareDocumentSuspendedLabel : icon.title }}</span>
+      <span class="center">{{ tooltipLabel }}</span>
     </v-tooltip>
   </div>
 </template>
@@ -128,11 +129,20 @@ export default {
     },
     btnClass(){
       return this.isMobile && 'ms-2' || 'me-4' ;
-    }
+    },
+    accessManagementLimited() {
+      return !!this.file.acl?.canEdit && this.file.acl?.canManageAccess === false;
+    },
+    tooltipLabel() {
+      if (this.$shareDocumentSuspended) {
+        return this.shareDocumentSuspendedLabel;
+      }
+      return this.accessManagementLimited ? this.$t('documents.tooltip.accessManagementLimited') : this.icon.title;
+    },
   },
   methods: {
     changeVisibility() {
-      if (!this.file.acl.canEdit || this.$shareDocumentSuspended || (this.file.folder && this.file.creatorUserName === '__system' &&  eXo.env.portal.spaceIdentityId &&  !eXo.env.portal.isAdministrator)) {
+      if (!this.file.acl.canEdit || this.file.acl.canManageAccess === false || this.$shareDocumentSuspended || (this.file.folder && this.file.creatorUserName === '__system' &&  eXo.env.portal.spaceIdentityId &&  !eXo.env.portal.isAdministrator)) {
         return;
       }
       this.$root.$emit('open-visibility-drawer', this.file);
