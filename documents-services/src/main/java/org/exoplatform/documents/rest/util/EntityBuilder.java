@@ -453,7 +453,8 @@ public class EntityBuilder {
                                     allCanEdit,
                                     visibilityChoice,
                                     new ArrayList<>(map.values()),
-                                    hasPublicAccessLink);
+                                    hasPublicAccessLink,
+                                    nodePermission.isCanManageAccess());
   }
 
   /**
