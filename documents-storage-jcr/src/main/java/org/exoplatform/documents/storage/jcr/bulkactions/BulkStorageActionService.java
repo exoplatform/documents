@@ -35,6 +35,7 @@ import org.exoplatform.documents.model.AbstractNode;
 import org.exoplatform.documents.model.ActionData;
 import org.exoplatform.documents.model.ActionStatus;
 import org.exoplatform.documents.model.ActionType;
+import org.exoplatform.documents.storage.BulkItemAction;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
@@ -57,6 +58,7 @@ public class BulkStorageActionService implements Startable {
 
   private static final String           ZIP_PREFIX          = "downloadzip";
 
+  /** The actions going on, read and written by the threads of the requests and of the actions. */
   private static final List<ActionData> actionList = new CopyOnWriteArrayList<>();
 
   // test hook, run between the removal of the earlier entries and the add of the new one
@@ -131,6 +133,36 @@ public class BulkStorageActionService implements Startable {
                                                   repositoryService,
                                                   items,
                                                   authenticatedUserId));
+  }
+
+  /**
+   * Starts a bulk action that applies one operation to each item of a list
+   * of ids. The action is known by its id, for a cancellation to reach it,
+   * until it is over.
+   *
+   * @param listenerService the service the end of the action is told through
+   * @param actionData the action
+   * @param itemIds the ids of its items
+   * @param itemAction what is done to each item
+   */
+  public void executeItemAction(ListenerService listenerService, ActionData actionData, List<String> itemIds, BulkItemAction itemAction) {
+    actionData.setStatus(ActionStatus.STARTED.name());
+    actionList.add(actionData);
+    try {
+      execute(new ActionThread(this, listenerService, actionData, List.copyOf(itemIds), itemAction));
+    } catch (RuntimeException e) {
+      actionList.removeIf(entry -> entry == actionData);
+      throw e;
+    }
+  }
+
+  /** Forgets an action that is over. */
+  void releaseActionData(ActionData actionData) {
+    actionList.removeIf(entry -> entry == actionData);
+  }
+
+  void execute(Runnable action) {
+    bulkActionThreadPool.execute(action);
   }
 
   @Override
