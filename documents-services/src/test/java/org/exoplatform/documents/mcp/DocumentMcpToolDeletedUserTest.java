@@ -44,6 +44,7 @@ import org.exoplatform.documents.model.FileNode;
 import org.exoplatform.documents.model.FileVersion;
 import org.exoplatform.documents.service.DocumentFileService;
 import org.exoplatform.documents.service.PublicDocumentAccessService;
+import org.exoplatform.documents.service.RecycleBinService;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.portal.config.UserPortalConfigService;
 import org.exoplatform.services.attachments.service.AttachmentService;
@@ -115,7 +116,8 @@ public class DocumentMcpToolDeletedUserTest {
                                           mock(UserPortalConfigService.class),
                                           mock(UploadService.class),
                                           mock(PublicDocumentAccessService.class),
-                                          mock(FavoriteService.class)) {
+                                          mock(FavoriteService.class),
+                                          mock(RecycleBinService.class)) {
       @Override
       public org.exoplatform.services.security.Identity getCurrentUserAclIdentity() {
         return new org.exoplatform.services.security.Identity(USERNAME);
