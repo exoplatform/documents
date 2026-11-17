@@ -45,6 +45,7 @@ import org.exoplatform.commons.ObjectAlreadyExistsException;
 import org.exoplatform.commons.persistence.impl.EntityManagerService;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.documents.dao.PublicDocumentAccessDAO;
+import org.exoplatform.documents.service.DocumentFileService;
 import org.exoplatform.documents.service.PublicDocumentAccessService;
 import org.exoplatform.documents.service.PublicDocumentAccessServiceImpl;
 import org.exoplatform.social.core.identity.model.Identity;
@@ -91,7 +92,7 @@ class PublicDocumentAccessCreationTest {
     when(identityManager.getIdentity("1")).thenReturn(mock(Identity.class));
     when(identityManager.getIdentity("2")).thenReturn(mock(Identity.class));
     storage = spy(new PublicDocumentAccessStorageImpl(new PublicDocumentAccessDAO(), identityManager));
-    service = new PublicDocumentAccessServiceImpl(storage, mock(DocumentFileStorage.class), mock(CodecInitializer.class));
+    service = new PublicDocumentAccessServiceImpl(storage, mock(DocumentFileStorage.class), mock(DocumentFileService.class), mock(CodecInitializer.class));
     entityManagerService.startRequest(null);
   }
 
