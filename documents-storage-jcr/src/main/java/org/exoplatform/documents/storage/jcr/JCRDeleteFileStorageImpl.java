@@ -57,6 +57,7 @@ import org.exoplatform.services.jcr.impl.core.NodeImpl;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.metadata.favorite.FavoriteService;
@@ -214,6 +215,9 @@ public class JCRDeleteFileStorageImpl implements JCRDeleteFileStorage, Startable
         // The request's session is closed once the request ends, long before the
         // delay: the deletion reads through a session of its own
         Session deletionSession = null;
+        // The move is made as the user deleting, as it is with no delay: the
+        // repository records that user as the last one to change the document.
+        ConversationState.setCurrent(identity == null ? null : new ConversationState(identity));
         try {
           deletionSession = openDeletionSession(identity);
           moveToTrash(finalFolderPath, deletionSession, userIdentityId, favorite, !isSymlink && checkToMoveToTrash, deletedBy);
@@ -223,6 +227,7 @@ public class JCRDeleteFileStorageImpl implements JCRDeleteFileStorage, Startable
           if (deletionSession != null) {
             deletionSession.logout();
           }
+          ConversationState.setCurrent(null);
           RequestLifeCycle.end();
         }
       });
