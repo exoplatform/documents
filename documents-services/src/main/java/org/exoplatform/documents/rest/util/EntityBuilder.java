@@ -425,7 +425,8 @@ public class EntityBuilder {
                                     visibilityChoice,
                                     new ArrayList<>(map.values()),
                                     nodePermission.isCanManageAccess(),
-                                    nodePermission.isKeptInsideSpace());
+                                    nodePermission.isKeptInsideSpace(),
+                                    nodePermission.getSpacePrettyName());
   }
 
   /**
