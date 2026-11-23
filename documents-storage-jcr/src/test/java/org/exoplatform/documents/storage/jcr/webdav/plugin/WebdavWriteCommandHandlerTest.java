@@ -276,7 +276,7 @@ public class WebdavWriteCommandHandlerTest {
   @Test
   @SneakyThrows
   public void testUncheckoutLeavesTheAccessListToAUserTheSpaceAllows() {
-    DocumentSpaceGuard guard = mockUncheckout(true);
+    DocumentSpaceGuard guard = mockUncheckout(null);
 
     spiedHandler.uncheckout(session, JCR_PATH);
 
@@ -286,7 +286,7 @@ public class WebdavWriteCommandHandlerTest {
   }
 
   @SneakyThrows
-  private DocumentSpaceGuard mockUncheckout(boolean allowed) {
+  private DocumentSpaceGuard mockUncheckout(String refusal) {
     Node rootNode = mock(Node.class);
     when(session.getRootNode()).thenReturn(rootNode);
     when(rootNode.getNode("jcr/path")).thenReturn(node);
@@ -305,7 +305,7 @@ public class WebdavWriteCommandHandlerTest {
     when(repository.getSystemSession("collaboration")).thenReturn(systemSession);
     when(systemSession.getNodeByIdentifier("documentId")).thenReturn(storedNode);
     DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
-    when(guard.canManageAccess(node, "mary", null)).thenReturn(allowed);
+    when(guard.getAccessListChangeRefusal(node, "mary", null)).thenReturn(refusal);
     spiedHandler = spy(handler);
     doReturn(guard).when(spiedHandler).getDocumentSpaceGuard();
     return guard;
