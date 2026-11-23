@@ -455,7 +455,8 @@ public class EntityBuilder {
                                     new ArrayList<>(map.values()),
                                     hasPublicAccessLink,
                                     nodePermission.isCanManageAccess(),
-                                    nodePermission.isKeptInsideSpace());
+                                    nodePermission.isKeptInsideSpace(),
+                                    nodePermission.getSpacePrettyName());
   }
 
   /**
