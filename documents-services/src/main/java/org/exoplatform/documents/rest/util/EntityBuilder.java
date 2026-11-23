@@ -454,7 +454,8 @@ public class EntityBuilder {
                                     visibilityChoice,
                                     new ArrayList<>(map.values()),
                                     hasPublicAccessLink,
-                                    nodePermission.isCanManageAccess());
+                                    nodePermission.isCanManageAccess(),
+                                    nodePermission.isKeptInsideSpace());
   }
 
   /**
