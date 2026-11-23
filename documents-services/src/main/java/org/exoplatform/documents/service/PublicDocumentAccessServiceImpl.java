@@ -102,7 +102,7 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
                                                          boolean hasPassword) throws IllegalAccessException,
                                                                               ObjectAlreadyExistsException {
     // Decided ahead of the catch-all below, so that a refusal reaches the caller
-    documentFileService.checkCanManageAccess(nodeId, docOwnerId, DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION);
+    documentFileService.checkCanCreatePublicLink(nodeId, docOwnerId);
     try {
       PublicDocumentAccess publicDocumentAccess = publicDocumentAccessStorage.getPublicDocumentAccessByNodeId(nodeId);
       Date expiration = expirationDate != 0L ? new Date(expirationDate) : null;
