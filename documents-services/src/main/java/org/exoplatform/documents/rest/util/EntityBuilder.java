@@ -424,7 +424,8 @@ public class EntityBuilder {
                                     allCanEdit,
                                     visibilityChoice,
                                     new ArrayList<>(map.values()),
-                                    nodePermission.isCanManageAccess());
+                                    nodePermission.isCanManageAccess(),
+                                    nodePermission.isKeptInsideSpace());
   }
 
   /**
