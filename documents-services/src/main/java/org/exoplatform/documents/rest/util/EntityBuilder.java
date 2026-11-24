@@ -432,7 +432,7 @@ public class EntityBuilder {
   /**
    * Lists the collaborators of a node from the entries the caller may see, one
    * per identity. An identity that holds an edit entry is listed as an editor,
-   * else as a reader. The node's creator is left out when the creator holds
+   * else as a reader, with the role of its widest entry. The node's creator is left out when the creator holds
    * an edit entry, and so is the identity of the drive the node's path
    * belongs to.
    *
@@ -455,8 +455,7 @@ public class EntityBuilder {
       boolean hidden = identityId.equals(hiddenCreatorId) || (ownerIdentity != null && identityId.equals(ownerIdentity.getId()));
       if (!hidden) {
         PermissionEntryEntity listedEntry = collaborators.get(permissionEntry.getIdentity().getRemoteId());
-        if (listedEntry == null
-            || (isEditPermission(permissionEntry.getPermission()) && !isEditPermission(listedEntry.getPermission()))) {
+        if (listedEntry == null || isWiderThanRow(permissionEntry, listedEntry)) {
           collaborators.put(permissionEntry.getIdentity().getRemoteId(), toPermissionEntryEntity(permissionEntry, spaceService));
         }
       }
@@ -475,7 +474,7 @@ public class EntityBuilder {
     if(isEditPermission(permissionEntry.getPermission())){
       permission = "edit";
     }
-    return new PermissionEntryEntity(toIdentityEntity(permissionEntry.getIdentity(),spaceService), permission);
+    return new PermissionEntryEntity(toIdentityEntity(permissionEntry.getIdentity(),spaceService), permission, permissionEntry.getRole());
   }
   public static NodePermission toNodePermission(AbstractNodeEntity node, DocumentFileService documentFileService, SpaceService spaceService, IdentityManager identityManager){
     if(node.getAcl() == null) return null;
@@ -568,7 +567,10 @@ public class EntityBuilder {
       identity = identityManager.getOrCreateUserIdentity(permissionEntryEntity.getIdentity().getRemoteId());
     }
     if(identity == null) return null;
-    return new PermissionEntry(identity, permissionEntryEntity.getPermission(),PermissionRole.ALL.name());
+    // A collaborator read back as a space's managers, redactors and publishers is written back as them
+    String role = PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name().equals(permissionEntryEntity.getRole()) ? PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name()
+                                                                                                             : PermissionRole.ALL.name();
+    return new PermissionEntry(identity, permissionEntryEntity.getPermission(), role);
   }
 
   public static Map<String, List<MetadataItemEntity>> retrieveMetadataItems(Map<String, List<MetadataItem>> metadatas,
@@ -665,6 +667,23 @@ public class EntityBuilder {
       identityEntity.setName(identity.getProfile().getFullName());
     return identityEntity;
   }
+  /**
+   * @param entry an access entry of the collaborator the row shows
+   * @param row the collaborator's row read so far
+   * @return whether the entry gives more than the row: edit where the row
+   *         has view, or, at the same permission, a space's whole group where
+   *         the row has its managers, redactors and publishers, so that the
+   *         row does not depend on the order the entries are stored in
+   */
+  private static boolean isWiderThanRow(PermissionEntry entry, PermissionEntryEntity row) {
+    boolean edit = isEditPermission(entry.getPermission());
+    if (edit != "edit".equals(row.getPermission())) {
+      return edit;
+    }
+    return PermissionRole.ALL.name().equals(entry.getRole())
+        && PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name().equals(row.getRole());
+  }
+
   private static boolean isEditPermission(String permission){
     return  permission.contains("add_node") || permission.contains("set_property") || permission.contains("remove");
   }
