@@ -366,7 +366,7 @@ public class EntityBuilder {
    *          none
    * @return the node's access entity, {@code null} when the node holds none
    */
-  private static NodePermissionEntity toNodePermissionEntity(DocumentFileService documentFileService,
+  public static NodePermissionEntity toNodePermissionEntity(DocumentFileService documentFileService,
                                                              AbstractNode node,
                                                              IdentityManager identityManager,
                                                              SpaceService spaceService,
