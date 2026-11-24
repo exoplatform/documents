@@ -50,6 +50,10 @@ public class EntityBuilder {
 
   private static final String        SPACE_PATH_PREFIX = "/Groups/spaces/";
 
+  /** The roles a space collaborator can hold */
+  private static final Set<String>   SPACE_ROLES       = Set.of(PermissionRole.ALL.name(),
+                                                                  PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name());
+
   public static final String         USER_PRIVATE_ROOT_NODE           = "/Private";
 
   public static final String         USER_PUBLIC_ROOT_NODE           = "/Public";
@@ -432,7 +436,8 @@ public class EntityBuilder {
   /**
    * Lists the collaborators of a node from the entries the caller may see, one
    * per identity. An identity that holds an edit entry is listed as an editor,
-   * else as a reader, with the role of its widest entry. The node's creator is left out when the creator holds
+   * else as a reader, with the role of its widest entry and its other
+   * roles beside it. The node's creator is left out when the creator holds
    * an edit entry, and so is the identity of the drive the node's path
    * belongs to.
    *
@@ -443,23 +448,41 @@ public class EntityBuilder {
    * @param ownerIdentity the identity of the drive the node's path belongs to,
    *          {@code null} when the path belongs to none
    * @param spaceService the space service
-   * @return the collaborators by remote id of their identity
+   * @return the collaborators by provider id and remote id of their identity
    */
   private static Map<String, PermissionEntryEntity> toCollaboratorEntities(List<PermissionEntry> entries,
                                                                            String hiddenCreatorId,
                                                                            Identity ownerIdentity,
                                                                            SpaceService spaceService) {
     Map<String, PermissionEntryEntity> collaborators = new HashMap<>();
+    // Whether each role of a collaborator grants edit, by collaborator
+    Map<String, Map<String, Boolean>> rolesByCollaborator = new HashMap<>();
     for (PermissionEntry permissionEntry : entries) {
       String identityId = permissionEntry.getIdentity().getId();
       boolean hidden = identityId.equals(hiddenCreatorId) || (ownerIdentity != null && identityId.equals(ownerIdentity.getId()));
       if (!hidden) {
-        PermissionEntryEntity listedEntry = collaborators.get(permissionEntry.getIdentity().getRemoteId());
+        // A user and a space may share a name: a collaborator is its provider and its name
+        String collaboratorKey = permissionEntry.getIdentity().getProviderId() + ":" + permissionEntry.getIdentity().getRemoteId();
+        rolesByCollaborator.computeIfAbsent(collaboratorKey, key -> new HashMap<>())
+                           .merge(permissionEntry.getRole(), isEditPermission(permissionEntry.getPermission()), Boolean::logicalOr);
+        PermissionEntryEntity listedEntry = collaborators.get(collaboratorKey);
         if (listedEntry == null || isWiderThanRow(permissionEntry, listedEntry)) {
-          collaborators.put(permissionEntry.getIdentity().getRemoteId(), toPermissionEntryEntity(permissionEntry, spaceService));
+          collaborators.put(collaboratorKey, toPermissionEntryEntity(permissionEntry, spaceService));
         }
       }
     }
+    // A row shows one role: the collaborator's other roles ride along, so that a save writes them back
+    collaborators.forEach((collaboratorKey, row) -> {
+      Map<String, String> otherRoles = new HashMap<>();
+      rolesByCollaborator.get(collaboratorKey).forEach((role, edit) -> {
+        if (role != null && !role.equals(row.getRole())) {
+          otherRoles.put(role, Boolean.TRUE.equals(edit) ? "edit" : "read");
+        }
+      });
+      if (!otherRoles.isEmpty()) {
+        row.setOtherRoles(otherRoles);
+      }
+    });
     return collaborators;
   }
 
@@ -490,7 +513,9 @@ public class EntityBuilder {
       for(PermissionEntryEntity permissionEntryEntity : collaborators){
         if (permissionEntryEntity.getIdentity().getProviderId().equals("space")) {
           toShare.put(Long.valueOf(identityManager.getOrCreateSpaceIdentity(permissionEntryEntity.getIdentity().getRemoteId()).getId()), permissionEntryEntity.getPermission());
-          permissions.add(toPermissionEntry(permissionEntryEntity, identityManager));
+          PermissionEntry row = toPermissionEntry(permissionEntryEntity, identityManager);
+          permissions.add(row);
+          permissions.addAll(toOtherRoleEntries(permissionEntryEntity, row));
         } else if(permissionEntryEntity.getIdentity().getProviderId().equals("group")){
             permissions.add(toPermissionEntry(permissionEntryEntity, identityManager));
         } else {
@@ -571,6 +596,27 @@ public class EntityBuilder {
     String role = PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name().equals(permissionEntryEntity.getRole()) ? PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name()
                                                                                                              : PermissionRole.ALL.name();
     return new PermissionEntry(identity, permissionEntryEntity.getPermission(), role);
+  }
+
+  /**
+   * @param collaborator a space collaborator as the drawer sends it
+   * @param row the entry of the collaborator's row
+   * @return an entry for each other role of the collaborator: a role other
+   *         than the row's, ALL or MANAGERS_REDACTORS_PUBLISHERS, at its
+   *         permission, "read" or "edit", and at most at the row's, so that
+   *         a row set to view sets every role of its collaborator to view
+   */
+  private static List<PermissionEntry> toOtherRoleEntries(PermissionEntryEntity collaborator, PermissionEntry row) {
+    if (row == null || MapUtils.isEmpty(collaborator.getOtherRoles())) {
+      return List.of();
+    }
+    List<PermissionEntry> entries = new ArrayList<>();
+    collaborator.getOtherRoles().forEach((role, permission) -> {
+      if (SPACE_ROLES.contains(role) && !role.equals(row.getRole()) && ("read".equals(permission) || "edit".equals(permission))) {
+        entries.add(new PermissionEntry(row.getIdentity(), "read".equals(row.getPermission()) ? "read" : permission, role));
+      }
+    });
+    return entries;
   }
 
   public static Map<String, List<MetadataItemEntity>> retrieveMetadataItems(Map<String, List<MetadataItem>> metadatas,
