@@ -38,6 +38,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import org.exoplatform.documents.service.RecycleBinService;
+import org.exoplatform.commons.api.settings.SettingService;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.documents.mcp.model.DocumentFileModel;
 import org.exoplatform.documents.mcp.model.DocumentVersionModel;
@@ -117,7 +118,8 @@ public class DocumentMcpToolDeletedUserTest {
                                           mock(UploadService.class),
                                           mock(PublicDocumentAccessService.class),
                                           mock(FavoriteService.class),
-                                          mock(RecycleBinService.class)) {
+                                          mock(RecycleBinService.class),
+                                          mock(SettingService.class)) {
       @Override
       public org.exoplatform.services.security.Identity getCurrentUserAclIdentity() {
         return new org.exoplatform.services.security.Identity(USERNAME);
