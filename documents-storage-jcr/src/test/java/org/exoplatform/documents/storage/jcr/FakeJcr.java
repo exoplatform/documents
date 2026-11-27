@@ -35,6 +35,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.jcr.InvalidItemStateException;
+import javax.jcr.ItemExistsException;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
@@ -487,7 +488,7 @@ public class FakeJcr {
         lenient().when(workspace.getName()).thenReturn(workspaceName);
         lenient().when(workspace.getQueryManager()).thenReturn(queryManager);
         lenient().doAnswer(invocation -> {
-          cloneFrom(invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2));
+          cloneFrom(invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2), invocation.getArgument(3));
           return null;
         }).when(workspace).clone(anyString(), anyString(), anyString(), org.mockito.ArgumentMatchers.anyBoolean());
         lenient().when(queryManager.createQuery(anyString(), anyString())).thenAnswer(invocation -> query(session, invocation.getArgument(0)));
@@ -532,15 +533,32 @@ public class FakeJcr {
 
   /**
    * A clone keeps the id of the node it copies, and is persisted at once: it
-   * does not wait for the save of the session.
+   * does not wait for the save of the session. A node of this workspace that
+   * already has that id is removed first when {@code removeExisting} is set,
+   * wherever it is, and makes the clone fail otherwise, as the repository
+   * does.
    */
-  private void cloneFrom(String sourceWorkspace, String sourcePath, String destinationPath) throws RepositoryException {
+  private void cloneFrom(String sourceWorkspace,
+                         String sourcePath,
+                         String destinationPath,
+                         boolean removeExisting) throws RepositoryException {
     FakeJcr other = otherWorkspaces.get(sourceWorkspace);
     Item source = other == null ? null : other.at(sourcePath);
     int slash = destinationPath.lastIndexOf('/');
     Item destinationParent = slash == 0 ? root : at(destinationPath.substring(0, slash));
     if (source == null || destinationParent == null) {
       throw new PathNotFoundException(source == null ? sourcePath : destinationPath);
+    }
+    Item existing = find(root, source.id);
+    if (existing != null) {
+      if (!removeExisting) {
+        throw new ItemExistsException("A node of the workspace already has the id " + source.id);
+      }
+      existing.parent.children.remove(existing);
+      Item savedExisting = find(savedRoot, source.id);
+      if (savedExisting != null) {
+        savedExisting.parent.children.remove(savedExisting);
+      }
     }
     Item copy = copy(source, destinationParent);
     copy.name = destinationPath.substring(slash + 1);

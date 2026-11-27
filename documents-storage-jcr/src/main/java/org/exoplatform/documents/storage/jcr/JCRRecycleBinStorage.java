@@ -563,7 +563,10 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
   /**
    * The trash workspace is not the item's: the item is copied back to the
    * folder it was deleted from, then removed from the trash, as two
-   * operations. A failure between them leaves the item in both.
+   * operations. A failure between them leaves the item in both. The copy
+   * replaces nothing: a node of the workspace that already has the item's id,
+   * such as the copy a failed restore left there and users edited since, makes
+   * the clone fail, and the item stays in the trash.
    */
   private void restoreToItsWorkspace(Session session,
                                      Session restoreSession,
@@ -583,7 +586,7 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     String targetPath = target.getPath();
     int count = getFreeNameIndex(restoreSession, targetPath, name);
     String destinationPath = getChildPath(targetPath, count == 0 ? name : JCRDocumentsUtil.increaseNameIndex(name, count));
-    restoreSession.getWorkspace().clone(trashWorkspace, node.getPath(), destinationPath, true);
+    restoreSession.getWorkspace().clone(trashWorkspace, node.getPath(), destinationPath, false);
     Node restored = (Node) restoreSession.getItem(destinationPath);
     giveBackNameAndMarks(restored, count);
     restoreSession.save();
