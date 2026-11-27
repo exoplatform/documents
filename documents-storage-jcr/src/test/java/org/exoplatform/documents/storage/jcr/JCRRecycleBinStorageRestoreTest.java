@@ -38,6 +38,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.jcr.InvalidItemStateException;
+import javax.jcr.ItemExistsException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 
@@ -678,6 +679,27 @@ class JCRRecycleBinStorageRestoreTest {
     assertTargetForbidden(ID_1, MARY);
     assertNotNull(jcr.at("/Trash/d.txt"));
     assertNull(archive.at("/Library/d.txt"));
+  }
+
+  /**
+   * A first restore copied the item back, then failed to remove it from the
+   * trash, and users edited the copy since. A clone that replaces whatever
+   * has the item's id would put the stale item in place of the edited copy.
+   */
+  @Test
+  void aRestoreThatFindsTheItemAlreadyInItsWorkspaceReplacesNothingAndLeavesTheItemInTheBin() throws Exception {
+    Item file = binItem("/Trash/a.txt", ID_1, null, "/Library/a.txt", null);
+    file.set("exo:restoreWorkspace", "archive");
+    jcr.commit();
+    Item edited = archive.addFile("/Library/a.txt", 7);
+    edited.id = file.getId();
+    archive.commit();
+
+    assertThrows(ItemExistsException.class, () -> storage.restoreItem(ID_1, MARY, false));
+
+    assertNotNull(jcr.at("/Trash/a.txt"));
+    assertEquals(file.getId(), archive.at("/Library/a.txt").getId());
+    assertNull(archive.at("/Library/a(1).txt"));
   }
 
   @Test
