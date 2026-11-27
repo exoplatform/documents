@@ -173,6 +173,8 @@ public class FakeJcr {
 
   private final List<String>                          changes          = new ArrayList<>();
 
+  private final List<String>                          removals         = new ArrayList<>();
+
   private Function<String, List<Item>>                queryHandler     = this::findLinks;
 
   private java.util.function.Consumer<Item>           addNodeAction    = added -> {
@@ -297,6 +299,11 @@ public class FakeJcr {
 
   public List<String> getMoves() {
     return moves;
+  }
+
+  /** The ids of the nodes remove() was called on, in the order of the calls. */
+  public List<String> getRemovals() {
+    return removals;
   }
 
   /**
@@ -744,6 +751,7 @@ public class FakeJcr {
     }
     case "remove":
       item.parent.children.remove(item);
+      removals.add(item.id);
       return null;
     case "getACL": {
       List<AccessControlEntry> entries = new ArrayList<>();
