@@ -286,7 +286,8 @@ public class WebdavWriteCommandHandler {
     forceUnlock(node);
     if (canRemoveNode(node)) {
       trashStorage.moveToTrash(node,
-                               new SessionProvider(((SessionImpl) session).getUserState()));
+                               new SessionProvider(((SessionImpl) session).getUserState()),
+                               session.getUserID());
       pathCommandHandler.deleteMapping(jcrPath);
     } else {
       throw new WebDavException(HttpStatus.SC_FORBIDDEN, String.format("Resource with path '%s' can't be removed", webDavPath));
