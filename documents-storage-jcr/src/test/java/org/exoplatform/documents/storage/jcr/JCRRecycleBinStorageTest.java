@@ -463,12 +463,13 @@ class JCRRecycleBinStorageTest {
     storage.getItems(new RecycleBinFilter(7, "N'S 100%_\\", RecycleBinSortField.SIZE, true, 0, 10));
     storage.countItems(filter(7, "a"));
     storage.getItem(ID_1);
+    storage.getItemIds(7);
     for (RecycleBinSortField sortField : RecycleBinSortField.values()) {
       storage.getItems(new RecycleBinFilter(7, null, sortField, false, 0, 10));
     }
 
     LocationFactory locationFactory = new LocationFactory(new NamespaceRegistryImpl());
-    assertEquals(3 + RecycleBinSortField.values().length, jcr.getStatements().size());
+    assertEquals(4 + RecycleBinSortField.values().length, jcr.getStatements().size());
     for (String statement : jcr.getStatements()) {
       assertNotNull(JCRSQLQueryBuilder.createQuery(statement, locationFactory, new DefaultQueryNodeFactory()), statement);
     }
@@ -487,7 +488,8 @@ class JCRRecycleBinStorageTest {
     assertThrows(IllegalStateException.class, () -> storage.getItems(filter(7)));
     assertThrows(IllegalStateException.class, () -> storage.countItems(filter(7)));
     assertThrows(IllegalStateException.class, () -> storage.getItem(ID_1));
-    verify(systemProvider, times(6)).close();
+    assertThrows(IllegalStateException.class, () -> storage.getItemIds(7));
+    verify(systemProvider, times(7)).close();
   }
 
   @Test
@@ -775,6 +777,25 @@ class JCRRecycleBinStorageTest {
     // The instant is written in UTC, to the millisecond.
     assertEquals(List.of("SELECT * FROM exo:recycleBinItem WHERE jcr:path LIKE '/Trash/%' AND exo:deletedDate < TIMESTAMP '2026-03-01T02:00:00.123+00:00'"),
                  jcr.getStatements());
+  }
+
+  @Test
+  void theIdsOfTheItemsOfABinAreTheOnesItListsReadByOneUnsortedQuery() throws Exception {
+    item(JOHN_BIN + "/old.docx", ID_1, "7", "old.docx", 10, daysAgo(10));
+    item(JOHN_BIN + "/recent.docx", ID_2, "7", "recent.docx", 10, daysAgo(1));
+    // Of the bin of another drive, and trashed with a document: no item of this bin.
+    item("/Trash/Groups/spaces/sales/report.docx", ID_3, "20", "report.docx", 10, daysAgo(1));
+    shortcut(JOHN_BIN + "/link", "target-id", ID_4, ID_1);
+    jcr.commit();
+
+    jcr.getStatements().clear();
+    List<String> ids = storage.getItemIds(7);
+
+    assertEquals(List.of(ID_1, ID_2), ids.stream().sorted().toList());
+    assertEquals(List.of("SELECT * FROM exo:recycleBinItem WHERE jcr:path LIKE '/Trash/%' AND exo:recycleBinOwner = '7'"),
+                 jcr.getStatements());
+    assertEquals(ids(storage.getItems(filter(7))).stream().sorted().toList(), ids.stream().sorted().toList());
+    verify(systemProvider, times(2)).close();
   }
 
   @Test
