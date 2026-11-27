@@ -139,7 +139,7 @@ class PublicLinkFolderDownloadTest {
 
   @BeforeAll
   static void setUpRepository() throws Exception {
-    repositoryService = JcrAclTestContainer.start().getComponentInstanceOfType(RepositoryService.class);
+    repositoryService = JcrAclContainer.start().getComponentInstanceOfType(RepositoryService.class);
     trashStorage = Mockito.mock(TrashStorage.class);
     Mockito.when(trashStorage.isInTrash(ArgumentMatchers.any(Node.class)))
            .thenAnswer(invocation -> ((Node) invocation.getArgument(0)).getPath().startsWith(TRASH_HOME + "/"));
