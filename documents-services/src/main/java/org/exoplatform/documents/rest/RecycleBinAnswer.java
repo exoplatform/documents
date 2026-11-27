@@ -16,15 +16,12 @@
  */
 package org.exoplatform.documents.rest;
 
-import javax.ws.rs.core.Response;
+import org.springframework.http.ResponseEntity;
 
-import org.exoplatform.commons.exception.ObjectNotFoundException;
-import org.exoplatform.documents.service.RecycleBinService;
-
-/** What an entry of the Recycle Bin asks the service, for the user of the request. */
+/** What an entry of {@link RecycleBinRest} answers, or the refusal of the service it reaches. */
 @FunctionalInterface
-interface RecycleBinCall {
+interface RecycleBinAnswer {
 
-  Response.ResponseBuilder apply(RecycleBinService service, String username) throws ObjectNotFoundException, IllegalAccessException;
+  ResponseEntity<Object> get() throws Exception; // NOSONAR
 
 }
