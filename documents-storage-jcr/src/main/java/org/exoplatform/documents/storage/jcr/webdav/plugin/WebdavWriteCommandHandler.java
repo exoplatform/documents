@@ -289,7 +289,7 @@ public class WebdavWriteCommandHandler {
       forceUnlock(node);
       SessionProvider sessionProvider = new SessionProvider(((SessionImpl) session).getUserState());
       try {
-        trashStorage.moveToTrash(node, sessionProvider);
+        trashStorage.moveToTrash(node, sessionProvider, session.getUserID());
       } finally {
         sessionProvider.close();
       }
