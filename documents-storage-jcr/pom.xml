@@ -94,14 +94,16 @@
           <!-- A test class that starts a container of the kernel runs in a JVM of its own:
                the kernel accepts one top container per JVM, and a mock-based test class run
                before it may have started the root container already (loading PortalContainer,
-               or looking up the current container, does). A -Dtest selection bypasses this
-               split: the classes it selects run in both executions, so the container test is
-               selected on its own. -->
+               or looking up the current container, does). The container test classes each
+               build their own repository, so each runs in a JVM of its own too. A -Dtest
+               selection bypasses this split: the classes it selects run in both executions,
+               so a container test is selected on its own. -->
           <execution>
             <id>default-test</id>
             <configuration>
               <excludes>
                 <exclude>**/PublicLinkFolderDownloadTest.java</exclude>
+                <exclude>**/JCRRecycleBinStorageQueryTest.java</exclude>
               </excludes>
             </configuration>
           </execution>
@@ -111,8 +113,10 @@
               <goal>test</goal>
             </goals>
             <configuration>
+              <reuseForks>false</reuseForks>
               <includes>
                 <include>**/PublicLinkFolderDownloadTest.java</include>
+                <include>**/JCRRecycleBinStorageQueryTest.java</include>
               </includes>
             </configuration>
           </execution>
