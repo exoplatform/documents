@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
@@ -184,7 +185,7 @@ class WebdavLockOwnerTest {
     assertRefused(403, () -> handler.delete(sessionOf(READER), path));
 
     assertLockedBy(OWNER, path);
-    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
   }
 
   @Test
@@ -224,7 +225,7 @@ class WebdavLockOwnerTest {
     assertRefused(423, () -> handler.delete(sessionOf(COLLEAGUE), path));
 
     assertLockedBy(OWNER, path);
-    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
   }
 
   @Test
@@ -255,7 +256,7 @@ class WebdavLockOwnerTest {
     assertRefused(423, () -> handler.move(sessionOf(COLLEAGUE), path, target, true));
 
     assertLockedBy(OWNER, path);
-    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
     assertTrue(systemSession.itemExists(target), "the document to replace is kept");
   }
 
@@ -267,7 +268,7 @@ class WebdavLockOwnerTest {
     assertRefused(423, () -> handler.move(sessionOf(COLLEAGUE), path, target, true));
 
     assertLockedBy(OWNER, target);
-    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
     assertTrue(systemSession.itemExists(path), "the document is not moved");
   }
 
@@ -279,7 +280,7 @@ class WebdavLockOwnerTest {
     assertRefused(423, () -> handler.copy(sessionOf(COLLEAGUE), path, target, true, false));
 
     assertLockedBy(OWNER, target);
-    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
   }
 
   @Test
@@ -311,7 +312,7 @@ class WebdavLockOwnerTest {
 
     assertLockedBy(OWNER, document);
     assertTrue(systemSession.itemExists(folderPath), "the folder stays");
-    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
   }
 
   @Test
@@ -331,7 +332,7 @@ class WebdavLockOwnerTest {
 
     assertLockedBy(OWNER, document);
     assertTrue(systemSession.itemExists(folderPath), "the folder stays");
-    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
   }
 
   @Test
@@ -344,7 +345,7 @@ class WebdavLockOwnerTest {
     assertLockedBy(OWNER, document);
     assertTrue(systemSession.itemExists(folderPath), "the folder stays");
     assertFalse(systemSession.itemExists(FOLDER_PATH + "/editor-moved-folder"), "the folder is not moved");
-    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
   }
 
   @Test
@@ -357,7 +358,7 @@ class WebdavLockOwnerTest {
 
     assertLockedBy(OWNER, document);
     assertTrue(systemSession.itemExists(folderPath), "the folder stays");
-    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
     assertTrue(systemSession.itemExists(source), "the document is not moved");
   }
 
@@ -373,7 +374,7 @@ class WebdavLockOwnerTest {
 
     assertFalse(systemSession.itemExists(movedFolder));
     assertTrue(systemSession.itemExists(FOLDER_PATH + "/owner-moved-folder/sub/locked.txt"));
-    verify(trashStorage).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
   }
 
   // The user who owns the lock, and a document nobody has locked
@@ -385,7 +386,7 @@ class WebdavLockOwnerTest {
     handler.delete(sessionOf(OWNER), path);
 
     assertUnlocked(path);
-    verify(trashStorage).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
   }
 
   @Test
@@ -435,7 +436,7 @@ class WebdavLockOwnerTest {
     handler.delete(sessionOf(COLLEAGUE), path);
 
     assertEquals("changed", contentOf(path));
-    verify(trashStorage).moveToTrash(any(Node.class), any(SessionProvider.class));
+    verify(trashStorage).moveToTrash(any(Node.class), any(SessionProvider.class), nullable(String.class));
   }
 
   private void save(Identity identity, String path, String content) throws Exception {
