@@ -38,7 +38,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.jcr.InvalidItemStateException;
-import javax.jcr.ItemExistsException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 
@@ -652,7 +651,8 @@ class JCRRecycleBinStorageRestoreTest {
 
   @Test
   void anItemDeletedFromAnotherWorkspaceIsCopiedBackThereThenRemovedFromTheTrash() throws Exception {
-    Item file = binItem("/Trash/a.txt", ID_1, null, "/Library/a.txt", null);
+    // Referenceable, as the documents of the drives are: its id survives the clone
+    Item file = binItem("/Trash/a.txt", ID_1, null, "/Library/a.txt", null).mixin("mix:referenceable");
     file.set("exo:restoreWorkspace", "archive");
     Item taken = binItem("/Trash/b.txt", ID_2, null, "/Library/b.txt", null);
     taken.set("exo:restoreWorkspace", "archive");
@@ -667,7 +667,7 @@ class JCRRecycleBinStorageRestoreTest {
 
     assertNull(jcr.at("/Trash/a.txt"));
     assertEquals(file.getId(), archive.at("/Library/a.txt").getId());
-    assertEquals(Set.of(), archive.at("/Library/a.txt").getMixins());
+    assertEquals(Set.of("mix:referenceable"), archive.at("/Library/a.txt").getMixins());
     assertEquals("B(1).txt", archive.at("/Library/b(1).txt").get("exo:title"));
     assertNotNull(jcr.at("/Trash/c.txt"));
     assertEquals(List.of("mary /Library add_node", "mary /Library add_node"), archive.getPermissionChecks());
@@ -685,21 +685,68 @@ class JCRRecycleBinStorageRestoreTest {
    * A first restore copied the item back, then failed to remove it from the
    * trash, and users edited the copy since. A clone that replaces whatever
    * has the item's id would put the stale item in place of the edited copy.
+   * The document is referenceable, as the documents of the drives are: its id
+   * survives the clone.
    */
   @Test
-  void aRestoreThatFindsTheItemAlreadyInItsWorkspaceReplacesNothingAndLeavesTheItemInTheBin() throws Exception {
-    Item file = binItem("/Trash/a.txt", ID_1, null, "/Library/a.txt", null);
+  void aRestoreThatFindsTheItemAlreadyInItsWorkspaceReplacesNothingAndIsRefusedAsAlreadyMade() throws Exception {
+    Item file = binItem("/Trash/a.txt", ID_1, null, "/Library/a.txt", null).mixin("mix:referenceable");
     file.set("exo:restoreWorkspace", "archive");
     jcr.commit();
     Item edited = archive.addFile("/Library/a.txt", 7);
     edited.id = file.getId();
     archive.commit();
 
-    assertThrows(ItemExistsException.class, () -> storage.restoreItem(ID_1, MARY, false));
+    IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () -> storage.restoreItem(ID_1, MARY, false));
 
+    assertEquals(RecycleBinError.RESTORE_ALREADY_RESTORED, refusal.getMessage());
     assertNotNull(jcr.at("/Trash/a.txt"));
     assertEquals(file.getId(), archive.at("/Library/a.txt").getId());
     assertNull(archive.at("/Library/a(1).txt"));
+  }
+
+  /**
+   * The same restore, half done, of a folder: the user moved the document
+   * that came back out of the folder, then deleted the folder again. The
+   * folder's own id is no longer in the workspace, its document's is.
+   */
+  @Test
+  void aRestoreOfAFolderWhoseDocumentIsAlreadyInItsWorkspaceIsRefusedAsAlreadyMade() throws Exception {
+    Item folder = binItem("/Trash/f", ID_1, null, "/Library/f", null);
+    folder.set("exo:restoreWorkspace", "archive");
+    Item document = jcr.addFile("/Trash/f/b.txt", 3).mixin("mix:referenceable");
+    jcr.commit();
+    Item movedOut = archive.addFile("/Library/b.txt", 7);
+    movedOut.id = document.getId();
+    archive.commit();
+
+    IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () -> storage.restoreItem(ID_1, MARY, false));
+
+    assertEquals(RecycleBinError.RESTORE_ALREADY_RESTORED, refusal.getMessage());
+    assertNotNull(jcr.at("/Trash/f/b.txt"));
+    assertNull(archive.at("/Library/f"));
+    assertEquals(document.getId(), archive.at("/Library/b.txt").getId());
+  }
+
+  /**
+   * The same restore, half done, of a file that is not referenceable itself:
+   * the copy left in the workspace has a new id, its content the content's,
+   * which extends mix:referenceable.
+   */
+  @Test
+  void aRestoreOfAFileWhoseContentIsAlreadyInItsWorkspaceIsRefusedAsAlreadyMade() throws Exception {
+    Item file = binItem("/Trash/c.txt", ID_1, null, "/Library/c.txt", null);
+    file.set("exo:restoreWorkspace", "archive");
+    jcr.commit();
+    Item leftCopy = archive.addFile("/Library/c.txt", 7);
+    leftCopy.getChildren().get(0).id = jcr.at("/Trash/c.txt/jcr:content").getId();
+    archive.commit();
+
+    IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () -> storage.restoreItem(ID_1, MARY, false));
+
+    assertEquals(RecycleBinError.RESTORE_ALREADY_RESTORED, refusal.getMessage());
+    assertNotNull(jcr.at("/Trash/c.txt"));
+    assertNull(archive.at("/Library/c(1).txt"));
   }
 
   @Test
