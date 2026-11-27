@@ -1108,17 +1108,13 @@ class RecycleBinServiceImplTest {
     first.setId("a");
     RecycleBinItem second = item(SALES_ID, 7);
     second.setId("b");
-    when(storage.getItems(any())).thenReturn(List.of(first, second));
+    when(storage.getItemIds(SALES_ID)).thenReturn(List.of("a", "b"));
 
     service.emptyBin("14", RecycleBinScope.space(SALES_SPACE), "mary");
 
-    ArgumentCaptor<RecycleBinFilter> filter = ArgumentCaptor.forClass(RecycleBinFilter.class);
-    verify(storage).getItems(filter.capture());
-    // Every item of the bin of the space: no term, no page.
-    assertEquals(SALES_ID, filter.getValue().getOwnerId());
-    assertNull(filter.getValue().getQuery());
-    assertEquals(0, filter.getValue().getOffset());
-    assertEquals(0, filter.getValue().getLimit());
+    // Only the ids of the bin of the space are read: no item is built before its turn.
+    verify(storage).getItemIds(SALES_ID);
+    verify(storage, never()).getItems(any());
     Started started = started();
     assertEquals("14", started.data().getActionId());
     assertEquals("PERMANENTLY_DELETE", started.data().getActionType());
@@ -1140,7 +1136,7 @@ class RecycleBinServiceImplTest {
 
   @Test
   void aBinThatCannotBeReadIsNotEmptiedAndAnEmptyOneStillReportsItsEnd() throws Exception {
-    when(storage.getItems(any())).thenThrow(new RepositoryException("The index is not available")).thenReturn(List.of());
+    when(storage.getItemIds(JOHN_ID)).thenThrow(new RepositoryException("The index is not available")).thenReturn(List.of());
 
     assertThrows(IllegalStateException.class, () -> service.emptyBin("15", RecycleBinScope.user(), "john"));
     verifyNoInteractions(jcrDeleteFileStorage);

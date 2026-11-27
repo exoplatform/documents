@@ -144,6 +144,24 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     }
   }
 
+  @Override
+  public List<String> getItemIds(long ownerId) throws RepositoryException {
+    SessionProvider provider = createSystemProvider();
+    try {
+      String statement = getItemsStatement(new RecycleBinFilter(ownerId, null, null, false, 0, 0), false);
+      List<String> ids = new ArrayList<>();
+      for (NodeIterator nodes = createQuery(provider, statement).execute().getNodes(); nodes.hasNext();) {
+        String id = getString(nodes.nextNode(), NodeTypeConstants.TRASH_ID);
+        if (id != null) {
+          ids.add(id);
+        }
+      }
+      return ids;
+    } finally {
+      provider.close();
+    }
+  }
+
   /**
    * The names the documents show of the folders an item was deleted from,
    * null when they are in another workspace than the trash.

@@ -46,7 +46,6 @@ import org.exoplatform.documents.model.RecycleBinFilter;
 import org.exoplatform.documents.model.RecycleBinItem;
 import org.exoplatform.documents.model.RecycleBinScope;
 import org.exoplatform.documents.constant.RecycleBinScopeType;
-import org.exoplatform.documents.constant.RecycleBinSortField;
 import org.exoplatform.documents.storage.BulkItemAction;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.RecycleBinDriveStorage;
@@ -296,10 +295,8 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     long ownerId = getOwnerId(scope, username);
     List<String> itemIds;
     try {
-      itemIds = recycleBinStorage.getItems(new RecycleBinFilter(ownerId, null, RecycleBinSortField.DELETED_DATE, false, 0, 0))
-                                 .stream()
-                                 .map(RecycleBinItem::getId)
-                                 .toList();
+      // Only the ids: the bulk action reads each item again at its turn.
+      itemIds = recycleBinStorage.getItemIds(ownerId);
     } catch (RepositoryException e) {
       throw new IllegalStateException("The Recycle Bin of the drive " + ownerId + " cannot be read", e);
     }
