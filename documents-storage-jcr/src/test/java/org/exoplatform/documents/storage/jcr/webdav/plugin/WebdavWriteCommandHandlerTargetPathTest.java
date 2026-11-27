@@ -256,7 +256,7 @@ public class WebdavWriteCommandHandlerTargetPathTest {
 
     handler.move(session, DRIVE + "/S", DRIVE + "/a:b", true);
 
-    verify(trashStorage).moveToTrash(eq(colonDocument), any());
+    verify(trashStorage).moveToTrash(eq(colonDocument), any(), any());
     verify(session).move(SOURCE_JCR_PATH, DRIVE_ROOT_JCR_PATH + "/a%3Ab");
     assertMappingSaved("a:b", DRIVE_ROOT_JCR_PATH + "/a%3Ab");
   }
@@ -308,7 +308,7 @@ public class WebdavWriteCommandHandlerTargetPathTest {
 
     handler.copy(session, DRIVE + "/S", DRIVE + "/a:b", true, true);
 
-    verify(trashStorage).moveToTrash(eq(colonDocument), any());
+    verify(trashStorage).moveToTrash(eq(colonDocument), any(), any());
     verify(workspace).copy(SOURCE_JCR_PATH, DRIVE_ROOT_JCR_PATH + "/a%3Ab");
     assertMappingSaved("a:b", DRIVE_ROOT_JCR_PATH + "/a%3Ab");
   }
@@ -385,7 +385,7 @@ public class WebdavWriteCommandHandlerTargetPathTest {
     try {
       verify(session, never()).move(anyString(), anyString());
       verify(mappingStorage, never()).save(any());
-      verify(trashStorage, never()).moveToTrash(any(), any());
+      verify(trashStorage, never()).moveToTrash(any(), any(), any());
     } catch (Exception e) {
       throw new IllegalStateException(e);
     }
