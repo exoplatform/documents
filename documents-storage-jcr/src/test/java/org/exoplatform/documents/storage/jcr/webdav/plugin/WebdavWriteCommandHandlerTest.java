@@ -239,7 +239,7 @@ public class WebdavWriteCommandHandlerTest {
 
     handler.delete(session, JCR_PATH);
 
-    verify(trashStorage).moveToTrash(eq(node), any(SessionProvider.class));
+    verify(trashStorage).moveToTrash(eq(node), any(SessionProvider.class), any());
     verify(pathCommandHandler).deleteMapping(JCR_PATH);
     verify(session).save();
   }
@@ -257,7 +257,8 @@ public class WebdavWriteCommandHandlerTest {
 
     handler.delete(session, JCR_PATH);
 
-    verify(trashStorage).moveToTrash(eq(node), any(SessionProvider.class));
+    // The user of the WebDAV session is named as the one who deleted it.
+    verify(trashStorage).moveToTrash(eq(node), any(SessionProvider.class), eq("testuser"));
     verify(pathCommandHandler).deleteMapping(JCR_PATH);
   }
 
@@ -271,7 +272,7 @@ public class WebdavWriteCommandHandlerTest {
 
     assertThrows(WebDavException.class, () -> handler.delete(session, JCR_PATH));
 
-    verify(trashStorage, never()).moveToTrash(eq(node), any(SessionProvider.class));
+    verify(trashStorage, never()).moveToTrash(eq(node), any(SessionProvider.class), any());
   }
 
   @Test
@@ -298,7 +299,7 @@ public class WebdavWriteCommandHandlerTest {
     inOrder.verify(pathCommandHandler).isIdentityRootWebDavPath(WEBDAV_FILE_PATH);
     inOrder.verify(pathCommandHandler).resolveToJcrPath(session, WEBDAV_FILE_PATH);
     inOrder.verify(existingNode).checkPermission(PermissionType.REMOVE);
-    inOrder.verify(trashStorage).moveToTrash(eq(existingNode), any(SessionProvider.class));
+    inOrder.verify(trashStorage).moveToTrash(eq(existingNode), any(SessionProvider.class), any());
     inOrder.verify(pathCommandHandler).deleteMapping(TARGET_JCR_PATH);
     inOrder.verify(session).save();
   }
@@ -311,7 +312,7 @@ public class WebdavWriteCommandHandlerTest {
 
     assertFalse(handler.move(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true));
 
-    verify(trashStorage, never()).moveToTrash(any(), any());
+    verify(trashStorage, never()).moveToTrash(any(), any(), any());
     verify(session).move(SOURCE_JCR_PATH, NEW_TARGET_JCR_PATH);
     verify(pathCommandHandler).saveMapping(session, WEBDAV_FILE_PATH, VISIBLE_NAME, node);
   }
@@ -325,7 +326,7 @@ public class WebdavWriteCommandHandlerTest {
     assertTrue(handler.move(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true));
 
     InOrder inOrder = inOrder(trashStorage, pathCommandHandler, session);
-    inOrder.verify(trashStorage).moveToTrash(eq(existingNode), any(SessionProvider.class));
+    inOrder.verify(trashStorage).moveToTrash(eq(existingNode), any(SessionProvider.class), any());
     inOrder.verify(pathCommandHandler).deleteMapping(TARGET_JCR_PATH);
     inOrder.verify(pathCommandHandler).allocateTechnicalName(session, PARENT_JCR_PATH, VISIBLE_NAME);
     inOrder.verify(session).move(SOURCE_JCR_PATH, NEW_TARGET_JCR_PATH);
@@ -564,7 +565,7 @@ public class WebdavWriteCommandHandlerTest {
 
     handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false);
 
-    verify(trashStorage, never()).moveToTrash(any(), any());
+    verify(trashStorage, never()).moveToTrash(any(), any(), any());
     verify(workspace).copy(SOURCE_JCR_PATH, NEW_TARGET_JCR_PATH);
     verify(pathCommandHandler).saveMapping(session, WEBDAV_FILE_PATH, VISIBLE_NAME, node);
   }
@@ -832,7 +833,7 @@ public class WebdavWriteCommandHandlerTest {
   @SneakyThrows
   private void assertTargetReplacedThenCopied() {
     InOrder inOrder = inOrder(trashStorage, pathCommandHandler, workspace);
-    inOrder.verify(trashStorage).moveToTrash(eq(existingNode), any(SessionProvider.class));
+    inOrder.verify(trashStorage).moveToTrash(eq(existingNode), any(SessionProvider.class), any());
     inOrder.verify(pathCommandHandler).deleteMapping(TARGET_JCR_PATH);
     inOrder.verify(workspace).copy(SOURCE_JCR_PATH, NEW_TARGET_JCR_PATH);
     inOrder.verify(pathCommandHandler).saveMapping(session, WEBDAV_FILE_PATH, VISIBLE_NAME, node);
@@ -840,7 +841,7 @@ public class WebdavWriteCommandHandlerTest {
 
   @SneakyThrows
   private void assertTargetUntouched() {
-    verify(trashStorage, never()).moveToTrash(any(), any());
+    verify(trashStorage, never()).moveToTrash(any(), any(), any());
     verify(pathCommandHandler, never()).deleteMapping(anyString());
     verify(session, never()).move(anyString(), anyString());
     verify(pathCommandHandler, never()).saveMapping(any(), anyString(), anyString(), any());
@@ -863,7 +864,7 @@ public class WebdavWriteCommandHandlerTest {
       handler.delete(session, JCR_PATH);
 
       assertEquals(1, providers.constructed().size());
-      verify(trashStorage).moveToTrash(eq(node), eq(providers.constructed().get(0)));
+      verify(trashStorage).moveToTrash(eq(node), eq(providers.constructed().get(0)), any());
       verify(providers.constructed().get(0)).close();
     }
   }

@@ -287,7 +287,7 @@ public class WebdavWriteCommandHandler {
     if (canRemoveNode(node)) {
       SessionProvider sessionProvider = new SessionProvider(((SessionImpl) session).getUserState());
       try {
-        trashStorage.moveToTrash(node, sessionProvider);
+        trashStorage.moveToTrash(node, sessionProvider, session.getUserID());
       } finally {
         sessionProvider.close();
       }
