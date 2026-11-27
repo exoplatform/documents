@@ -210,7 +210,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
       }
       return items;
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The Recycle Bin of the drive " + ownerFilter.getOwnerId() + " cannot be read", e);
+      throw new RecycleBinUnavailableException("The Recycle Bin of the drive " + ownerFilter.getOwnerId() + " cannot be read", e);
     }
   }
 
@@ -221,7 +221,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     try {
       return recycleBinStorage.countItems(ownerFilter);
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The Recycle Bin of the drive " + ownerFilter.getOwnerId() + " cannot be read", e);
+      throw new RecycleBinUnavailableException("The Recycle Bin of the drive " + ownerFilter.getOwnerId() + " cannot be read", e);
     }
   }
 
@@ -302,7 +302,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
       // Only the ids: the bulk action reads each item again at its turn.
       itemIds = recycleBinStorage.getItemIds(ownerId);
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The Recycle Bin of the drive " + ownerId + " cannot be read", e);
+      throw new RecycleBinUnavailableException("The Recycle Bin of the drive " + ownerId + " cannot be read", e);
     }
     startBulkAction(actionId, ActionType.PERMANENTLY_DELETE, itemIds, username, removal(scope, username));
   }
@@ -367,7 +367,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
       // Removed or restored by someone else since it was read.
       throw new ObjectNotFoundException(RecycleBinError.ITEM_NOT_FOUND);
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The item " + item.getId() + " of the Recycle Bin cannot be removed", e);
+      throw new RecycleBinUnavailableException("The item " + item.getId() + " of the Recycle Bin cannot be removed", e);
     }
     countOut(item);
     removedWithIt.forEach(this::countOut);
@@ -415,7 +415,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     try {
       content = recycleBinStorage.getItemContent(itemId);
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The content of the item " + itemId + " of the Recycle Bin cannot be read", e);
+      throw new RecycleBinUnavailableException("The content of the item " + itemId + " of the Recycle Bin cannot be read", e);
     }
     if (content == null) {
       throw new ObjectNotFoundException(RecycleBinError.ITEM_NOT_FOUND);
@@ -519,7 +519,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     try {
       return trashStorage.normalizeRecycleBinItems();
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The items of the trash cannot be read to give them their Recycle Bin facts", e);
+      throw new RecycleBinUnavailableException("The items of the trash cannot be read to give them their Recycle Bin facts", e);
     }
   }
 
@@ -529,7 +529,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     try {
       totals = recycleBinStorage.getDriveTotals();
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The trash cannot be read to count what each Recycle Bin holds", e);
+      throw new RecycleBinUnavailableException("The trash cannot be read to count what each Recycle Bin holds", e);
     }
     recycleBinDriveStorage.replaceAll(totals);
   }
@@ -687,7 +687,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
       // Removed or restored by someone else since it was read.
       throw new ObjectNotFoundException(RecycleBinError.ITEM_NOT_FOUND);
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The item " + item.getId() + " of the Recycle Bin cannot be restored", e);
+      throw new RecycleBinUnavailableException("The item " + item.getId() + " of the Recycle Bin cannot be restored", e);
     }
     countOut(item);
   }
@@ -773,7 +773,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     try {
       item = recycleBinStorage.getItem(itemId);
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The item " + itemId + " of the Recycle Bin cannot be read", e);
+      throw new RecycleBinUnavailableException("The item " + itemId + " of the Recycle Bin cannot be read", e);
     }
     if (item == null) {
       throw new ObjectNotFoundException(RecycleBinError.ITEM_NOT_FOUND);
@@ -786,7 +786,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     try {
       item = recycleBinStorage.getItemOfDocument(documentId);
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The deleted document " + documentId + " cannot be read", e);
+      throw new RecycleBinUnavailableException("The deleted document " + documentId + " cannot be read", e);
     }
     if (item == null) {
       throw new ObjectNotFoundException(RecycleBinError.ITEM_NOT_FOUND);

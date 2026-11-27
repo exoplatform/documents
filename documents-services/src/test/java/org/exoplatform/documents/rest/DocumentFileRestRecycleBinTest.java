@@ -40,6 +40,7 @@ import java.util.List;
 
 import javax.annotation.security.RolesAllowed;
 import javax.ws.rs.core.CacheControl;
+import javax.jcr.RepositoryException;
 import javax.ws.rs.core.Response;
 
 import org.junit.jupiter.api.AfterEach;
@@ -57,6 +58,7 @@ import org.exoplatform.documents.rest.model.RecycleBinDriveEntity;
 import org.exoplatform.documents.rest.model.RecycleBinItemEntity;
 import org.exoplatform.documents.rest.model.RecycleBinSettingsEntity;
 import org.exoplatform.documents.service.RecycleBinService;
+import org.exoplatform.documents.service.RecycleBinUnavailableException;
 import org.exoplatform.portal.rest.CollectionEntity;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
@@ -224,11 +226,13 @@ class DocumentFileRestRecycleBinTest {
             new IllegalArgumentException("recycleBin.restore.locationMissing"),
             new IllegalAccessException("User john neither manages nor publishes in the space 3"),
             new ObjectNotFoundException("Space with id 3 is not found"),
-            new IllegalStateException("The item cannot be restored")).when(service).restoreItem(anyString(), any(), anyString());
+            new RecycleBinUnavailableException("The item /Trash/Users/john/a.txt cannot be restored", new RepositoryException()),
+            new IllegalStateException("A lower layer failed")).when(service).restoreItem(anyString(), any(), anyString());
 
-    int[] statuses = { 404, 403, 400, 403, 404, 500 };
+    int[] statuses = { 404, 403, 400, 403, 404, 500, 500 };
+    // A failure of the server is told by a fixed code, never by its text.
     String[] entities = { "recycleBin.item.notFound", "recycleBin.restore.targetForbidden", "recycleBin.restore.locationMissing", null, null,
-        null };
+        "recycleBin.error.unexpected", "recycleBin.error.unexpected" };
     for (int i = 0; i < statuses.length; i++) {
       Response response = rest.restoreRecycleBinItem(ITEM_ID, null, null, null);
       assertEquals(statuses[i], response.getStatus());

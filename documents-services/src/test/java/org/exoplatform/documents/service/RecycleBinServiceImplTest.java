@@ -329,7 +329,7 @@ class RecycleBinServiceImplTest {
     assertSame(missing, assertThrows(IllegalArgumentException.class, () -> service.restoreItem(ITEM_ID, RecycleBinScope.user(), "john")));
     assertSame(gone, assertThrows(ObjectNotFoundException.class, () -> service.restoreItem(ITEM_ID, RecycleBinScope.user(), "john")));
     assertSame(failure,
-               assertThrows(IllegalStateException.class, () -> service.restoreItem(ITEM_ID, RecycleBinScope.user(), "john")).getCause());
+               assertThrows(RecycleBinUnavailableException.class, () -> service.restoreItem(ITEM_ID, RecycleBinScope.user(), "john")).getCause());
 
     verifyNoInteractions(driveStorage);
   }
@@ -358,14 +358,14 @@ class RecycleBinServiceImplTest {
                                                     () -> service.deleteItem(ITEM_ID, RecycleBinScope.user(), "john"));
     assertEquals(RecycleBinError.ITEM_NOT_FOUND, notFound.getMessage());
     assertSame(failure,
-               assertThrows(IllegalStateException.class, () -> service.deleteItem(ITEM_ID, RecycleBinScope.user(), "john")).getCause());
+               assertThrows(RecycleBinUnavailableException.class, () -> service.deleteItem(ITEM_ID, RecycleBinScope.user(), "john")).getCause());
     when(storage.getItem(ITEM_ID)).thenThrow(failure);
     assertSame(failure,
-               assertThrows(IllegalStateException.class, () -> service.deleteItem(ITEM_ID, RecycleBinScope.user(), "john")).getCause());
+               assertThrows(RecycleBinUnavailableException.class, () -> service.deleteItem(ITEM_ID, RecycleBinScope.user(), "john")).getCause());
     when(storage.getItems(any())).thenThrow(failure);
     when(storage.countItems(any())).thenThrow(failure);
-    assertSame(failure, assertThrows(IllegalStateException.class, () -> service.getItems(RecycleBinScope.user(), null, "john")).getCause());
-    assertSame(failure, assertThrows(IllegalStateException.class, () -> service.countItems(RecycleBinScope.user(), null, "john")).getCause());
+    assertSame(failure, assertThrows(RecycleBinUnavailableException.class, () -> service.getItems(RecycleBinScope.user(), null, "john")).getCause());
+    assertSame(failure, assertThrows(RecycleBinUnavailableException.class, () -> service.countItems(RecycleBinScope.user(), null, "john")).getCause());
 
     verifyNoInteractions(driveStorage);
   }
@@ -736,7 +736,7 @@ class RecycleBinServiceImplTest {
     RepositoryException failure = new RepositoryException("The trash cannot be read");
     when(trashStorage.normalizeRecycleBinItems()).thenThrow(failure);
 
-    IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> service.normalizeItems());
+    RecycleBinUnavailableException thrown = assertThrows(RecycleBinUnavailableException.class, () -> service.normalizeItems());
 
     assertSame(failure, thrown.getCause());
   }
@@ -757,7 +757,7 @@ class RecycleBinServiceImplTest {
     RepositoryException failure = new RepositoryException("The trash cannot be read");
     when(storage.getDriveTotals()).thenThrow(failure);
 
-    IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> service.recountDrives());
+    RecycleBinUnavailableException thrown = assertThrows(RecycleBinUnavailableException.class, () -> service.recountDrives());
 
     assertSame(failure, thrown.getCause());
     verify(driveStorage, never()).replaceAll(any());
@@ -917,7 +917,7 @@ class RecycleBinServiceImplTest {
 
     assertEquals(RecycleBinError.ITEM_NOT_FOUND,
                  assertThrows(ObjectNotFoundException.class, () -> service.getItemContent(ITEM_ID, "john")).getMessage());
-    assertThrows(IllegalStateException.class, () -> service.getItemContent(ITEM_ID, "john"));
+    assertThrows(RecycleBinUnavailableException.class, () -> service.getItemContent(ITEM_ID, "john"));
   }
 
   /** The bulk action the service started: what it is, its items, and what it does to each. */
@@ -1146,7 +1146,7 @@ class RecycleBinServiceImplTest {
   void aBinThatCannotBeReadIsNotEmptiedAndAnEmptyOneStillReportsItsEnd() throws Exception {
     when(storage.getItemIds(JOHN_ID)).thenThrow(new RepositoryException("The index is not available")).thenReturn(List.of());
 
-    assertThrows(IllegalStateException.class, () -> service.emptyBin(ACTION_ID, RecycleBinScope.user(), "john"));
+    assertThrows(RecycleBinUnavailableException.class, () -> service.emptyBin(ACTION_ID, RecycleBinScope.user(), "john"));
     verifyNoInteractions(jcrDeleteFileStorage);
 
     service.emptyBin(ACTION_ID, RecycleBinScope.user(), "john");
