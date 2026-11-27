@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
+import javax.jcr.ItemExistsException;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
@@ -584,7 +585,9 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
    * operations. A failure between them leaves the item in both. The copy
    * replaces nothing: a node of the workspace that already has the item's id,
    * such as the copy a failed restore left there and users edited since, makes
-   * the clone fail, and the item stays in the trash.
+   * the clone fail, the restore is refused as one already made, and the item
+   * stays in the trash. Only a referenceable node keeps its id in a clone, as
+   * the documents of the drives do.
    */
   private void restoreToItsWorkspace(Session session,
                                      Session restoreSession,
@@ -604,7 +607,17 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     String targetPath = target.getPath();
     int count = getFreeNameIndex(restoreSession, targetPath, name);
     String destinationPath = getChildPath(targetPath, count == 0 ? name : JCRDocumentsUtil.increaseNameIndex(name, count));
-    restoreSession.getWorkspace().clone(trashWorkspace, node.getPath(), destinationPath, false);
+    try {
+      restoreSession.getWorkspace().clone(trashWorkspace, node.getPath(), destinationPath, false);
+    } catch (ItemExistsException e) {
+      // A referenceable node keeps its id in the clone: the workspace may
+      // already hold the item, or a document it holds, which the user then
+      // has back.
+      if (holdsAnyOf(restoreSession, node)) {
+        throw new IllegalArgumentException(RecycleBinError.RESTORE_ALREADY_RESTORED);
+      }
+      throw e;
+    }
     Node restored = (Node) restoreSession.getItem(destinationPath);
     giveBackNameAndMarks(restored, count);
     restoreSession.save();
@@ -867,6 +880,32 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
       return RecycleBinError.RESTORE_SHORTCUT_TARGET_GONE;
     }
     return trashWorkspaceTarget && targetPath.startsWith(trashHome + "/") ? RecycleBinError.RESTORE_SHORTCUT_TARGET_IN_BIN : null;
+  }
+
+  /**
+   * Whether a node of the session's workspace has the id of a referenceable
+   * node of the tree given, the ids a clone of that tree keeps.
+   */
+  private static boolean holdsAnyOf(Session session, Node node) throws RepositoryException {
+    if (node.isNodeType(NodeTypeConstants.MIX_REFERENCEABLE) && holds(session, ((ExtendedNode) node).getIdentifier())) {
+      return true;
+    }
+    for (NodeIterator children = node.getNodes(); children.hasNext();) {
+      if (holdsAnyOf(session, children.nextNode())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Whether a node of the session's workspace has the id given. */
+  private static boolean holds(Session session, String identifier) throws RepositoryException {
+    try {
+      ((ExtendedSession) session).getNodeByIdentifier(identifier);
+      return true;
+    } catch (ItemNotFoundException e) {
+      return false;
+    }
   }
 
   /** The node of the trash carrying an id, an item or a shortcut trashed with one. */
