@@ -25,6 +25,13 @@
               <property name="infinispan-configuration" value="jar:/jcr-acl/infinispan-config.xml"/>
             </properties>
           </cache>
+          <!-- The statements of the Recycle Bin run on the engine the platform queries with.
+               The repository is in memory: the index is dropped before each start. -->
+          <query-handler class="org.exoplatform.services.jcr.impl.core.query.lucene.SearchIndex">
+            <properties>
+              <property name="index-dir" value="target/jcr-acl/index"/>
+            </properties>
+          </query-handler>
           <lock-manager class="org.exoplatform.services.jcr.impl.core.lock.infinispan.ISPNCacheableLockManagerImpl">
             <properties>
               <property name="time-out" value="15m"/>
