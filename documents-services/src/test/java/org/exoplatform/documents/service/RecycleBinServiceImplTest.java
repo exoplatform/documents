@@ -1016,28 +1016,42 @@ class RecycleBinServiceImplTest {
   }
 
   @Test
-  void theTurnOfAnItemThatLeftWithAnEarlierOneIsLeftOut() throws Exception {
+  void theTurnOfAnItemThatLeftWithAnEarlierOneOfTheActionCountsItAsRemoved() throws Exception {
     java.util.Map<String, RecycleBinItem> bin = new java.util.HashMap<>();
     bin.put("document", deleted("document", JOHN_ID, 5, 1));
     bin.put("shortcut", deleted("shortcut", JOHN_ID, 1, 1));
+    bin.put("other", deleted("other", JOHN_ID, 2, 1));
+    RecycleBinItem ofASpace = deleted("ofASpace", SALES_ID, 3, 1);
     when(storage.getItem(anyString())).thenAnswer(invocation -> bin.get(invocation.<String> getArgument(0)));
     when(storage.removeItem(anyString())).thenAnswer(invocation -> {
       if (bin.remove(invocation.<String> getArgument(0)) == null) {
         throw new PathNotFoundException("Removed with another item");
       }
-      // The shortcut to a document leaves with it.
+      // The shortcuts to a document leave with it, one of them from the bin of a space.
       RecycleBinItem with = bin.remove("shortcut");
-      return with == null ? List.of() : List.of(with);
+      return with == null ? List.of() : List.of(with, ofASpace);
     });
-    service.deleteItems("15", List.of("document", "shortcut"), RecycleBinScope.user(), "john");
+    service.deleteItems("15", List.of("document", "shortcut", "ofASpace", "gone"), RecycleBinScope.user(), "john");
     Started started = started();
 
     assertTrue(started.action().apply("document"));
-    assertFalse(started.action().apply("shortcut"));
+    // Removed with the document: its turn counts it, so the action reports every item selected.
+    assertTrue(started.action().apply("shortcut"));
+    // Of another bin, or gone before the action: left out.
+    assertFalse(started.action().apply("ofASpace"));
+    assertFalse(started.action().apply("gone"));
 
     verify(storage, times(1)).removeItem(anyString());
     verify(driveStorage).remove(JOHN_ID, 5);
     verify(driveStorage).remove(JOHN_ID, 1);
+    verify(driveStorage).remove(SALES_ID, 3);
+
+    // What a turn of another action removed is not this action's.
+    org.mockito.Mockito.clearInvocations(jcrDeleteFileStorage);
+    service.deleteItems("16",List.of("other", "shortcut"), RecycleBinScope.user(), "john");
+    BulkItemAction other = started().action();
+    assertTrue(other.apply("other"));
+    assertFalse(other.apply("shortcut"));
   }
 
   @Test
@@ -1119,8 +1133,9 @@ class RecycleBinServiceImplTest {
     assertTrue(started.action().apply("a"));
     verify(driveStorage).remove(SALES_ID, 5);
     verify(driveStorage).remove(SALES_ID, 7);
-    // The second left with the first.
-    assertFalse(started.action().apply("b"));
+    // The second left with the first: it counts as removed.
+    assertTrue(started.action().apply("b"));
+    verify(storage, times(1)).removeItem(any());
   }
 
   @Test
