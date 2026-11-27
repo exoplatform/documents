@@ -177,6 +177,9 @@ class DocumentFileRestRecycleBinTest {
     assertRefused(page, rest.getRecycleBinItems(null, null, null, null, null, null, 0, -1));
     assertRefused(page, rest.getRecycleBinDrives(-1, 10));
     assertRefused(page, rest.getRecycleBinDrives(0, -1));
+    // No page larger than the lists offer: a whole bin is not read at once.
+    assertRefused(page, rest.getRecycleBinItems(null, null, null, null, null, null, 0, 101));
+    assertRefused(page, rest.getRecycleBinDrives(0, 101));
     assertRefused(scope, rest.restoreRecycleBinItem(ITEM_ID, "SPACE", null, null));
     assertRefused(scope, rest.deleteRecycleBinItem(ITEM_ID, "DRIVE", null, null));
     assertRefused(scope, rest.restoreRecycleBinItems("1", "nowhere", null, null, List.of(ITEM_ID)));
@@ -307,6 +310,9 @@ class DocumentFileRestRecycleBinTest {
     CollectionEntity<RecycleBinDriveEntity> first = (CollectionEntity<RecycleBinDriveEntity>) rest.getRecycleBinDrives(0, 0).getEntity();
     assertEquals(20, first.getLimit());
     assertEquals(Boolean.FALSE, first.get("administratorAccessEnabled"));
+    // The largest page the lists offer is served.
+    assertEquals(200, rest.getRecycleBinDrives(0, 100).getStatus());
+    verify(service).getDrives(0, 100, "john");
 
     when(service.getDrives(anyLong(), anyInt(), anyString())).thenThrow(new IllegalAccessException("User john is no administrator of the platform"));
     assertEquals(403, rest.getRecycleBinDrives(0, 10).getStatus());
