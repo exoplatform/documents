@@ -58,6 +58,9 @@ public final class RecycleBinError {
   /** A bulk action is started under an id that is no UUID. */
   public static final String ACTION_ID_INVALID        = "recycleBin.actionId.invalid";
 
+  /** The server failed to serve the request, whatever it asked. */
+  public static final String UNEXPECTED               = "recycleBin.error.unexpected";
+
   private RecycleBinError() {
   }
 
