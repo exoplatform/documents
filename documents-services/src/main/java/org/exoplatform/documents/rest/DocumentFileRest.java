@@ -147,6 +147,9 @@ public class DocumentFileRest implements ResourceContainer {
   /** The page of a listing of the Recycle Bin that names no size. */
   private static final int                  RECYCLE_BIN_PAGE_SIZE  = 20;
 
+  /** The largest page of a listing of the Recycle Bin, the largest its lists offer. */
+  private static final int                  RECYCLE_BIN_MAX_PAGE_SIZE = 100;
+
   private static final int                  CACHE_IN_SECONDS       = 7 * 86400;
 
   private static final int                  CACHE_IN_MILLI_SECONDS = CACHE_IN_SECONDS * 1000;
@@ -2232,7 +2235,7 @@ public class DocumentFileRest implements ResourceContainer {
   }
 
   private static void checkPage(int offset, int limit) {
-    if (offset < 0 || limit < 0) {
+    if (offset < 0 || limit < 0 || limit > RECYCLE_BIN_MAX_PAGE_SIZE) {
       throw new IllegalArgumentException(RecycleBinError.PAGE_INVALID);
     }
   }
