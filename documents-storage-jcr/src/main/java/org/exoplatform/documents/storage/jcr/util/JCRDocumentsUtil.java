@@ -1497,26 +1497,39 @@ public class JCRDocumentsUtil {
     } else {
       ownerHomePath = getUserHomePath(nodeHierarchyCreator, systemProvider, ownerIdentity.getRemoteId());
     }
-    synchronized (RECYCLE_BIN_FOLDER_LOCK) {
-      Node level = (Node) systemSession.getItem(trashHomePath);
-      String levelNodeType = level.getPrimaryNodeType().getName();
-      boolean firstLevel = true;
-      for (String levelName : ownerHomePath.split("/")) {
-        if (levelName.isEmpty()) {
-          continue;
-        }
-        Node nextLevel = findRecycleBinFolderLevel(level, levelName);
-        if (nextLevel == null) {
-          if (!create) {
-            return null;
-          }
-          nextLevel = createRecycleBinFolderLevel(systemSession, level, levelName, levelNodeType, firstLevel);
-        }
-        level = nextLevel;
-        firstLevel = false;
-      }
-      return level;
+    Node binFolder = walkRecycleBinFolder(systemSession, trashHomePath, ownerHomePath, false);
+    if (binFolder != null || !create) {
+      return binFolder;
     }
+    // A level is missing: the levels are walked again under the lock, so that
+    // two first deletions of a drive never create the same level twice.
+    synchronized (RECYCLE_BIN_FOLDER_LOCK) {
+      return walkRecycleBinFolder(systemSession, trashHomePath, ownerHomePath, true);
+    }
+  }
+
+  private static Node walkRecycleBinFolder(Session systemSession,
+                                           String trashHomePath,
+                                           String ownerHomePath,
+                                           boolean create) throws RepositoryException {
+    Node level = (Node) systemSession.getItem(trashHomePath);
+    String levelNodeType = level.getPrimaryNodeType().getName();
+    boolean firstLevel = true;
+    for (String levelName : ownerHomePath.split("/")) {
+      if (levelName.isEmpty()) {
+        continue;
+      }
+      Node nextLevel = findRecycleBinFolderLevel(level, levelName);
+      if (nextLevel == null) {
+        if (!create) {
+          return null;
+        }
+        nextLevel = createRecycleBinFolderLevel(systemSession, level, levelName, levelNodeType, firstLevel);
+      }
+      level = nextLevel;
+      firstLevel = false;
+    }
+    return level;
   }
 
   private static Node findRecycleBinFolderLevel(Node parent, String levelName) throws RepositoryException {
