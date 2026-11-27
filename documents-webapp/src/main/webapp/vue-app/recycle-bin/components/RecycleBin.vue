@@ -48,9 +48,9 @@
       :can-empty="!!total || !!name"
       :busy="busy"
       @filter="name = $event"
-      @empty="$refs.confirmEmpty.open()"
-      @restore-selection="restore(selection)"
-      @delete-selection="confirmDelete(selection)" />
+      @empty="$refs.actions.confirmEmpty()"
+      @restore-selection="$refs.actions.restore(selection)"
+      @delete-selection="$refs.actions.confirmDelete(selection)" />
     <documents-recycle-bin-list
       ref="list"
       :bin="bin"
@@ -61,25 +61,18 @@
       @total="total = $event"
       @error="displayError"
       @view="view"
-      @restore="restore([$event])"
-      @delete="confirmDelete([$event])" />
-    <documents-recycle-bin-confirm-dialog
-      ref="confirmDelete"
-      :title="$t('recycleBin.confirm.delete.title')"
-      :message="$t('recycleBin.confirm.delete.message')"
-      dialog-id="recycleBinConfirmDelete"
-      @confirm="remove(itemsToDelete)" />
-    <documents-recycle-bin-confirm-dialog
-      ref="confirmEmpty"
-      :title="$t('recycleBin.confirm.empty.title')"
-      :message="$t('recycleBin.confirm.empty.message')"
-      dialog-id="recycleBinConfirmEmpty"
-      @confirm="empty" />
+      @restore="$refs.actions.restore([$event])"
+      @delete="$refs.actions.confirmDelete([$event])" />
+    <documents-recycle-bin-actions
+      ref="actions"
+      :bin="bin"
+      :total="total"
+      :refresh="refresh"
+      @busy="busy = $event"
+      @changed="$emit('changed')" />
   </div>
 </template>
 <script>
-import {addActionEndListener, removeActionEndListener} from '../js/RecycleBinNotifications.js';
-
 export default {
   props: {
     scope: {
@@ -106,9 +99,8 @@ export default {
     name: null,
     selection: [],
     total: 0,
-    itemsToDelete: [],
-    // The bulk action this bin waits the end of: {actionId, kind}
-    pending: null,
+    // Whether the bin waits the end of a bulk action
+    busy: false,
   }),
   computed: {
     bin() {
@@ -117,9 +109,6 @@ export default {
         spaceId: this.spaceId,
         ownerIdentityId: this.ownerIdentityId,
       };
-    },
-    busy() {
-      return !!this.pending;
     },
     title() {
       return this.openedDrive?.name
@@ -141,7 +130,6 @@ export default {
     },
   },
   created() {
-    addActionEndListener(this.actionEnded);
     if (this.scope === 'SPACE' && this.spaceId) {
       this.$spaceService.getSpaceById(this.spaceId)
         .then(space => this.space = space)
@@ -151,95 +139,12 @@ export default {
       .then(settings => this.retentionDays = settings?.retentionDays || null)
       .catch(this.displayError);
   },
-  beforeDestroy() {
-    removeActionEndListener(this.actionEnded);
-  },
   methods: {
     view(item) {
       this.$recycleBinService.viewItem(item);
     },
-    restore(items) {
-      if (items.length === 1) {
-        return this.$recycleBinService.restoreItem(this.bin, items[0].id)
-          .then(() => this.done('restore', 1))
-          .catch(this.failed);
-      }
-      return this.start('restore', items.length, actionId => this.$recycleBinService.restoreItems(this.bin, actionId, items.map(item => item.id)));
-    },
-    confirmDelete(items) {
-      this.itemsToDelete = items.slice();
-      this.$refs.confirmDelete.open();
-    },
-    remove(items) {
-      if (items.length === 1) {
-        return this.$recycleBinService.deleteItem(this.bin, items[0].id)
-          .then(() => this.done('delete', 1))
-          .catch(this.failed);
-      }
-      return this.start('delete', items.length, actionId => this.$recycleBinService.deleteItems(this.bin, actionId, items.map(item => item.id)));
-    },
-    empty() {
-      return this.start('empty', null, actionId => this.$recycleBinService.emptyBin(this.bin, actionId));
-    },
-    // requested: the number of items the action is asked to treat, unknown for an Empty
-    start(kind, requested, request) {
-      const actionId = this.$recycleBinService.newActionId();
-      this.pending = {actionId, kind, requested};
-      return request(actionId).catch(error => {
-        this.pending = null;
-        this.failed(error);
-      });
-    },
-    // An action that succeeds may still leave items out, one that left the bin
-    // meanwhile as one that could not be read at its turn: what it treated is
-    // compared with what it was asked, and what an Empty leaves with the list.
-    actionEnded(action) {
-      if (this.pending?.actionId === action.actionId) {
-        const {kind, requested} = this.pending;
-        this.pending = null;
-        if (!action.succeeded) {
-          this.partial(kind);
-        } else if (kind === 'empty') {
-          this.changed(kind).then(() => {
-            if (this.total) {
-              this.alertPartial(kind);
-            } else {
-              this.alertDone(kind, action.numberOfItems);
-            }
-          });
-        } else if (action.numberOfItems === requested) {
-          this.done(kind, action.numberOfItems);
-        } else {
-          this.partial(kind);
-        }
-      }
-    },
-    done(kind, count) {
-      this.alertDone(kind, count);
-      return this.changed(kind);
-    },
-    partial(kind) {
-      this.alertPartial(kind);
-      return this.changed(kind);
-    },
-    alertDone(kind, count) {
-      this.$recycleBinService.displayAlert(this.$t(`recycleBin.${kind}.success`, {0: count}));
-    },
-    alertPartial(kind) {
-      this.$recycleBinService.displayAlert(this.$t(`recycleBin.${kind}.partial`), 'warning');
-    },
-    failed(error) {
-      this.displayError(error);
-      // What was refused may have left the bin meanwhile: the list is read again.
-      this.$refs.list.refresh();
-    },
     // Reads the list again; resolved once it holds what the bin now has.
-    changed(kind) {
-      this.$emit('changed');
-      if (kind === 'restore') {
-        // The documents application of the page, when there is one, lists what came back.
-        this.$root.$emit('documents-refresh-files');
-      }
+    refresh() {
       return this.$refs.list.refresh();
     },
     displayError(error) {
