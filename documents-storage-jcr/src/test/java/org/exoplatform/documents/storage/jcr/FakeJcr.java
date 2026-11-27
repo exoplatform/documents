@@ -103,7 +103,10 @@ public class FakeJcr {
     }
 
     public boolean has(String type) {
-      return type.equals(primaryType) || mixins.contains(type);
+      // nt:resource, the content of a file, extends mix:referenceable in the
+      // node types of the eXo JCR
+      return type.equals(primaryType) || mixins.contains(type)
+          || "mix:referenceable".equals(type) && "nt:resource".equals(primaryType);
     }
 
     public Item mixin(String... names) {
@@ -532,11 +535,12 @@ public class FakeJcr {
   }
 
   /**
-   * A clone keeps the id of the node it copies, and is persisted at once: it
-   * does not wait for the save of the session. A node of this workspace that
-   * already has that id is removed first when {@code removeExisting} is set,
-   * wherever it is, and makes the clone fail otherwise, as the repository
-   * does.
+   * A clone is persisted at once: it does not wait for the save of the
+   * session. As the repository does (ItemDataCloneVisitor, on every node of
+   * the copied tree), a referenceable node keeps its id, and a node of this
+   * workspace that already has that id is removed first when
+   * {@code removeExisting} is set, wherever it is, and makes the clone fail
+   * otherwise; any other node is copied under a new id.
    */
   private void cloneFrom(String sourceWorkspace,
                          String sourcePath,
@@ -549,13 +553,14 @@ public class FakeJcr {
     if (source == null || destinationParent == null) {
       throw new PathNotFoundException(source == null ? sourcePath : destinationPath);
     }
-    Item existing = find(root, source.id);
-    if (existing != null) {
+    List<Item> held = new ArrayList<>();
+    collectHeld(source, held);
+    for (Item existing : held) {
       if (!removeExisting) {
-        throw new ItemExistsException("A node of the workspace already has the id " + source.id);
+        throw new ItemExistsException("A node of the workspace already has the id " + existing.id);
       }
       existing.parent.children.remove(existing);
-      Item savedExisting = find(savedRoot, source.id);
+      Item savedExisting = find(savedRoot, existing.id);
       if (savedExisting != null) {
         savedExisting.parent.children.remove(savedExisting);
       }
@@ -564,10 +569,36 @@ public class FakeJcr {
     copy.name = destinationPath.substring(slash + 1);
     destinationParent.children.add(copy);
     Item savedParent = find(savedRoot, destinationParent.id);
+    Item savedCopy = null;
     if (savedParent != null) {
-      Item savedCopy = copy(source, savedParent);
+      savedCopy = copy(source, savedParent);
       savedCopy.name = copy.name;
       savedParent.children.add(savedCopy);
+    }
+    renewIds(copy, savedCopy);
+  }
+
+  /** The nodes of this workspace that have the id of a referenceable node of the tree given. */
+  private void collectHeld(Item source, List<Item> held) {
+    Item existing = source.has("mix:referenceable") ? find(root, source.id) : null;
+    if (existing != null) {
+      held.add(existing);
+    }
+    for (Item child : source.children) {
+      collectHeld(child, held);
+    }
+  }
+
+  /** Gives each node of a clone that is not referenceable a new id, the same in the session and once saved. */
+  private void renewIds(Item copy, Item savedCopy) {
+    if (!copy.has("mix:referenceable")) {
+      copy.id = newId();
+      if (savedCopy != null) {
+        savedCopy.id = copy.id;
+      }
+    }
+    for (int i = 0; i < copy.children.size(); i++) {
+      renewIds(copy.children.get(i), savedCopy == null ? null : savedCopy.children.get(i));
     }
   }
 

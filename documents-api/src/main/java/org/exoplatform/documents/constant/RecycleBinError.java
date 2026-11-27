@@ -34,6 +34,9 @@ public final class RecycleBinError {
   /** Neither the folder the item was deleted from nor a drive to restore it to exists any more. */
   public static final String RESTORE_LOCATION_MISSING = "recycleBin.restore.locationMissing";
 
+  /** The workspace the item was deleted from already holds it, or a document it holds: a former restore copied it back and left it in the bin. */
+  public static final String RESTORE_ALREADY_RESTORED = "recycleBin.restore.alreadyRestored";
+
   /** The item is a shortcut whose document is in a Recycle Bin: restored, it would open nothing until that document is restored. */
   public static final String RESTORE_SHORTCUT_TARGET_IN_BIN = "recycleBin.restore.shortcutTargetInBin";
 
