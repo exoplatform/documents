@@ -19,6 +19,7 @@ package org.exoplatform.documents.service;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -305,15 +306,23 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     startBulkAction(actionId, ActionType.PERMANENTLY_DELETE, itemIds, username, removal(scope, username));
   }
 
-  /** The removal of an item at its turn: one that already left, alone or with another, is left out. */
+  /**
+   * The removal of an item at its turn. One that an earlier turn of the same
+   * action removed with its own item, as a shortcut leaves with its document,
+   * counts as removed; one that left otherwise is left out.
+   */
   private BulkItemAction removal(RecycleBinScope scope, String username) {
+    // The turns of an action run one after the other, on one thread.
+    Set<String> removedByAnEarlierTurn = new HashSet<>();
     return itemId -> {
       RecycleBinItem item = getItemAtTurn(itemId, scope, username);
       if (item == null) {
-        return false;
+        return removedByAnEarlierTurn.contains(itemId);
       }
       try {
-        remove(item);
+        remove(item).stream()
+                    .filter(removed -> Objects.equals(removed.getOwnerId(), item.getOwnerId()))
+                    .forEach(removed -> removedByAnEarlierTurn.add(removed.getId()));
         return true;
       } catch (ObjectNotFoundException e) {
         return false;
@@ -343,8 +352,13 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     return item != null && Objects.equals(item.getOwnerId(), ownerId) ? item : null;
   }
 
-  /** Removes an item for good, with what leaves with it, and counts them out of their drives. */
-  private void remove(RecycleBinItem item) throws ObjectNotFoundException {
+  /**
+   * Removes an item for good, with what leaves with it, and counts them out of
+   * their drives.
+   *
+   * @return the items of a bin that left with it
+   */
+  private List<RecycleBinItem> remove(RecycleBinItem item) throws ObjectNotFoundException {
     List<RecycleBinItem> removedWithIt;
     try {
       removedWithIt = recycleBinStorage.removeItem(item.getId());
@@ -356,6 +370,7 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     }
     countOut(item);
     removedWithIt.forEach(this::countOut);
+    return removedWithIt;
   }
 
   private void startBulkAction(String actionId, ActionType actionType, List<String> itemIds, String username, BulkItemAction itemAction) {
