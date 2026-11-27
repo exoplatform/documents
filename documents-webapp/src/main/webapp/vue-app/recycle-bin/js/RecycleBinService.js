@@ -22,8 +22,9 @@ const PRECISE_SIZE_UNIT = SIZE_UNITS.indexOf('GB');
 
 let labels = null;
 
+// The entries of the Recycle Bin, served by the documents webapp's own REST.
 function baseUrl() {
-  return `${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/documents/recycle-bin`;
+  return '/documents-portlet/rest/recycle-bin';
 }
 
 // The bin a request acts in, as the query parameters the REST entries read.
