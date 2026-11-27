@@ -48,6 +48,17 @@ public interface RecycleBinStorage {
   List<RecycleBinItem> getItems(RecycleBinFilter filter) throws RepositoryException;
 
   /**
+   * Lists the ids of the items of the bin of a drive, the ones
+   * {@link #getItems(RecycleBinFilter)} lists, in no order and without reading
+   * the items themselves.
+   *
+   * @param ownerId identity id of the user or the space the drive belongs to
+   * @return the ids {@link #removeItem(String)} takes
+   * @throws RepositoryException when the bin cannot be read
+   */
+  List<String> getItemIds(long ownerId) throws RepositoryException;
+
+  /**
    * Counts the items {@link #getItems(RecycleBinFilter)} lists for a filter,
    * whatever its page.
    *
