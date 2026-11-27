@@ -591,6 +591,29 @@ class JCRRecycleBinStorageTest {
     assertEquals(1, linkLookups(before));
   }
 
+  /**
+   * The repository runs the actions bound to a removal only for the node
+   * remove() is called on: ecms withdraws the share of a cloud file when the
+   * shortcut to it is removed (RemoveCloudFileLinkAction, bound to the
+   * removal of an ecd:cloudFileLink, not deep). A folder removed by a single
+   * remove() would leave the cloud files its shortcuts point at shared for
+   * good.
+   */
+  @Test
+  void eachShortcutAFolderHoldsIsRemovedOnItsOwnDeepestFirstBeforeTheFolder() throws Exception {
+    Item folder = jcr.add(JOHN_BIN + "/archive", "nt:folder");
+    folder.mixin("exo:recycleBinItem", "exo:restoreLocation").set("exo:trashId", ID_1).set("exo:recycleBinOwner", "7");
+    Item top = jcr.add(JOHN_BIN + "/archive/top-link", "exo:symlink").set("exo:uuid", "a-cloud-file");
+    Item deep = jcr.add(JOHN_BIN + "/archive/Deep/deep-link", "exo:symlink").set("exo:uuid", "another-cloud-file");
+    jcr.commit();
+
+    storage.removeItem(ID_1);
+
+    assertEquals(List.of(deep.getId(), top.getId(), folder.getId()), jcr.getRemovals());
+    assertEquals(1, jcr.getSaves());
+    assertNull(jcr.find(folder.getId()));
+  }
+
   private long linkLookups(int from) {
     return jcr.getStatements().subList(from, jcr.getStatements().size()).stream().filter(s -> s.startsWith("SELECT * FROM exo:symlink ")).count();
   }
