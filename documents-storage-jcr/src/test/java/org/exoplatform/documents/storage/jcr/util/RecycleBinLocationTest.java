@@ -338,6 +338,42 @@ class RecycleBinLocationTest {
     }
   }
 
+  /**
+   * A deletion takes the lock of the creations only to create a level that is
+   * missing: one whose bin folder exists does not wait for a creation in
+   * another drive.
+   */
+  @Test
+  void anExistingBinFolderIsFoundWithoutWaitingForACreation() throws Exception {
+    Node created = binFolder(john, true);
+    java.lang.reflect.Field lockField = JCRDocumentsUtil.class.getDeclaredField("RECYCLE_BIN_FOLDER_LOCK");
+    lockField.setAccessible(true);
+    Object lock = lockField.get(null);
+    java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    Thread creation = new Thread(() -> {
+      synchronized (lock) {
+        held.countDown();
+        try {
+          release.await();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+    });
+    creation.start();
+    java.util.concurrent.ExecutorService deletion = java.util.concurrent.Executors.newSingleThreadExecutor();
+    try {
+      held.await();
+      java.util.concurrent.Future<String> found = deletion.submit(() -> binFolder(john, true).getPath());
+      assertEquals(created.getPath(), found.get(5, java.util.concurrent.TimeUnit.SECONDS));
+    } finally {
+      release.countDown();
+      creation.join();
+      deletion.shutdownNow();
+    }
+  }
+
   private String owner(String path) throws RepositoryException {
     return JCRDocumentsUtil.resolveRecycleBinOwner(path, nodeHierarchyCreator, identityManager, spaceService, systemProvider);
   }
