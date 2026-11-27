@@ -42,7 +42,7 @@ import io.meeds.portal.thumbnail.model.FileContent;
  * ({@link IllegalAccessException}), then what is wrong in the request
  * ({@link IllegalArgumentException}, whose message is a code of
  * {@link org.exoplatform.documents.constant.RecycleBinError} when it has
- * one). A repository that cannot answer is an {@link IllegalStateException},
+ * one). A repository that cannot answer is a {@link RecycleBinUnavailableException},
  * and the item is then left where it was.
  */
 public interface RecycleBinService {
@@ -323,7 +323,7 @@ public interface RecycleBinService {
    * tries it again.
    *
    * @return the number of items given their facts
-   * @throws IllegalStateException when the items of the trash cannot be read
+   * @throws RecycleBinUnavailableException when the items of the trash cannot be read
    */
   int normalizeItems();
 
@@ -336,7 +336,7 @@ public interface RecycleBinService {
    * the next count. A failure to write these totals is let out as it is, so
    * that a caller does not take them for written.
    *
-   * @throws IllegalStateException when the trash cannot be read
+   * @throws RecycleBinUnavailableException when the trash cannot be read
    */
   void recountDrives();
 
