@@ -2188,8 +2188,14 @@ public class DocumentFileRest implements ResourceContainer {
     } catch (IllegalArgumentException e) {
       return refuseRecycleBin(Status.BAD_REQUEST, e);
     } catch (Exception e) {
-      LOG.error("Error while serving a request on a Recycle Bin", e);
-      return Response.serverError().cacheControl(NO_STORE_CACHE_CONTROL).build();
+      // A failure of the server, a RecycleBinUnavailableException when the
+      // repository could not answer: the caller reads a code, not its text.
+      LOG.warn("A request on a Recycle Bin failed", e);
+      return Response.serverError()
+                     .cacheControl(NO_STORE_CACHE_CONTROL)
+                     .entity(RecycleBinError.UNEXPECTED)
+                     .type(MediaType.TEXT_PLAIN)
+                     .build();
     }
   }
 
