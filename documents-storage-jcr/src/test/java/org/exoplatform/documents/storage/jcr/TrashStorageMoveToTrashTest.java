@@ -649,7 +649,8 @@ class TrashStorageMoveToTrashTest {
   @Test
   void aNodeOfAnotherWorkspaceIsCopiedToTheTrashWithItsFactsAndTheListenersToldOnceItIsSaved() throws Exception {
     FakeJcr other = new FakeJcr("dms-system");
-    Item file = other.addFile("/templates/form.txt", 4);
+    // Referenceable, as the documents of the drives are: its id survives the clone
+    Item file = other.addFile("/templates/form.txt", 4).mixin("mix:referenceable");
     jcr.linkWorkspace(other);
     SessionImpl otherSystemSession = other.session("__system");
     when(systemProvider.getSession(eq("dms-system"), any())).thenReturn(otherSystemSession);
