@@ -285,8 +285,12 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
           collect(session, linksTo(item), itemPath, shortcuts);
         }
         collect(session, selectItems() + " AND " + NodeTypeConstants.RECYCLE_BIN_OF + " = '" + itemId + "'", itemPath, shortcuts);
+        // The shortcuts the folder holds, deepest first.
+        Map<String, Node> held = new TreeMap<>(Comparator.comparingInt((String path) -> path.split("/").length)
+                                                         .reversed()
+                                                         .thenComparing(Comparator.naturalOrder()));
         if (JCRDocumentsUtil.isFolder(item)) {
-          collectShortcutsInside(session, item, itemPath, shortcuts);
+          collectShortcutsInside(session, item, itemPath, shortcuts, held);
         }
         // A shortcut that leaves with the item may be an item of a bin itself:
         // it is read before it is removed, for the caller to count it out. A
@@ -298,6 +302,13 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
               && shortcut.hasProperty(NodeTypeConstants.RECYCLE_BIN_OWNER)) {
             removedWithIt.add(toItem(shortcut));
           }
+          shortcut.remove();
+        }
+        // Each shortcut the folder holds is removed by a remove() of its own:
+        // the repository runs the actions bound to a removal (the share of a
+        // cloud file withdrawn when its shortcut goes) for the node remove() is
+        // called on, never for the nodes under it.
+        for (Node shortcut : held.values()) {
           shortcut.remove();
         }
         item.remove();
@@ -862,9 +873,14 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
    * Adds the shortcuts to the nodes a folder holds, looked up node by node as
    * the trash of the folder walked them: the shortcuts users deleted to one of
    * them are items of their own bins, which the trash of the folder left where
-   * they were, and which would point at nothing once the folder is gone.
+   * they were, and which would point at nothing once the folder is gone. The
+   * shortcuts the folder holds itself go to {@code held}.
    */
-  private void collectShortcutsInside(Session session, Node folder, String folderPath, Map<String, Node> found) throws RepositoryException {
+  private void collectShortcutsInside(Session session,
+                                      Node folder,
+                                      String folderPath,
+                                      Map<String, Node> found,
+                                      Map<String, Node> held) throws RepositoryException {
     Deque<Node> nodes = new ArrayDeque<>();
     for (NodeIterator children = folder.getNodes(); children.hasNext();) {
       nodes.add(children.nextNode());
@@ -872,6 +888,7 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     while (!nodes.isEmpty()) {
       Node node = nodes.poll();
       if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
+        held.put(node.getPath(), node);
         continue;
       }
       collect(session, linksTo(node), folderPath, found);
