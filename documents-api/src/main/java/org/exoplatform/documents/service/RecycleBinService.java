@@ -237,7 +237,7 @@ public interface RecycleBinService {
    * Removes for good several items of a bin, as a bulk action, the way
    * {@link #restoreItems} restores them, each as {@link #deleteItem} does. An
    * item that left with another one of the action, as a shortcut does with
-   * the document it points at, is left out.
+   * the document it points at, counts as removed.
    *
    * @param actionId the id the action reports under and is cancelled by
    * @param itemIds ids of the items in the bin
