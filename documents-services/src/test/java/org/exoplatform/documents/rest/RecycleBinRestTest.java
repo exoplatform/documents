@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -160,18 +161,15 @@ class RecycleBinRestTest {
   }
 
   @Test
-  void aBinThatIsNotNamedInFullOrAPageThatIsNoneIsRefusedBeforeTheServiceIsAsked() throws Exception {
+  void aBinThatIsNotNamedInFullOrAPageOfDrivesThatIsNoneIsRefusedBeforeTheServiceIsAsked() throws Exception {
     String scope = "recycleBin.scope.invalid";
     String page = "recycleBin.page.invalid";
     assertRefused(scope, get("/recycle-bin/items?scope=SPACE&ownerIdentityId=7"));
     assertRefused(scope, get("/recycle-bin/items?scope=DRIVE&spaceId=3"));
     assertRefused(scope, get("/recycle-bin/items?scope=EVERYONE&spaceId=3&ownerIdentityId=7"));
-    assertRefused(page, get("/recycle-bin/items?offset=-1&limit=10"));
-    assertRefused(page, get("/recycle-bin/items?limit=-1"));
     assertRefused(page, get("/recycle-bin/drives?offset=-1&limit=10"));
     assertRefused(page, get("/recycle-bin/drives?limit=-1"));
-    // No page larger than the lists offer: a whole bin is not read at once.
-    assertRefused(page, get("/recycle-bin/items?limit=101"));
+    // No page larger than the list offers: the drives are not read at once.
     assertRefused(page, get("/recycle-bin/drives?limit=101"));
     assertRefused(scope, put("/recycle-bin/items/" + ITEM_ID + "/restore?scope=SPACE"));
     assertRefused(scope, delete("/recycle-bin/items/" + ITEM_ID + "?scope=DRIVE"));
@@ -180,6 +178,27 @@ class RecycleBinRestTest {
     assertRefused(scope, delete("/recycle-bin/" + ACTION_ID + "?scope=DRIVE"));
 
     verifyNoInteractions(service);
+  }
+
+  /**
+   * The bin a page is asked of is checked first: one the caller does not
+   * hold, or that does not exist, is told so whatever the page, as the
+   * service tells it; the page is then checked, and no larger than the lists
+   * offer, so that a whole bin is not read at once.
+   */
+  @Test
+  void aPageOfItemsIsCheckedOnceItsBinIsFoundAndHeld() throws Exception {
+    String page = "recycleBin.page.invalid";
+    doThrow(new IllegalAccessException("not the holder")).when(service).countItems(eq(RecycleBinScope.space(9)), any(), eq("john"));
+    doThrow(new ObjectNotFoundException("no space")).when(service).countItems(eq(RecycleBinScope.space(8)), any(), eq("john"));
+
+    assertEquals(403, call(get("/recycle-bin/items?scope=SPACE&spaceId=9&limit=101")).getStatus());
+    assertEquals(404, call(get("/recycle-bin/items?scope=SPACE&spaceId=8&offset=-1")).getStatus());
+    assertRefused(page, get("/recycle-bin/items?offset=-1&limit=10"));
+    assertRefused(page, get("/recycle-bin/items?limit=-1"));
+    assertRefused(page, get("/recycle-bin/items?limit=101"));
+
+    verify(service, never()).getItems(any(), any(), anyString());
   }
 
   @Test

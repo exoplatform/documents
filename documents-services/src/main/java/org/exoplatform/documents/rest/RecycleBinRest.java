@@ -116,20 +116,21 @@ public class RecycleBinRest {
                                          @Parameter(description = "Offset of results to return") @RequestParam(name = "offset", defaultValue = "0") int offset,
                                          @Parameter(description = "Limit of results to return, 20 when 0, at most 100") @RequestParam(name = "limit", defaultValue = "0") int limit) {
     return answer(() -> {
-      checkPage(offset, limit);
       RecycleBinScope bin = toScope(scope, spaceId, ownerIdentityId);
       int pageSize = limit == 0 ? PAGE_SIZE : limit;
       RecycleBinFilter filter = new RecycleBinFilter(0, name, toSortField(sortField), "asc".equalsIgnoreCase(sortDirection), offset, pageSize);
+      String username = request.getRemoteUser();
+      // The bin is checked first, by the count (403, 404), then the page (400),
+      // in the order the service checks them.
+      int size = recycleBinService.countItems(bin, filter, username);
+      checkPage(offset, limit);
       // The items of the bin of a drive an administrator acts on are not opened.
       boolean viewable = bin.getType() != RecycleBinScopeType.DRIVE;
-      String username = request.getRemoteUser();
       List<RecycleBinItemEntity> entities = recycleBinService.getItems(bin, filter, username)
                                                              .stream()
                                                              .map(item -> RecycleBinEntityBuilder.toItemEntity(item, viewable, identityManager))
                                                              .toList();
-      return ResponseEntity.ok()
-                           .cacheControl(noStore())
-                           .body(new CollectionEntity<>(entities, offset, pageSize, recycleBinService.countItems(bin, filter, username)));
+      return ResponseEntity.ok().cacheControl(noStore()).body(new CollectionEntity<>(entities, offset, pageSize, size));
     });
   }
 
