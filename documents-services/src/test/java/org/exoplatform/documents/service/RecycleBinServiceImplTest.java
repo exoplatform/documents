@@ -533,7 +533,12 @@ class RecycleBinServiceImplTest {
     when(storage.getIdsDeletedBefore(any())).thenReturn(List.of());
     runHanded();
     assertEquals(0, toldTo(rootAcl, 1).getNumberOfItems());
-    verify(trashStorage, never()).normalizeRecycleBinItems();
+    // As every purge, it starts with the facts of the former items of the
+    // trash, then selects; the counts are the daily run's.
+    InOrder order = inOrder(trashStorage, storage);
+    order.verify(trashStorage).normalizeRecycleBinItems();
+    order.verify(storage).getIdsDeletedBefore(any());
+    verify(storage, never()).getDriveTotals();
   }
 
   @Test
@@ -620,8 +625,8 @@ class RecycleBinServiceImplTest {
     service.purgeExpired("root");
     runHanded();
 
-    // Neither the facts nor the counts: they are the daily run's.
-    verifyNoInteractions(trashStorage);
+    // The facts, as every purge starts with them; not the counts: they are the daily run's.
+    verify(trashStorage).normalizeRecycleBinItems();
     verify(storage, never()).getDriveTotals();
     verify(driveStorage, never()).replaceAll(any());
     // What failed is left, and the run goes on to the last.
@@ -657,9 +662,9 @@ class RecycleBinServiceImplTest {
     assertEquals(1, handedRuns.size());
     runHanded();
 
-    // One run was handed over, and it went round twice.
+    // One run was handed over, and it went round twice, each round with the facts first.
     verify(storage, times(2)).getIdsDeletedBefore(any());
-    verify(trashStorage, times(1)).normalizeRecycleBinItems();
+    verify(trashStorage, times(2)).normalizeRecycleBinItems();
     toldTo(rootAcl, 1);
     toldTo(maryAcl, 1);
 
@@ -667,7 +672,7 @@ class RecycleBinServiceImplTest {
     service.purgeExpired();
     assertEquals(1, handedRuns.size());
     runHanded();
-    verify(trashStorage, times(2)).normalizeRecycleBinItems();
+    verify(trashStorage, times(3)).normalizeRecycleBinItems();
     verify(listenerService, times(2)).broadcast(anyString(), any(), any());
   }
 
