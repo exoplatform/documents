@@ -590,14 +590,16 @@ public class RecycleBinServiceImpl implements RecycleBinService {
   private void runPurgeRound(boolean dailyRun, List<String> requesters) {
     int removed = 0;
     boolean failed = false;
+    // Every purge starts with the former items of the trash given their facts:
+    // an item without a deletion date is selected by none.
+    runStep("gives the former items of the trash their Recycle Bin facts", () -> {
+      int normalized = normalizeItems();
+      if (normalized > 0) {
+        LOG.info("{} item(s) of the trash were given their Recycle Bin facts", normalized);
+      }
+    });
     if (dailyRun) {
-      runDailyStep("gives the former items of the trash their Recycle Bin facts", () -> {
-        int normalized = normalizeItems();
-        if (normalized > 0) {
-          LOG.info("{} item(s) of the trash were given their Recycle Bin facts", normalized);
-        }
-      });
-      runDailyStep("counts again what each Recycle Bin holds", this::recountDrives);
+      runStep("counts again what each Recycle Bin holds", this::recountDrives);
     }
     try {
       removed = removeExpiredItems();
@@ -610,13 +612,13 @@ public class RecycleBinServiceImpl implements RecycleBinService {
     }
   }
 
-  /** A step of the daily run that fails is reported and tried again the next day: the removal still runs. */
-  private void runDailyStep(String what, Runnable step) {
+  /** A step of a purge that fails is reported and tried again by the next one: the removal still runs. */
+  private void runStep(String what, Runnable step) {
     requestScope.accept(() -> {
       try {
         step.run();
       } catch (RuntimeException e) {
-        LOG.warn("The step of the daily run that {} ended on a failure", what, e);
+        LOG.warn("The step of the purge that {} ended on a failure", what, e);
       }
     });
   }

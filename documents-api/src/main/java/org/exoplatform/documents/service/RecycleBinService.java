@@ -316,11 +316,10 @@ public interface RecycleBinService {
 
   /**
    * Gives the items of the trash that lack them the facts the Recycle Bin
-   * lists them with, as {@link #purgeExpired()} does first: the items deleted
-   * before the Recycle Bin was installed, and those deleted by a mover that
-   * records none. An item that cannot be given its facts is reported and
-   * skipped: it is not counted in the number returned, and the next daily run
-   * tries it again.
+   * lists them with, as every purge does first: the items deleted before the
+   * Recycle Bin was installed, and those deleted by a mover that records
+   * none. An item that cannot be given its facts is reported and skipped: it
+   * is not counted in the number returned, and the next purge tries it again.
    *
    * @return the number of items given their facts
    * @throws RecycleBinUnavailableException when the items of the trash cannot be read
