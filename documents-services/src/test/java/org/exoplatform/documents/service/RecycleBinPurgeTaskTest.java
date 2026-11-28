@@ -53,7 +53,7 @@ import jakarta.annotation.PreDestroy;
  */
 class RecycleBinPurgeTaskTest {
 
-  private static final String     PROPERTY          = "documents.recycleBin.purge.cron";
+  private static final String     PROPERTY          = "exo.documents.recycleBin.purge.cron";
 
   private final RecycleBinService recycleBinService = mock(RecycleBinService.class);
 
