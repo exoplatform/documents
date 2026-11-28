@@ -74,11 +74,11 @@ public class RecycleBinPurgeTask {
 
   /**
    * The schedule of the daily run, read once from the property
-   * documents.recycleBin.purge.cron. The value reaches it as a parameter:
+   * exo.documents.recycleBin.purge.cron. The value reaches it as a parameter:
    * set in an expression, a quote it held would end the expression.
    */
   @Bean
-  public String recycleBinPurgeCron(@Value("${documents.recycleBin.purge.cron:}") String configuredCron) {
+  public String recycleBinPurgeCron(@Value("${exo.documents.recycleBin.purge.cron:}") String configuredCron) {
     return readCron(configuredCron);
   }
 
@@ -95,7 +95,7 @@ public class RecycleBinPurgeTask {
     // Spring reads fields separated by spaces, and spaces only.
     String cron = String.join(" ", configuredCron.trim().split("\\s+"));
     if (!isDailySchedule(cron)) {
-      LOG.warn("The property documents.recycleBin.purge.cron, '{}', is not a schedule the daily run of the Recycle Bins takes"
+      LOG.warn("The property exo.documents.recycleBin.purge.cron, '{}', is not a schedule the daily run of the Recycle Bins takes"
           + " ('<seconds> <minutes> <hours> * * *', @daily or @midnight): it starts at '{}'",
                configuredCron,
                DEFAULT_CRON);
