@@ -62,11 +62,12 @@ export default {
     space: null,
   }),
   computed: {
-    // The bin of a space is opened by its managers and publishers: an
-    // administrator of the platform reaches the settings of any space, and
-    // sees no entry in one they neither manage nor publish in.
+    // The settings of a space are its managers': the entry is shown to them
+    // only. Its publishers open the bin from the drive of the space, and an
+    // administrator of the platform, who reaches the settings of any space,
+    // sees no entry in one they do not manage.
     holdsBin() {
-      return !!this.space && (this.space.isManager || this.space.isPublisher);
+      return !!this.space?.isManager;
     },
   },
   created() {
