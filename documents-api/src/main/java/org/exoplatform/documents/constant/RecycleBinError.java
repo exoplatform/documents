@@ -31,8 +31,14 @@ public final class RecycleBinError {
   /** The caller can add content neither to the folder the item was deleted from nor, when the item may go there, to the root of its drive. */
   public static final String RESTORE_TARGET_FORBIDDEN = "recycleBin.restore.targetForbidden";
 
-  /** Neither the folder the item was deleted from nor a drive to restore it to exists any more. */
+  /** The drive the item was deleted from no longer exists: its owner, user or space, is gone, or its root folder is. */
   public static final String RESTORE_LOCATION_MISSING = "recycleBin.restore.locationMissing";
+
+  /** The folder an item of no drive, or of another workspace, was deleted from no longer exists: no root to go to instead. */
+  public static final String RESTORE_FOLDER_MISSING = "recycleBin.restore.folderMissing";
+
+  /** The item records no folder it was deleted from. */
+  public static final String RESTORE_LOCATION_UNKNOWN = "recycleBin.restore.locationUnknown";
 
   /** The workspace the item was deleted from already holds it, or a document it holds: a former restore copied it back and left it in the bin. */
   public static final String RESTORE_ALREADY_RESTORED = "recycleBin.restore.alreadyRestored";

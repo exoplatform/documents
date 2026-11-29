@@ -590,12 +590,12 @@ class JCRRecycleBinStorageRestoreTest {
     jcr.refuse("jack", "/Library/Shelf");
 
     storage.restoreItem(ID_1, MARY, false);
-    assertLocationMissing(ID_2);
+    assertRefused(ID_2, RecycleBinError.RESTORE_FOLDER_MISSING);
     assertTargetForbidden(ID_3, new Identity("jack"));
     // A folder that is itself in the trash is no place to go back to.
     Item trashedFolder = jcr.add("/Trash/Shelf2", "nt:folder");
     binItem("/Trash/d.txt", ID_2.replace('2', '4'), null, "/Library/Shelf2/d.txt", trashedFolder.getId());
-    assertLocationMissing(ID_2.replace('2', '4'));
+    assertRefused(ID_2.replace('2', '4'), RecycleBinError.RESTORE_FOLDER_MISSING);
     assertNotNull(jcr.at("/Trash/d.txt"));
     assertTrue(jcr.at("/Trash/Shelf2").getChildren().isEmpty());
 
@@ -663,7 +663,7 @@ class JCRRecycleBinStorageRestoreTest {
 
     storage.restoreItem(ID_1, MARY, false);
     storage.restoreItem(ID_2, MARY, false);
-    assertLocationMissing(ID_3);
+    assertRefused(ID_3, RecycleBinError.RESTORE_FOLDER_MISSING);
 
     assertNull(jcr.at("/Trash/a.txt"));
     assertEquals(file.getId(), archive.at("/Library/a.txt").getId());
@@ -750,6 +750,17 @@ class JCRRecycleBinStorageRestoreTest {
   }
 
   @Test
+  void anItemThatRecordsNoFolderIsRefusedAsOneWhoseFolderIsNotKnown() throws Exception {
+    binItem(JOHN_BIN + "/a.txt", ID_1, "7", JOHN_FOLDER + "/a.txt", johnFolder.getId()).properties.remove("exo:restorePath");
+    jcr.commit();
+
+    assertRefused(ID_1, RecycleBinError.RESTORE_LOCATION_UNKNOWN);
+
+    assertNotNull(jcr.at(JOHN_BIN + "/a.txt"));
+    assertEquals(0, jcr.getSaves());
+  }
+
+  @Test
   void theStatementsOfARestoreAreAcceptedByTheRepositoryParser() throws Exception {
     binItem(JOHN_BIN + "/john's plan.txt", ID_1, "7", JOHN_FOLDER + "/john's plan.txt", johnFolder.getId());
 
@@ -766,8 +777,12 @@ class JCRRecycleBinStorageRestoreTest {
   }
 
   private void assertLocationMissing(String itemId) {
+    assertRefused(itemId, RecycleBinError.RESTORE_LOCATION_MISSING);
+  }
+
+  private void assertRefused(String itemId, String code) {
     IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () -> storage.restoreItem(itemId, MARY, false));
-    assertEquals(RecycleBinError.RESTORE_LOCATION_MISSING, refusal.getMessage());
+    assertEquals(code, refusal.getMessage());
   }
 
   private void assertTargetForbidden(String itemId, Identity caller) {
