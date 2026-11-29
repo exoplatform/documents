@@ -138,7 +138,7 @@ public class RecycleBinRest {
   @Secured("users")
   @Operation(summary = "Restores an item of a Recycle Bin", method = "PUT", description = "Restores an item of a Recycle Bin")
   @ApiResponses(value = { @ApiResponse(responseCode = "204", description = "Request fulfilled"),
-      @ApiResponse(responseCode = "400", description = "No location to restore the item to exists any more, or the item is a shortcut whose document is in a Recycle Bin or no longer exists"),
+      @ApiResponse(responseCode = "400", description = "The drive or the folder the item was deleted from no longer exists or is not known, the item has already been restored, or it is a shortcut whose document is in a Recycle Bin or no longer exists"),
       @ApiResponse(responseCode = "403", description = "The user does not hold the bin or can add content to no target"),
       @ApiResponse(responseCode = "404", description = "The item is no longer in the bin"), })
   public ResponseEntity<Object> restoreItem(HttpServletRequest request,

@@ -2186,7 +2186,16 @@ public class DocumentMcpTool implements McpToolPlugin {
       throw e;
     } catch (IllegalArgumentException e) {
       if (RecycleBinError.RESTORE_LOCATION_MISSING.equals(e.getMessage())) {
+        throw new IllegalStateException(("Document %s cannot be restored: the drive it was deleted from no longer exists.").formatted(documentId));
+      }
+      if (RecycleBinError.RESTORE_FOLDER_MISSING.equals(e.getMessage())) {
         throw new IllegalStateException(("Document %s cannot be restored: the folder it was deleted from no longer exists.").formatted(documentId));
+      }
+      if (RecycleBinError.RESTORE_LOCATION_UNKNOWN.equals(e.getMessage())) {
+        throw new IllegalStateException(("Document %s cannot be restored: the folder it was deleted from is not known.").formatted(documentId));
+      }
+      if (RecycleBinError.RESTORE_ALREADY_RESTORED.equals(e.getMessage())) {
+        throw new IllegalStateException(("Document %s cannot be restored: it, or a document it holds, has already been restored.").formatted(documentId));
       }
       if (RecycleBinError.RESTORE_SHORTCUT_TARGET_IN_BIN.equals(e.getMessage())) {
         throw new IllegalStateException(("Shortcut %s cannot be restored while the document it points to is in a Recycle Bin: "
