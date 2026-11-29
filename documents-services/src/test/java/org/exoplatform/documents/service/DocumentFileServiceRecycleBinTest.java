@@ -35,6 +35,7 @@ import java.util.List;
 
 import javax.jcr.AccessDeniedException;
 import javax.jcr.PathNotFoundException;
+import javax.jcr.RepositoryException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -231,6 +232,41 @@ class DocumentFileServiceRecycleBinTest {
     assertEquals(gone, assertThrows(ObjectNotFoundException.class, () -> service.deleteDocumentPermanently(PATH)));
     assertThrows(AccessDeniedException.class, () -> service.getDeletedDocuments(null));
     assertThrows(IllegalStateException.class, () -> service.countDeletedDocuments());
+  }
+
+  @Test
+  void aRestoreTheRecycleBinRefusesFailsAsTheRepositoryExceptionTheFormerMethodDeclaresWithTheCodeOfTheRefusal() throws Exception {
+    when(recycleBinStorage.getItemAt(PATH)).thenReturn(item(7L));
+    for (String code : List.of("recycleBin.restore.locationMissing",
+                               "recycleBin.restore.alreadyRestored",
+                               "recycleBin.restore.shortcutTargetGone")) {
+      IllegalArgumentException refusal = new IllegalArgumentException(code);
+      doThrow(refusal).when(recycleBinService).restoreItem(ITEM_ID, RecycleBinScope.user(), "john");
+
+      RepositoryException failure = assertThrows(RepositoryException.class, () -> service.restoreDocumentFromTrash(PATH));
+      assertSame(refusal, failure.getCause());
+      assertEquals(code, failure.getCause().getMessage());
+    }
+  }
+
+  @Test
+  void aRepositoryThatCannotAnswerFailsEachFormerMethodWithTheFailureItDeclares() throws Exception {
+    when(recycleBinStorage.getItemAt(PATH)).thenReturn(item(7L));
+    RecycleBinUnavailableException unavailable = new RecycleBinUnavailableException("The Recycle Bin cannot be read", new RepositoryException());
+    when(recycleBinService.getItems(any(), any(), anyString())).thenThrow(unavailable);
+    when(recycleBinService.countItems(any(), any(), anyString())).thenThrow(unavailable);
+    doThrow(unavailable).when(recycleBinService).restoreItem(ITEM_ID, RecycleBinScope.user(), "john");
+    doThrow(unavailable).when(recycleBinService).deleteItem(ITEM_ID, RecycleBinScope.user(), "john");
+
+    assertSame(unavailable, assertThrows(IllegalStateException.class, () -> service.countDeletedDocuments()).getCause());
+    for (RepositoryException failure : List.of(assertThrows(RepositoryException.class, () -> service.getDeletedDocuments(null)),
+                                               assertThrows(RepositoryException.class, () -> service.restoreDocumentFromTrash(PATH)),
+                                               assertThrows(RepositoryException.class,
+                                                            () -> service.deleteDocumentPermanently(PATH)))) {
+      // A failure of the server, not a refusal
+      assertEquals(RepositoryException.class, failure.getClass());
+      assertSame(unavailable, failure.getCause());
+    }
   }
 
   @Test
