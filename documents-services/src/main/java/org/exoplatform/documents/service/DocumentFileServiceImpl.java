@@ -1053,6 +1053,8 @@ public class DocumentFileServiceImpl implements DocumentFileService {
                                    .toList();
     } catch (ObjectNotFoundException | IllegalAccessException e) {
       throw new AccessDeniedException(e.getMessage());
+    } catch (RecycleBinUnavailableException e) {
+      throw new RepositoryException(e.getMessage(), e);
     }
   }
 
@@ -1061,7 +1063,7 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   public int countDeletedDocuments() {
     try {
       return getRecycleBinService().countItems(RecycleBinScope.user(), null, getRecycleBinCaller());
-    } catch (ObjectNotFoundException | IllegalAccessException | AccessDeniedException e) {
+    } catch (ObjectNotFoundException | IllegalAccessException | AccessDeniedException | RecycleBinUnavailableException e) {
       throw new IllegalStateException("The Recycle Bin of the current user cannot be counted", e);
     }
   }
@@ -1080,6 +1082,11 @@ public class DocumentFileServiceImpl implements DocumentFileService {
       throw new PathNotFoundException("No item of a Recycle Bin is at the path " + trashNodePath);
     } catch (IllegalAccessException e) {
       throw new AccessDeniedException(e.getMessage());
+    } catch (IllegalArgumentException e) {
+      // A refused restore: its code is the message of the cause.
+      throw new RepositoryException(e.getMessage(), e);
+    } catch (RecycleBinUnavailableException e) {
+      throw new RepositoryException(e.getMessage(), e);
     }
   }
 
@@ -1102,6 +1109,8 @@ public class DocumentFileServiceImpl implements DocumentFileService {
       getRecycleBinService().deleteItem(item.getId(), getHeldScope(item), username);
     } catch (IllegalAccessException e) {
       throw new AccessDeniedException(e.getMessage());
+    } catch (RecycleBinUnavailableException e) {
+      throw new RepositoryException(e.getMessage(), e);
     }
   }
 
