@@ -2038,7 +2038,19 @@ public class DocumentMcpToolTest {
 
     org.mockito.Mockito.doThrow(new IllegalArgumentException("recycleBin.restore.locationMissing")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
     IllegalStateException missing = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
-    assertTrue(missing.getMessage(), missing.getMessage().contains("the folder it was deleted from no longer exists"));
+    assertTrue(missing.getMessage(), missing.getMessage().contains("the drive it was deleted from no longer exists"));
+
+    org.mockito.Mockito.doThrow(new IllegalArgumentException("recycleBin.restore.folderMissing")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
+    IllegalStateException folderMissing = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertTrue(folderMissing.getMessage(), folderMissing.getMessage().contains("the folder it was deleted from no longer exists"));
+
+    org.mockito.Mockito.doThrow(new IllegalArgumentException("recycleBin.restore.locationUnknown")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
+    IllegalStateException unknown = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertTrue(unknown.getMessage(), unknown.getMessage().contains("the folder it was deleted from is not known"));
+
+    org.mockito.Mockito.doThrow(new IllegalArgumentException("recycleBin.restore.alreadyRestored")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
+    IllegalStateException alreadyRestored = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertTrue(alreadyRestored.getMessage(), alreadyRestored.getMessage().contains("has already been restored"));
 
     org.mockito.Mockito.doThrow(new IllegalArgumentException("recycleBin.restore.shortcutTargetInBin"))
                        .when(recycleBinService)
