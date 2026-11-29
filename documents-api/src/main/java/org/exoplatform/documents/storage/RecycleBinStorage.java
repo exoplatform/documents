@@ -199,7 +199,18 @@ public interface RecycleBinStorage {
    *           when the caller can add content to no target
    * @throws IllegalArgumentException with
    *           {@link org.exoplatform.documents.constant.RecycleBinError#RESTORE_LOCATION_MISSING}
-   *           when no target exists any more
+   *           when the drive of the item no longer exists,
+   *           {@link org.exoplatform.documents.constant.RecycleBinError#RESTORE_FOLDER_MISSING}
+   *           when the folder of an item of no drive, or of another
+   *           workspace, no longer exists,
+   *           {@link org.exoplatform.documents.constant.RecycleBinError#RESTORE_LOCATION_UNKNOWN}
+   *           when the item records no folder,
+   *           {@link org.exoplatform.documents.constant.RecycleBinError#RESTORE_ALREADY_RESTORED}
+   *           when its workspace already holds it, or a document it holds,
+   *           {@link org.exoplatform.documents.constant.RecycleBinError#RESTORE_SHORTCUT_TARGET_IN_BIN}
+   *           when it is a shortcut whose document is in a bin, or
+   *           {@link org.exoplatform.documents.constant.RecycleBinError#RESTORE_SHORTCUT_TARGET_GONE}
+   *           when it is a shortcut whose document no longer exists
    * @throws RepositoryException when a target cannot be read or the item
    *           cannot be restored; it stays in the bin then
    */

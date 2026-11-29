@@ -96,7 +96,15 @@ public interface RecycleBinService {
    *           RESTORE_TARGET_FORBIDDEN, when the caller can add content to no
    *           target
    * @throws IllegalArgumentException with the code RESTORE_LOCATION_MISSING
-   *           when no target exists any more
+   *           when the drive of the item no longer exists,
+   *           RESTORE_FOLDER_MISSING when the folder of an item of no drive,
+   *           or of another workspace, no longer exists,
+   *           RESTORE_LOCATION_UNKNOWN when the item records no folder,
+   *           RESTORE_ALREADY_RESTORED when its workspace already holds it,
+   *           or a document it holds, RESTORE_SHORTCUT_TARGET_IN_BIN when it
+   *           is a shortcut whose document is in a bin, or
+   *           RESTORE_SHORTCUT_TARGET_GONE when it is a shortcut whose
+   *           document no longer exists
    */
   void restoreItem(String itemId, RecycleBinScope scope, String username) throws ObjectNotFoundException, IllegalAccessException;
 
@@ -155,7 +163,15 @@ public interface RecycleBinService {
    *           holds its bin, or, with the code RESTORE_TARGET_FORBIDDEN, can
    *           add content to no target
    * @throws IllegalArgumentException with the code RESTORE_LOCATION_MISSING
-   *           when no target exists any more
+   *           when the drive of the item no longer exists,
+   *           RESTORE_FOLDER_MISSING when the folder of an item of no drive,
+   *           or of another workspace, no longer exists,
+   *           RESTORE_LOCATION_UNKNOWN when the item records no folder,
+   *           RESTORE_ALREADY_RESTORED when its workspace already holds it,
+   *           or a document it holds, RESTORE_SHORTCUT_TARGET_IN_BIN when it
+   *           is a shortcut whose document is in a bin, or
+   *           RESTORE_SHORTCUT_TARGET_GONE when it is a shortcut whose
+   *           document no longer exists
    */
   void undoDelete(String documentId, String username) throws ObjectNotFoundException, IllegalAccessException;
 

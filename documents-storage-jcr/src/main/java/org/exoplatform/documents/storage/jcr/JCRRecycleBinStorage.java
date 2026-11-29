@@ -458,7 +458,7 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
         }
         RecycleBinItem item = toItem(node);
         if (item.getRestorePath() == null) {
-          throw new IllegalArgumentException(RecycleBinError.RESTORE_LOCATION_MISSING);
+          throw new IllegalArgumentException(RecycleBinError.RESTORE_LOCATION_UNKNOWN);
         }
         String shortcutRefusal = item.isShortcut() ? shortcutRefusal(provider, session, node) : null;
         if (shortcutRefusal != null) {
@@ -525,7 +525,7 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     if (owner == null) {
       // An item of no drive has no root to go to.
       if (target == null) {
-        throw new IllegalArgumentException(RecycleBinError.RESTORE_LOCATION_MISSING);
+        throw new IllegalArgumentException(RecycleBinError.RESTORE_FOLDER_MISSING);
       }
       if (!acceptsContent(caller, target)) {
         throw new IllegalAccessException(RecycleBinError.RESTORE_TARGET_FORBIDDEN);
@@ -598,7 +598,7 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     try {
       target = (Node) restoreSession.getItem(getParentPath(item.getRestorePath()));
     } catch (PathNotFoundException e) {
-      throw new IllegalArgumentException(RecycleBinError.RESTORE_LOCATION_MISSING);
+      throw new IllegalArgumentException(RecycleBinError.RESTORE_FOLDER_MISSING);
     }
     if (!acceptsContent(caller, target)) {
       throw new IllegalAccessException(RecycleBinError.RESTORE_TARGET_FORBIDDEN);
