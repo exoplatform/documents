@@ -1047,7 +1047,9 @@ public interface DocumentFileService {
    * @throws javax.jcr.AccessDeniedException when no user is acting, when the
    *           user does not hold the bin of the item or can add content to
    *           no target
-   * @throws RepositoryException when the item cannot be restored
+   * @throws RepositoryException when the item cannot be restored: the
+   *           repository cannot be read, or the restore is refused, the
+   *           refusal, whose message is its code, being the cause
    * @deprecated use {@link RecycleBinService#restoreItem}
    */
   @Deprecated(since = "7.3.0", forRemoval = false)
