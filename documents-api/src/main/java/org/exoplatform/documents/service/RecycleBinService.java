@@ -50,7 +50,9 @@ public interface RecycleBinService {
   /**
    * The event broadcast once an item is restored: its source is the workspace
    * the item is restored to, its data the identifier of the restored document
-   * or folder. A listener that fails leaves the item restored.
+   * or folder. It is broadcast again for each shortcut deleted with the item
+   * that came back with it, its data the identifier of the shortcut. A
+   * listener that fails leaves the item restored.
    */
   String RESTORED_EVENT = "documents.recycleBin.restored";
 
