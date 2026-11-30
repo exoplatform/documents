@@ -18,6 +18,7 @@ package org.exoplatform.documents.storage.jcr;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -213,6 +214,37 @@ class JCRRecycleBinStorageRestoreTest {
     assertEquals(List.of("mary " + JOHN_FOLDER + " add_node"), jcr.getPermissionChecks());
     assertEquals(1, jcr.getLogouts());
     verify(systemProvider).close();
+  }
+
+  /** An item that recorded no workspace names the trash's, where it is restored, and its document. */
+  @Test
+  void aRestoredItemNamesTheWorkspaceItIsRestoredToAndItsDocument() throws Exception {
+    Item file = binItem(JOHN_BIN + "/report.docx", ID_1, "7", JOHN_FOLDER + "/report.docx", johnFolder.getId());
+    file.set("exo:deletedBy", "john").set("exo:recycleBinPermissions", new String[] { "john read" });
+    file.getProperties().remove("exo:restoreWorkspace");
+    jcr.commit();
+
+    RecycleBinItem restored = storage.restoreItem(ID_1, MARY, false);
+
+    assertEquals(WORKSPACE, restored.getRestoreWorkspace());
+    assertEquals(file.getId(), restored.getDocumentId());
+  }
+
+  /**
+   * An item restored to another workspace names it, and the id its document
+   * has there: a node that is not referenceable gets another one in the clone.
+   */
+  @Test
+  void anItemRestoredToAnotherWorkspaceNamesItAndTheIdItsDocumentHasThere() throws Exception {
+    Item file = binItem("/Trash/a.txt", ID_1, null, "/Library/a.txt", null);
+    file.set("exo:restoreWorkspace", "archive");
+    jcr.commit();
+
+    RecycleBinItem restored = storage.restoreItem(ID_1, MARY, false);
+
+    assertEquals("archive", restored.getRestoreWorkspace());
+    assertNotEquals(file.getId(), restored.getDocumentId());
+    assertEquals(archive.at("/Library/a.txt").getId(), restored.getDocumentId());
   }
 
   @Test
