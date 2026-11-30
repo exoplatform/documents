@@ -677,7 +677,15 @@ public class JCRDeleteFileStorageTest {
                       .thenReturn(sessionProvider);
     when(sessionProvider.getSession("collaboration", repository)).thenReturn(session);
     javax.jcr.Node node = mock(javax.jcr.Node.class);
-    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "doc")).thenReturn(node);
+    // the request session's last reads, before the delay starts
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "doc")).thenAnswer(invocation -> {
+      assertFalse("The request's session is read after its provider closed", requestProviderClosed.get());
+      return node;
+    });
+    when(node.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenAnswer(invocation -> {
+      assertFalse("The request's node is read after its provider closed", requestProviderClosed.get());
+      return false;
+    });
     // a logged-out session reads nothing
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByPath(eq(session), any())).thenAnswer(invocation -> {
       assertFalse("The request's session is read after its provider closed", requestProviderClosed.get());
