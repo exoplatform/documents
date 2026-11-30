@@ -147,8 +147,15 @@ export function saveSettings(retentionDays) {
   return send(`${baseUrl()}/settings`, 'PUT', {retentionDays});
 }
 
+// A random UUID (version 4), the id the server takes for a bulk action of a
+// Recycle Bin. Built from random bytes, which a page served over plain HTTP
+// reads too.
 export function newActionId() {
-  return String(crypto.getRandomValues(new Uint32Array(1))[0]);
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 // The label key of what a request ended on: its message code when it has
