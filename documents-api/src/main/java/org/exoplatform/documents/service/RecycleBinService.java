@@ -228,7 +228,8 @@ public interface RecycleBinService {
    * @param username the caller
    * @throws ObjectNotFoundException when the drive does not exist
    * @throws IllegalAccessException when the caller does not hold the bin
-   * @throws IllegalArgumentException when no item or no action id is given
+   * @throws IllegalArgumentException when no item or no action id is given,
+   *           or when the action id is no UUID
    */
   void restoreItems(String actionId, List<String> itemIds, RecycleBinScope scope, String username) throws ObjectNotFoundException,
                                                                                                    IllegalAccessException;
@@ -245,7 +246,8 @@ public interface RecycleBinService {
    * @param username the caller
    * @throws ObjectNotFoundException when the drive does not exist
    * @throws IllegalAccessException when the caller does not hold the bin
-   * @throws IllegalArgumentException when no item or no action id is given
+   * @throws IllegalArgumentException when no item or no action id is given,
+   *           or when the action id is no UUID
    */
   void deleteItems(String actionId, List<String> itemIds, RecycleBinScope scope, String username) throws ObjectNotFoundException,
                                                                                                   IllegalAccessException;
@@ -260,7 +262,8 @@ public interface RecycleBinService {
    * @param username the caller
    * @throws ObjectNotFoundException when the drive does not exist
    * @throws IllegalAccessException when the caller does not hold the bin
-   * @throws IllegalArgumentException when no action id is given
+   * @throws IllegalArgumentException when no action id is given, or when
+   *           it is no UUID
    */
   void emptyBin(String actionId, RecycleBinScope scope, String username) throws ObjectNotFoundException, IllegalAccessException;
 

@@ -83,6 +83,8 @@ class RecycleBinServiceImplTest {
 
   private static final String                               ITEM_ID      = "11111111-1111-1111-1111-111111111111";
 
+  private static final String                               ACTION_ID    = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
   private static final long                                 JOHN_ID      = 7;
 
   private static final long                                 SALES_ID     = 20;
@@ -933,10 +935,10 @@ class RecycleBinServiceImplTest {
 
   @Test
   void severalItemsAreRestoredAsABulkActionOfTheCallerEachAtItsTurn() throws Exception {
-    service.restoreItems("12", List.of(ITEM_ID, "gone", "foreign"), RecycleBinScope.user(), "john");
+    service.restoreItems(ACTION_ID, List.of(ITEM_ID, "gone", "foreign"), RecycleBinScope.user(), "john");
 
     Started started = started();
-    assertEquals("12", started.data().getActionId());
+    assertEquals(ACTION_ID, started.data().getActionId());
     assertEquals("RESTORE", started.data().getActionType());
     assertSame(johnAcl, started.data().getIdentity());
     assertEquals("john", started.data().getUserName());
@@ -969,7 +971,7 @@ class RecycleBinServiceImplTest {
 
   @Test
   void theShortcutsOfARestoreComeBackAfterTheDocumentsRestoredWithThem() throws Exception {
-    service.restoreItems("17", List.of("shortcut", ITEM_ID, "unreadable", "gone"), RecycleBinScope.user(), "john");
+    service.restoreItems(ACTION_ID, List.of("shortcut", ITEM_ID, "unreadable", "gone"), RecycleBinScope.user(), "john");
     BulkItemAction action = started().action();
     RecycleBinItem shortcut = item(JOHN_ID, 0);
     shortcut.setShortcut(true);
@@ -980,7 +982,7 @@ class RecycleBinServiceImplTest {
     // Restored first, the shortcut would be refused while its document is still in the bin.
     assertEquals(List.of(ITEM_ID, "unreadable", "gone", "shortcut"), action.order(List.of("shortcut", ITEM_ID, "unreadable", "gone")));
     // A removal does not depend on the order: its items go as given.
-    service.deleteItems("18", List.of("shortcut", ITEM_ID), RecycleBinScope.user(), "john");
+    service.deleteItems(ACTION_ID, List.of("shortcut", ITEM_ID), RecycleBinScope.user(), "john");
     ArgumentCaptor<BulkItemAction> removal = ArgumentCaptor.forClass(BulkItemAction.class);
     verify(jcrDeleteFileStorage, times(2)).executeBulkAction(any(), any(), removal.capture());
     assertEquals(List.of("shortcut", ITEM_ID), removal.getValue().order(List.of("shortcut", ITEM_ID)));
@@ -988,10 +990,10 @@ class RecycleBinServiceImplTest {
 
   @Test
   void severalItemsAreRemovedForGoodAsABulkActionAndWhatAlreadyLeftIsLeftOut() throws Exception {
-    service.deleteItems("13", List.of(ITEM_ID, "gone"), RecycleBinScope.user(), "john");
+    service.deleteItems(ACTION_ID, List.of(ITEM_ID, "gone"), RecycleBinScope.user(), "john");
 
     Started started = started();
-    assertEquals("13", started.data().getActionId());
+    assertEquals(ACTION_ID, started.data().getActionId());
     assertEquals("PERMANENTLY_DELETE", started.data().getActionType());
     assertSame(johnAcl, started.data().getIdentity());
     assertEquals(2, started.data().getNumberOfItems());
@@ -1031,7 +1033,7 @@ class RecycleBinServiceImplTest {
       RecycleBinItem with = bin.remove("shortcut");
       return with == null ? List.of() : List.of(with, ofASpace);
     });
-    service.deleteItems("15", List.of("document", "shortcut", "ofASpace", "gone"), RecycleBinScope.user(), "john");
+    service.deleteItems(ACTION_ID, List.of("document", "shortcut", "ofASpace", "gone"), RecycleBinScope.user(), "john");
     Started started = started();
 
     assertTrue(started.action().apply("document"));
@@ -1048,7 +1050,7 @@ class RecycleBinServiceImplTest {
 
     // What a turn of another action removed is not this action's.
     org.mockito.Mockito.clearInvocations(jcrDeleteFileStorage);
-    service.deleteItems("16",List.of("other", "shortcut"), RecycleBinScope.user(), "john");
+    service.deleteItems(ACTION_ID,List.of("other", "shortcut"), RecycleBinScope.user(), "john");
     BulkItemAction other = started().action();
     assertTrue(other.apply("other"));
     assertFalse(other.apply("shortcut"));
@@ -1056,7 +1058,7 @@ class RecycleBinServiceImplTest {
 
   @Test
   void aCallerWhoNoLongerHoldsTheBinIsRefusedAtEachTurn() throws Exception {
-    service.deleteItems("14", List.of(ITEM_ID), RecycleBinScope.space(SALES_SPACE), "mary");
+    service.deleteItems(ACTION_ID, List.of(ITEM_ID), RecycleBinScope.space(SALES_SPACE), "mary");
     Started started = started();
     when(spaceService.isManager(any(Space.class), org.mockito.ArgumentMatchers.eq("mary"))).thenReturn(false);
     when(spaceService.isPublisher(any(Space.class), org.mockito.ArgumentMatchers.eq("mary"))).thenReturn(false);
@@ -1069,21 +1071,27 @@ class RecycleBinServiceImplTest {
   void aBulkActionIsStartedOnlyByWhoHoldsTheBinForItemsNamedAndUnderAnId() throws Exception {
     List<String> ids = List.of(ITEM_ID);
     RecycleBinScope salesBin = RecycleBinScope.space(SALES_SPACE);
-    assertThrows(IllegalAccessException.class, () -> service.restoreItems("1", ids, salesBin, "john"));
-    assertThrows(IllegalAccessException.class, () -> service.deleteItems("1", ids, salesBin, "john"));
-    assertThrows(IllegalAccessException.class, () -> service.emptyBin("1", salesBin, "john"));
-    assertThrows(IllegalAccessException.class, () -> service.emptyBin("1", RecycleBinScope.drive(JOHN_ID), "mary"));
-    assertThrows(ObjectNotFoundException.class, () -> service.deleteItems("1", ids, RecycleBinScope.space(99), "john"));
+    assertThrows(IllegalAccessException.class, () -> service.restoreItems(ACTION_ID, ids, salesBin, "john"));
+    assertThrows(IllegalAccessException.class, () -> service.deleteItems(ACTION_ID, ids, salesBin, "john"));
+    assertThrows(IllegalAccessException.class, () -> service.emptyBin(ACTION_ID, salesBin, "john"));
+    assertThrows(IllegalAccessException.class, () -> service.emptyBin(ACTION_ID, RecycleBinScope.drive(JOHN_ID), "mary"));
+    assertThrows(ObjectNotFoundException.class, () -> service.deleteItems(ACTION_ID, ids, RecycleBinScope.space(99), "john"));
     verifyNoInteractions(storage);
 
     for (List<String> none : new ArrayList<>(java.util.Arrays.asList(null, List.<String> of(), List.of(ITEM_ID, " ")))) {
-      assertEquals(RecycleBinError.ITEMS_MANDATORY, assertThrows(IllegalArgumentException.class, () -> service.restoreItems("1", none, RecycleBinScope.user(), "john")).getMessage());
-      assertEquals(RecycleBinError.ITEMS_MANDATORY, assertThrows(IllegalArgumentException.class, () -> service.deleteItems("1", none, RecycleBinScope.user(), "john")).getMessage());
+      assertEquals(RecycleBinError.ITEMS_MANDATORY, assertThrows(IllegalArgumentException.class, () -> service.restoreItems(ACTION_ID, none, RecycleBinScope.user(), "john")).getMessage());
+      assertEquals(RecycleBinError.ITEMS_MANDATORY, assertThrows(IllegalArgumentException.class, () -> service.deleteItems(ACTION_ID, none, RecycleBinScope.user(), "john")).getMessage());
     }
     for (String noId : new String[] { null, " " }) {
       assertEquals(RecycleBinError.ACTION_ID_MANDATORY, assertThrows(IllegalArgumentException.class, () -> service.restoreItems(noId, ids, RecycleBinScope.user(), "john")).getMessage());
       assertEquals(RecycleBinError.ACTION_ID_MANDATORY, assertThrows(IllegalArgumentException.class, () -> service.deleteItems(noId, ids, RecycleBinScope.user(), "john")).getMessage());
       assertEquals(RecycleBinError.ACTION_ID_MANDATORY, assertThrows(IllegalArgumentException.class, () -> service.emptyBin(noId, RecycleBinScope.user(), "john")).getMessage());
+    }
+    // Anything else than a UUID: a number, a truncated UUID, one with a trailing space, a prefixed one.
+    for (String notAUuid : new String[] { "12", "0f8fad5b-d9cb-469f-a165-70867728950", "0f8fad5b-d9cb-469f-a165-70867728950e ", "x" + ACTION_ID }) {
+      assertEquals(RecycleBinError.ACTION_ID_INVALID, assertThrows(IllegalArgumentException.class, () -> service.restoreItems(notAUuid, ids, RecycleBinScope.user(), "john")).getMessage());
+      assertEquals(RecycleBinError.ACTION_ID_INVALID, assertThrows(IllegalArgumentException.class, () -> service.deleteItems(notAUuid, ids, RecycleBinScope.user(), "john")).getMessage());
+      assertEquals(RecycleBinError.ACTION_ID_INVALID, assertThrows(IllegalArgumentException.class, () -> service.emptyBin(notAUuid, RecycleBinScope.user(), "john")).getMessage());
     }
 
     verifyNoInteractions(jcrDeleteFileStorage);
@@ -1092,7 +1100,7 @@ class RecycleBinServiceImplTest {
   @Test
   void whoHoldsTheBinIsAskedAgainAtTheTurnOfEachItem() throws Exception {
     when(storage.getItem(ITEM_ID)).thenReturn(item(SALES_ID, 1));
-    service.deleteItems("1", List.of(ITEM_ID), RecycleBinScope.space(SALES_SPACE), "mary");
+    service.deleteItems(ACTION_ID, List.of(ITEM_ID), RecycleBinScope.space(SALES_SPACE), "mary");
     Started started = started();
 
     // No longer a manager of the space when the item is reached.
@@ -1110,13 +1118,13 @@ class RecycleBinServiceImplTest {
     second.setId("b");
     when(storage.getItemIds(SALES_ID)).thenReturn(List.of("a", "b"));
 
-    service.emptyBin("14", RecycleBinScope.space(SALES_SPACE), "mary");
+    service.emptyBin(ACTION_ID, RecycleBinScope.space(SALES_SPACE), "mary");
 
     // Only the ids of the bin of the space are read: no item is built before its turn.
     verify(storage).getItemIds(SALES_ID);
     verify(storage, never()).getItems(any());
     Started started = started();
-    assertEquals("14", started.data().getActionId());
+    assertEquals(ACTION_ID, started.data().getActionId());
     assertEquals("PERMANENTLY_DELETE", started.data().getActionType());
     assertSame(maryAcl, started.data().getIdentity());
     assertEquals("mary", started.data().getUserName());
@@ -1138,10 +1146,10 @@ class RecycleBinServiceImplTest {
   void aBinThatCannotBeReadIsNotEmptiedAndAnEmptyOneStillReportsItsEnd() throws Exception {
     when(storage.getItemIds(JOHN_ID)).thenThrow(new RepositoryException("The index is not available")).thenReturn(List.of());
 
-    assertThrows(IllegalStateException.class, () -> service.emptyBin("15", RecycleBinScope.user(), "john"));
+    assertThrows(IllegalStateException.class, () -> service.emptyBin(ACTION_ID, RecycleBinScope.user(), "john"));
     verifyNoInteractions(jcrDeleteFileStorage);
 
-    service.emptyBin("15", RecycleBinScope.user(), "john");
+    service.emptyBin(ACTION_ID, RecycleBinScope.user(), "john");
     Started started = started();
     assertEquals(0, started.data().getNumberOfItems());
     assertTrue(started.itemIds().isEmpty());
@@ -1151,10 +1159,10 @@ class RecycleBinServiceImplTest {
   void anAdministratorActsInBulkOnTheBinOfADriveOnlyWhileThePlatformLetsThem() throws Exception {
     List<String> ids = List.of(ITEM_ID);
     RecycleBinScope johnDrive = RecycleBinScope.drive(JOHN_ID);
-    assertThrows(IllegalAccessException.class, () -> service(false).restoreItems("1", ids, johnDrive, "root"));
+    assertThrows(IllegalAccessException.class, () -> service(false).restoreItems(ACTION_ID, ids, johnDrive, "root"));
     verifyNoInteractions(jcrDeleteFileStorage);
 
-    service.restoreItems("16", ids, johnDrive, "root");
+    service.restoreItems(ACTION_ID, ids, johnDrive, "root");
     Started started = started();
     assertSame(rootAcl, started.data().getIdentity());
 

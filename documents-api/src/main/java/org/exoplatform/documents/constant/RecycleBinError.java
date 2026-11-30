@@ -55,6 +55,9 @@ public final class RecycleBinError {
   /** A bulk action is started under no id. */
   public static final String ACTION_ID_MANDATORY      = "recycleBin.actionId.mandatory";
 
+  /** A bulk action is started under an id that is no UUID. */
+  public static final String ACTION_ID_INVALID        = "recycleBin.actionId.invalid";
+
   private RecycleBinError() {
   }
 
