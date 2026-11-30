@@ -26,6 +26,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import javax.jcr.InvalidItemStateException;
 import javax.jcr.PathNotFoundException;
@@ -72,6 +73,9 @@ public class RecycleBinServiceImpl implements RecycleBinService {
 
   /** What a purge asked for by a user reports under, for a screen to tell it from a bulk action. */
   static final String                      PURGE_ACTION_ID     = "recycle-bin-purge";
+
+  /** The id of a bulk action of a Recycle Bin: a UUID, the one its screen draws. */
+  private static final Pattern             ACTION_ID_PATTERN   = Pattern.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
 
   private static final Log                 LOG                 = ExoLogger.getLogger(RecycleBinServiceImpl.class);
 
@@ -373,6 +377,10 @@ public class RecycleBinServiceImpl implements RecycleBinService {
   private void startBulkAction(String actionId, ActionType actionType, List<String> itemIds, String username, BulkItemAction itemAction) {
     if (StringUtils.isBlank(actionId)) {
       throw new IllegalArgumentException(RecycleBinError.ACTION_ID_MANDATORY);
+    }
+    // The screen of the bin names its action by a UUID.
+    if (!ACTION_ID_PATTERN.matcher(actionId).matches()) {
+      throw new IllegalArgumentException(RecycleBinError.ACTION_ID_INVALID);
     }
     ActionData actionData = new ActionData();
     actionData.setActionId(actionId);
