@@ -697,15 +697,25 @@ public class RecycleBinServiceImpl implements RecycleBinService {
   }
 
   /**
-   * The listeners are told once the item is restored, to give it what it was
-   * not given while in the bin: a failing one is logged and leaves it
+   * The listeners are told once the item is restored, then once for each
+   * shortcut deleted with it that came back with it, to give each what it
+   * was not given while in the bin: a failing one is logged and leaves them
    * restored.
    */
   private void tellRestored(RecycleBinItem restored) {
+    tellRestored(restored.getRestoreWorkspace(), restored.getDocumentId());
+    if (restored.getRestoredShortcutIds() != null) {
+      for (String shortcutId : restored.getRestoredShortcutIds()) {
+        tellRestored(restored.getRestoreWorkspace(), shortcutId);
+      }
+    }
+  }
+
+  private void tellRestored(String workspace, String nodeId) {
     try {
-      listenerService.broadcast(RESTORED_EVENT, restored.getRestoreWorkspace(), restored.getDocumentId());
+      listenerService.broadcast(RESTORED_EVENT, workspace, nodeId);
     } catch (Exception e) {
-      LOG.warn("A listener of the restore of document {} failed", restored.getDocumentId(), e);
+      LOG.warn("A listener of the restore of node {} failed", nodeId, e);
     }
   }
 
