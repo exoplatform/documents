@@ -564,9 +564,11 @@ class JCRRecycleBinStorageRestoreTest {
     jcr.refuse("mary", SALES_ROOT + "/Shared");
     jcr.refuse("mary", SALES_ROOT);
 
-    storage.restoreItem(ID_1, MARY, false);
+    RecycleBinItem restored = storage.restoreItem(ID_1, MARY, false);
 
     assertSame(jcr.find(file.getId()), jcr.at(JOHN_FOLDER + "/report.docx"));
+    // Named so that what they were not given in the trash is given back to them too.
+    assertEquals(List.of(back.getId(), byPath.getId()), restored.getRestoredShortcutIds());
     assertSame(jcr.find(back.getId()), jcr.at(SALES_ROOT + "/Shared/report.docx"));
     assertEquals(Set.of(), jcr.find(back.getId()).getMixins());
     assertEquals(Set.of("exo:uuid"), jcr.find(back.getId()).getProperties().keySet());
