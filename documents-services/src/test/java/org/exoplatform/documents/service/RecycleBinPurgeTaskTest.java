@@ -24,6 +24,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -34,7 +35,6 @@ import org.springframework.core.env.MapPropertySource;
 import org.springframework.scheduling.SchedulingAwareRunnable;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.Trigger;
-import org.springframework.scheduling.support.CronTrigger;
 import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Service;
 
@@ -98,25 +98,60 @@ class RecycleBinPurgeTaskTest {
   }
 
   @Test
-  void theDailyRunStartsAtTwoUnlessAScheduleIsConfigured() {
-    assertEquals("0 0 2 * * *", scheduledCron(null));
-    assertEquals("0 0 2 * * *", scheduledCron(" "));
-    assertEquals("0 30 3 * * *", scheduledCron("0 30 3 * * *"));
-    assertEquals("0 30 3 * * *", scheduledCron(" 0 30 3 * * * "));
+  void theDailyRunStartsAtTwoUnlessAScheduleOfOnceADayIsConfigured() throws Exception {
+    assertEquals("0 0 2 * * ?", registeredCron(null));
+    assertEquals("0 0 2 * * ?", registeredCron(" "));
+    assertEquals("0 30 3 * * ?", registeredCron("0 30 3 * * *"));
+    assertEquals("0 30 3 * * ?", registeredCron(" 0 30 3 * * * "));
+    assertEquals("0 30 3 * * ?", registeredCron("0\t30\t3  *\t* *"));
+    assertEquals("59 59 23 * * ?", registeredCron("59 59 23 * * *"));
+    assertEquals("0 0 0 * * ?", registeredCron("@daily"));
+    assertEquals("0 0 0 * * ?", registeredCron("@midnight"));
   }
 
   @Test
-  void aConfiguredScheduleThatIsNoneLeavesTheDailyRunAtTwoAndThePlatformStarts() {
-    assertEquals("0 0 2 * * *", scheduledCron("every night"));
-    assertEquals("0 0 2 * * *", scheduledCron("0 0 25 * * *"));
+  void aConfiguredScheduleThatDoesNotStartTheRunOnceADayLeavesItAtTwoAndThePlatformStarts() throws Exception {
+    for (String configured : List.of(// No schedule
+                                     "every night",
+                                     "0 30 3 * * *'",
+                                     // A value out of its field
+                                     "60 0 2 * * *",
+                                     "0 60 2 * * *",
+                                     "0 0 24 * * *",
+                                     // Not every day
+                                     "0 30 3 1 * *",
+                                     "0 30 3 * 6 *",
+                                     "0 30 3 * * MON-FRI",
+                                     "0 30 3 ? * MON",
+                                     "0 30 3 1 * MON",
+                                     "0 0 2 ? * ?",
+                                     "0 0 2 ? * MON#1,FRI#2",
+                                     "@weekly",
+                                     "@hourly",
+                                     // More than once a day
+                                     "* * * * * *",
+                                     "0 0/30 1-4 * * *",
+                                     "15 5,35 2 * * *",
+                                     "0 0 */2 * * *",
+                                     // Taken by Spring, refused by Quartz once translated
+                                     "*/60 0 2 * * *",
+                                     "0 0/90 2 * * *",
+                                     // Taken by Quartz, refused by Spring
+                                     "0 0 22-2 * * *")) {
+      assertEquals("0 0 2 * * ?", registeredCron(configured), configured);
+    }
   }
 
-  private String scheduledCron(String configuredCron) {
-    org.mockito.Mockito.clearInvocations(clusterScheduler);
-    try (AnnotationConfigApplicationContext context = start(configuredCron)) {
-      ArgumentCaptor<Trigger> trigger = ArgumentCaptor.forClass(Trigger.class);
-      verify(clusterScheduler).schedule(any(Runnable.class), trigger.capture());
-      return assertInstanceOf(CronTrigger.class, trigger.getValue()).getExpression();
+  /**
+   * The schedule the scheduler of the cluster registers the run with, in
+   * Quartz's grammar: the platform starts only when it takes it.
+   */
+  private String registeredCron(String configuredCron) throws Exception {
+    JobSchedulerService jobSchedulerService = mock(JobSchedulerService.class);
+    try (AnnotationConfigApplicationContext context = start(configuredCron, new ClusterTaskScheduler(() -> jobSchedulerService))) {
+      ArgumentCaptor<String> quartzCron = ArgumentCaptor.forClass(String.class);
+      verify(jobSchedulerService).addCronJob(any(JobInfo.class), quartzCron.capture(), any(JobDataMap.class));
+      return quartzCron.getValue();
     }
   }
 
