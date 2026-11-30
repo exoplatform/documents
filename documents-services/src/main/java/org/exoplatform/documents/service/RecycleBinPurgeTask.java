@@ -16,11 +16,15 @@
  */
 package org.exoplatform.documents.service;
 
+import java.util.Set;
+import java.util.regex.Pattern;
+
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.scheduling.support.CronExpression;
 
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
@@ -45,6 +49,12 @@ public class RecycleBinPurgeTask {
   /** The name of the job of the cluster that starts the run. */
   static final String             JOB_NAME     = "org.exoplatform.documents.service.RecycleBinPurgeTask.run";
 
+  /** The macros of a daily schedule, which Spring and the scheduler of the cluster both read as 0 0 0 * * *. */
+  private static final Set<String> DAILY_MACROS = Set.of("@daily", "@midnight");
+
+  /** One value of a field of a schedule: no list, range, step or wildcard. */
+  private static final Pattern     ONE_VALUE    = Pattern.compile("\\d{1,2}");
+
   private static final Log        LOG          = ExoLogger.getLogger(RecycleBinPurgeTask.class);
 
   private final RecycleBinService recycleBinService;
@@ -54,32 +64,65 @@ public class RecycleBinPurgeTask {
   }
 
   /**
-   * Starts the daily run. Its hour is read from the property
-   * documents.recycleBin.purge.cron by {@link #readCron(String)}.
+   * Starts the daily run, on the schedule {@link #recycleBinPurgeCron(String)}
+   * reads.
    */
-  @Scheduled(cron = "#{T(org.exoplatform.documents.service.RecycleBinPurgeTask).readCron('${documents.recycleBin.purge.cron:}')}",
-             scheduler = ClusterTaskScheduler.NAME)
+  @Scheduled(cron = "#{@recycleBinPurgeCron}", scheduler = ClusterTaskScheduler.NAME)
   public void run() {
     recycleBinService.purgeExpired();
   }
 
   /**
+   * The schedule of the daily run, read once from the property
+   * documents.recycleBin.purge.cron. The value reaches it as a parameter:
+   * set in an expression, a quote it held would end the expression.
+   */
+  @Bean
+  public String recycleBinPurgeCron(@Value("${documents.recycleBin.purge.cron:}") String configuredCron) {
+    return readCron(configuredCron);
+  }
+
+  /**
    * @param configuredCron the value of the property, blank when it is not set
    * @return the schedule of the daily run: the one configured, or 02:00 when
-   *         none is, or when the one configured is no schedule, which a
-   *         warning then names
+   *         none is, or when the one configured does not start the run once
+   *         a day, which a warning then names
    */
-  public static String readCron(String configuredCron) {
+  private static String readCron(String configuredCron) {
     if (StringUtils.isBlank(configuredCron)) {
       return DEFAULT_CRON;
     }
-    if (!CronExpression.isValidExpression(configuredCron.trim())) {
-      LOG.warn("The property documents.recycleBin.purge.cron, '{}', is not a schedule: the daily run of the Recycle Bins starts at '{}'",
+    // Spring reads fields separated by spaces, and spaces only.
+    String cron = String.join(" ", configuredCron.trim().split("\\s+"));
+    if (!isDailySchedule(cron)) {
+      LOG.warn("The property documents.recycleBin.purge.cron, '{}', is not a schedule the daily run of the Recycle Bins takes"
+          + " ('<seconds> <minutes> <hours> * * *', @daily or @midnight): it starts at '{}'",
                configuredCron,
                DEFAULT_CRON);
       return DEFAULT_CRON;
     }
-    return configuredCron.trim();
+    return cron;
+  }
+
+  /**
+   * Whether a schedule starts the run once a day: @daily, @midnight, or one
+   * second, one minute and one hour followed by * * *. Spring, which reads
+   * the schedule of the run, and Quartz, which the scheduler of the cluster
+   * translates it to (the same fields followed by * * ?) and which refuses
+   * the run at the start of the platform otherwise, both take these.
+   */
+  private static boolean isDailySchedule(String cron) {
+    if (DAILY_MACROS.contains(cron)) {
+      return true;
+    }
+    String[] fields = cron.split("\\s+");
+    return fields.length == 6 && isOneValue(fields[0], 59) && isOneValue(fields[1], 59) && isOneValue(fields[2], 23)
+        && "*".equals(fields[3]) && "*".equals(fields[4]) && "*".equals(fields[5]);
+  }
+
+  /** Whether a field of a schedule is one value, from 0 to a maximum. */
+  private static boolean isOneValue(String field, int max) {
+    return ONE_VALUE.matcher(field).matches() && Integer.parseInt(field) <= max;
   }
 
 }
