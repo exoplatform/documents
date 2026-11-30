@@ -469,6 +469,7 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
           restoreToItsWorkspace(session, restoreSession, checkedCaller, node, item);
         } else {
           restoreInOneSave(session, provider, checkedCaller, node, item);
+          item.setRestoreWorkspace(trashWorkspace);
         }
         return item;
       } catch (RepositoryException | RuntimeException | ObjectNotFoundException | IllegalAccessException e) {
@@ -619,6 +620,8 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
       throw e;
     }
     Node restored = (Node) restoreSession.getItem(destinationPath);
+    // A node that is not referenceable has another id in the clone.
+    item.setDocumentId(((ExtendedNode) restored).getIdentifier());
     giveBackNameAndMarks(restored, count);
     restoreSession.save();
     node.remove();

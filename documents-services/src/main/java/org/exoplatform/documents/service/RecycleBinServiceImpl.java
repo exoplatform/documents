@@ -683,8 +683,9 @@ public class RecycleBinServiceImpl implements RecycleBinService {
 
   private void restore(RecycleBinItem item, String username, boolean administrator) throws ObjectNotFoundException,
                                                                                     IllegalAccessException {
+    RecycleBinItem restored;
     try {
-      recycleBinStorage.restoreItem(item.getId(), userAcl.getUserIdentity(username), administrator);
+      restored = recycleBinStorage.restoreItem(item.getId(), userAcl.getUserIdentity(username), administrator);
     } catch (PathNotFoundException | InvalidItemStateException e) {
       // Removed or restored by someone else since it was read.
       throw new ObjectNotFoundException(RecycleBinError.ITEM_NOT_FOUND);
@@ -692,6 +693,20 @@ public class RecycleBinServiceImpl implements RecycleBinService {
       throw new RecycleBinUnavailableException("The item " + item.getId() + " of the Recycle Bin cannot be restored", e);
     }
     countOut(item);
+    tellRestored(restored);
+  }
+
+  /**
+   * The listeners are told once the item is restored, to give it what it was
+   * not given while in the bin: a failing one is logged and leaves it
+   * restored.
+   */
+  private void tellRestored(RecycleBinItem restored) {
+    try {
+      listenerService.broadcast(RESTORED_EVENT, restored.getRestoreWorkspace(), restored.getDocumentId());
+    } catch (Exception e) {
+      LOG.warn("A listener of the restore of document {} failed", restored.getDocumentId(), e);
+    }
   }
 
   /**

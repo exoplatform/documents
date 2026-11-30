@@ -123,7 +123,7 @@ class RecycleBinServiceImplTest {
   private RecycleBinServiceImpl                             service;
 
   @BeforeEach
-  void setUp() {
+  void setUp() throws Exception {
     storage = mock(RecycleBinStorage.class);
     driveStorage = mock(RecycleBinDriveStorage.class);
     identityManager = mock(IdentityManager.class);
@@ -166,6 +166,8 @@ class RecycleBinServiceImplTest {
     lenient().when(userAcl.getUserIdentity("paul")).thenReturn(new org.exoplatform.services.security.Identity("paul"));
     rootAcl = new org.exoplatform.services.security.Identity("root", Set.of(new MembershipEntry("/platform/administrators", "member")));
     lenient().when(userAcl.getUserIdentity("root")).thenReturn(rootAcl);
+    // An item leaves its bin as the storage read it there, naming where it goes back.
+    lenient().when(storage.restoreItem(any(), any(), anyBoolean())).thenReturn(restored("collaboration", "document-id"));
 
     service = service(true);
   }
@@ -295,6 +297,33 @@ class RecycleBinServiceImplTest {
   }
 
   @Test
+  void aRestoredItemIsToldToTheListenersWithItsWorkspaceAndItsDocumentOnceCountedOut() throws Exception {
+    when(storage.getItem(ITEM_ID)).thenReturn(item(JOHN_ID, 5));
+    when(storage.restoreItem(ITEM_ID, johnAcl, false)).thenReturn(restored("collaboration", "document-id"));
+
+    service.restoreItem(ITEM_ID, RecycleBinScope.user(), "john");
+
+    InOrder order = inOrder(storage, driveStorage, listenerService);
+    order.verify(storage).restoreItem(ITEM_ID, johnAcl, false);
+    order.verify(driveStorage).remove(JOHN_ID, 5);
+    order.verify(listenerService).broadcast(RecycleBinService.RESTORED_EVENT, "collaboration", "document-id");
+  }
+
+  @Test
+  void aRestoreStandsWhenAListenerOfItFails() throws Exception {
+    when(storage.getItem(ITEM_ID)).thenReturn(item(JOHN_ID, 5));
+    when(storage.restoreItem(ITEM_ID, johnAcl, false)).thenReturn(restored("collaboration", "document-id"));
+    doThrow(new IllegalStateException("The listener fails")).when(listenerService)
+                                                            .broadcast(RecycleBinService.RESTORED_EVENT,
+                                                                       "collaboration",
+                                                                       "document-id");
+
+    service.restoreItem(ITEM_ID, RecycleBinScope.user(), "john");
+
+    verify(driveStorage).remove(JOHN_ID, 5);
+  }
+
+  @Test
   void anItemOfAnotherBinOrOfNoBinIsNotActedOnThroughThisOne() throws Exception {
     when(storage.getItem(ITEM_ID)).thenReturn(item(SALES_ID, 5));
     assertThrows(IllegalAccessException.class, () -> service.restoreItem(ITEM_ID, RecycleBinScope.user(), "mary"));
@@ -331,7 +360,7 @@ class RecycleBinServiceImplTest {
     assertSame(failure,
                assertThrows(RecycleBinUnavailableException.class, () -> service.restoreItem(ITEM_ID, RecycleBinScope.user(), "john")).getCause());
 
-    verifyNoInteractions(driveStorage);
+    verifyNoInteractions(driveStorage, listenerService);
   }
 
   @Test
@@ -953,9 +982,11 @@ class RecycleBinServiceImplTest {
     verifyNoInteractions(storage, driveStorage);
 
     when(storage.getItem(ITEM_ID)).thenReturn(item(JOHN_ID, 5));
+    when(storage.restoreItem(ITEM_ID, johnAcl, false)).thenReturn(restored("collaboration", "document-id"));
     assertTrue(started.action().apply(ITEM_ID));
     verify(storage).restoreItem(ITEM_ID, johnAcl, false);
     verify(driveStorage).remove(JOHN_ID, 5);
+    verify(listenerService).broadcast(RecycleBinService.RESTORED_EVENT, "collaboration", "document-id");
     // No longer in the bin: left out, and no failure.
     assertFalse(started.action().apply("gone"));
     // In another bin since it was selected, or not readable at its turn: left out too.
@@ -1213,6 +1244,15 @@ class RecycleBinServiceImplTest {
                                                     org.mockito.ArgumentMatchers.same(user),
                                                     told.capture());
     return told.getValue();
+  }
+
+  /** An item as the storage gives it back once restored. */
+  private static RecycleBinItem restored(String workspace, String documentId) {
+    RecycleBinItem item = new RecycleBinItem();
+    item.setId(ITEM_ID);
+    item.setRestoreWorkspace(workspace);
+    item.setDocumentId(documentId);
+    return item;
   }
 
   private static RecycleBinItem item(Long ownerId, long size) {
