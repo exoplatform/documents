@@ -24,6 +24,7 @@ import org.exoplatform.documents.service.RecycleBinService;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -83,6 +84,8 @@ public class TrashStorageImpl implements TrashStorage {
 
   private SpaceService           spaceService;
 
+  private TrashService           trashService;
+
   private String                 trashWorkspace;
 
   private String                 trashHome;
@@ -96,6 +99,7 @@ public class TrashStorageImpl implements TrashStorage {
                           NodeHierarchyCreator nodeHierarchyCreator,
                           IdentityManager identityManager,
                           SpaceService spaceService,
+                          TrashService trashService,
                           InitParams initParams) throws PortletInvokerException {
     this.repositoryService = repositoryService;
     this.sessionProviderService = sessionProviderService;
@@ -103,6 +107,7 @@ public class TrashStorageImpl implements TrashStorage {
     this.nodeHierarchyCreator = nodeHierarchyCreator;
     this.identityManager = identityManager;
     this.spaceService = spaceService;
+    this.trashService = trashService;
     this.trashWorkspace = initParams.getValueParam(TRASH_WORKSPACE).getValue();
     this.trashHome = initParams.getValueParam(TRASH_HOME_PATH).getValue();
     ExoContainer manager = ExoContainerContext.getCurrentContainer();
@@ -244,12 +249,17 @@ public class TrashStorageImpl implements TrashStorage {
       Node destination = getDestination(ownerId, trashSession, trashProvider);
       Calendar deletedDate = Calendar.getInstance();
       boolean broadcastRemoval = isRemovalBroadcast(source);
+      List<String> allUsersReaders = findAllUsersReaders(trashSession, source);
       List<String> permissions = readInheritedPermissions(source);
       String parentId = getReferenceableParentId(source);
       String name = JCRDocumentsUtil.getTitle(source).toLowerCase(Locale.ROOT);
       Map<String, Node> shortcuts = source.isNodeType(NodeTypeConstants.EXO_SYMLINK) ? null : new TreeMap<>(Comparator.reverseOrder());
       long size = measureItem(source, nodePath, nodeWorkspaceName, trashSession, shortcuts, true);
 
+      // Withdrawn while the item is still where it was: a change of the
+      // permissions after the move in the same save would leave the item's
+      // former ones in the cache of the repository.
+      withdrawAllUsersAccess(source, allUsersReaders);
       markAsBinItem(source);
       Node trashed = moveInto(trashSession, nodePath, destination, source.getName());
       writeRestoreLocation(trashed, restorePath, nodeWorkspaceName, trashId);
@@ -327,6 +337,7 @@ public class TrashStorageImpl implements TrashStorage {
                                                               trashProvider);
       Node destination = getDestination(ownerId, trashSession, trashProvider);
       List<String> permissions = readInheritedPermissions(source);
+      List<String> allUsersReaders = findAllUsersReaders(sourceSession, source);
       String parentId = getReferenceableParentId(source);
       String name = JCRDocumentsUtil.getTitle(source).toLowerCase(Locale.ROOT);
       long size = measureItem(source, nodePath, nodeWorkspaceName, sourceSession, null, false);
@@ -335,6 +346,7 @@ public class TrashStorageImpl implements TrashStorage {
       trashSession.getWorkspace().clone(nodeWorkspaceName, nodePath, destinationPath, true);
       node.remove();
       trashed = getLastSameNameNode(destination, nodeName);
+      withdrawAllUsersAccess(trashed, allUsersReaders);
       writeRestoreLocation(trashed, restorePath, nodeWorkspaceName, trashId);
       if (!trashed.isNodeType(NodeTypeConstants.EXO_RECYCLE_BIN_ITEM)) {
         trashed.addMixin(NodeTypeConstants.EXO_RECYCLE_BIN_ITEM);
@@ -467,6 +479,54 @@ public class TrashStorageImpl implements TrashStorage {
     return permissions;
   }
 
+  /**
+   * The paths, relative to an item, of the item and of what it holds that give
+   * the all-users read access by permissions of their own. Read from what is
+   * saved. Only a folder holds documents.
+   */
+  List<String> findAllUsersReaders(Session session, Node item) throws RepositoryException {
+    List<String> relativePaths = new ArrayList<>();
+    if (letsAllUsersRead(item)) {
+      relativePaths.add("");
+    }
+    if (!JCRDocumentsUtil.isFolder(item)) {
+      return relativePaths;
+    }
+    String itemPath = item.getPath();
+    // The path is spliced as it is but for a quote: the engine reads its
+    // names as they are, a '%' or a '_' included, and what it finds is still
+    // kept only when the item holds it.
+    String statement = "SELECT * FROM " + NodeTypeConstants.EXO_PRIVILEGEABLE + " WHERE jcr:path LIKE '"
+        + itemPath.replace("'", "''") + "/%'";
+    Query query = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL);
+    for (NodeIterator nodes = query.execute().getNodes(); nodes.hasNext();) {
+      Node node = nodes.nextNode();
+      String path = node.getPath();
+      if (path.startsWith(itemPath + "/") && letsAllUsersRead(node)) {
+        relativePaths.add(path.substring(itemPath.length()));
+      }
+    }
+    return relativePaths;
+  }
+
+  private static boolean letsAllUsersRead(Node node) throws RepositoryException {
+    return node.isNodeType(NodeTypeConstants.EXO_PRIVILEGEABLE)
+        && ((ExtendedNode) node).getACL().getPermissions(IdentityConstants.ANY).contains(PermissionType.READ);
+  }
+
+  /**
+   * The all-users read access the item and what it holds give of their own is
+   * withdrawn as they enter a bin, and kept for their restore, which gives it
+   * back ({@link TrashService#keepReadAccess}).
+   */
+  void withdrawAllUsersAccess(Node item, List<String> relativePaths) throws RepositoryException {
+    for (String relativePath : relativePaths) {
+      Node node = relativePath.isEmpty() ? item : item.getNode(relativePath.substring(1));
+      trashService.keepReadAccess(node, IdentityConstants.ANY);
+      ((ExtendedNode) node).removePermission(IdentityConstants.ANY, PermissionType.READ);
+    }
+  }
+
   private String getReferenceableParentId(Node node) throws RepositoryException {
     try {
       Node parent = node.getParent();
@@ -568,6 +628,8 @@ public class TrashStorageImpl implements TrashStorage {
                                    Calendar deletedDate) throws RepositoryException {
     String shortcutPath = shortcut.getPath();
     String parentId = getReferenceableParentId(shortcut);
+    // As an item, before it moves: a shortcut holds a copy of its document's permissions.
+    withdrawAllUsersAccess(shortcut, findAllUsersReaders(trashSession, shortcut));
     markAsBinItem(shortcut);
     Node trashed = moveInto(trashSession, shortcutPath, destination, shortcut.getName());
     writeRestoreLocation(trashed, fixRestorePath(shortcutPath), workspaceName, java.util.UUID.randomUUID().toString());

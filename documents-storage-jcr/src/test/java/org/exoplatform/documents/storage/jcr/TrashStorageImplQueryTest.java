@@ -39,6 +39,7 @@ import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.listener.ListenerService;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
@@ -180,6 +181,7 @@ class TrashStorageImplQueryTest {
                                 mock(NodeHierarchyCreator.class),
                                 mock(IdentityManager.class),
                                 mock(SpaceService.class),
+                                mock(TrashService.class),
                                 params);
   }
 

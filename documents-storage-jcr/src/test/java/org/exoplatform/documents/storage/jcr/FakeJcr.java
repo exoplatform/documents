@@ -814,6 +814,13 @@ public class FakeJcr {
       }
       return new AccessControlList(item.owner, entries);
     }
+    case "removePermission": {
+      changes.add("removePermission " + item.id);
+      String identity = invocation.getArgument(0);
+      String type = invocation.getArguments().length > 1 ? invocation.getArgument(1) : null;
+      item.permissions.removeIf(permission -> permission[0].equals(identity) && (type == null || permission[1].equals(type)));
+      return null;
+    }
     case "setPermissions": {
       changes.add("setPermissions " + item.id);
       Map<String, String[]> permissions = invocation.getArgument(0);

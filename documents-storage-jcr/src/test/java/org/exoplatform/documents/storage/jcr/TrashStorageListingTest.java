@@ -91,6 +91,7 @@ class TrashStorageListingTest {
                                         mock(NodeHierarchyCreator.class),
                                         mock(IdentityManager.class),
                                         mock(SpaceService.class),
+                                        mock(org.exoplatform.services.cms.documents.TrashService.class),
                                         params);
   }
 

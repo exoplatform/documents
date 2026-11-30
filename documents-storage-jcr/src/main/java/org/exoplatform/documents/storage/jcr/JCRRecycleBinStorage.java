@@ -574,10 +574,14 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     moveBack(session, itemPath, target.getPath(), name);
     // The paths are walked in descending order, so that moving a shortcut
     // never renumbers a same-name sibling still to move.
+    List<String> restoredShortcutIds = new ArrayList<>();
     for (Node shortcut : shortcuts.values()) {
-      restoreShortcut(session, provider, shortcut);
+      if (restoreShortcut(session, provider, shortcut)) {
+        restoredShortcutIds.add(((ExtendedNode) shortcut).getIdentifier());
+      }
     }
     session.save();
+    item.setRestoredShortcutIds(restoredShortcutIds);
   }
 
   /**
@@ -675,19 +679,22 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
    * A shortcut trashed with the item goes back to its own folder, with no
    * check of the caller: it left with the item. One whose folder is gone or
    * whose name is taken stays in the trash.
+   *
+   * @return whether the shortcut goes back
    */
-  private void restoreShortcut(Session session, SessionProvider provider, Node shortcut) throws RepositoryException {
+  private boolean restoreShortcut(Session session, SessionProvider provider, Node shortcut) throws RepositoryException {
     String restorePath = getString(shortcut, NodeTypeConstants.RESTORE_PATH);
     String restoreWorkspace = getString(shortcut, NodeTypeConstants.RESTORE_WORKSPACE);
     if (restorePath == null || restoreWorkspace != null && !restoreWorkspace.equals(trashWorkspace)) {
-      return;
+      return false;
     }
     Node folder = findOriginalFolder(session, provider, getString(shortcut, NodeTypeConstants.RESTORE_PARENT_ID), restorePath, null);
     String name = getRestoreName(restorePath);
     if (folder == null || session.itemExists(getChildPath(folder.getPath(), name))) {
-      return;
+      return false;
     }
     moveBack(session, shortcut.getPath(), folder.getPath(), name);
+    return true;
   }
 
   /**

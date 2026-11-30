@@ -61,8 +61,10 @@ import org.exoplatform.documents.service.RecycleBinService;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.FakeJcr.Item;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
+import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
@@ -113,6 +115,8 @@ class TrashStorageMoveToTrashTest {
   private TrashStorageImpl                  trashStorage;
 
   private RecycleBinService                 recycleBinService = mock(RecycleBinService.class);
+
+  private TrashService                      trashService      = mock(TrashService.class);
 
   @BeforeAll
   static void mockContainerLookups() {
@@ -184,6 +188,7 @@ class TrashStorageMoveToTrashTest {
                                         nodeHierarchyCreator,
                                         identityManager,
                                         spaceService,
+                                        trashService,
                                         params) {
       @Override
       SessionProvider createSystemProvider() {
@@ -451,6 +456,34 @@ class TrashStorageMoveToTrashTest {
     verify(listenerService).broadcast(eq(TrashStorage.FILE_REMOVE_ACTIVITY), isNull(), argThat(isAt(JOHN_BIN + "/report.docx[2]")));
   }
 
+  /**
+   * A shortcut trashed with its document loses, as the document, the
+   * all-users read access it holds of its own, kept for its restore; only
+   * the read is withdrawn.
+   */
+  @Test
+  void aShortcutTrashedWithItsDocumentLosesTheAllUsersReadAccessKeptForItsRestore() throws Exception {
+    Item file = jcr.addFile(JOHN_HOME + "/Private/Documents/report.docx", 10)
+                   .mixin("exo:privilegeable")
+                   .permission("any", "read")
+                   .permission("john", "read");
+    Item shortcut = jcr.add("/Groups/spaces/marketing/Documents/report.docx", "exo:symlink")
+                       .set("exo:uuid", file.getId())
+                       .set("exo:workspace", WORKSPACE)
+                       .mixin("exo:privilegeable")
+                       .permission("any", "read")
+                       .permission("any", "add_node")
+                       .permission("*:/spaces/marketing", "read");
+    jcr.commit();
+
+    trashStorage.moveToTrash(jcr.node(johnSession, file), mock(SessionProvider.class), "john");
+
+    assertTrue(jcr.find(shortcut.getId()).getPermissions().stream().noneMatch(permission -> "any".equals(permission[0]) && "read".equals(permission[1])));
+    assertTrue(jcr.find(shortcut.getId()).getPermissions().stream().anyMatch(permission -> "any".equals(permission[0]) && "add_node".equals(permission[1])));
+    verify(trashService).keepReadAccess(argThat(hasId(shortcut)), eq("any"));
+    verify(trashService).keepReadAccess(argThat(hasId(file)), eq("any"));
+  }
+
   @Test
   void aFailedSaveLeavesTheShortcutsInPlaceToo() throws Exception {
     Item first = jcr.addFile(JOHN_HOME + "/Private/Documents/first.txt", 1);
@@ -638,8 +671,9 @@ class TrashStorageMoveToTrashTest {
 
     trashStorage.moveToTrash(jcr.node(johnSession, jcr.find(folder.getId())), mock(SessionProvider.class), "john");
 
-    // One lookup of shortcuts for the folder and one for the file it holds.
-    assertEquals(2, jcr.getStatements().size());
+    // One lookup of shortcuts for the folder and one for the file it holds,
+    // and one of what the folder holds that gives the all-users read access.
+    assertEquals(3, jcr.getStatements().size());
     LocationFactory locationFactory = new LocationFactory(new NamespaceRegistryImpl());
     for (String statement : jcr.getStatements()) {
       assertNotNull(JCRSQLQueryBuilder.createQuery(statement, locationFactory, new DefaultQueryNodeFactory()), statement);
@@ -678,6 +712,125 @@ class TrashStorageMoveToTrashTest {
     assertEquals(1, savesAtBroadcast[0]);
   }
 
+  /**
+   * The item, and what it holds, lose as they enter a bin the all-users read
+   * access they had of their own, kept for their restore. What holds none is
+   * left as it is.
+   */
+  @Test
+  void anItemAndWhatItHoldsLoseTheAllUsersReadAccessKeptForTheirRestore() throws Exception {
+    String folderPath = "/Groups/spaces/marketing/Documents/public";
+    Item folder = jcr.add(folderPath, "nt:folder")
+                     .mixin("exo:privilegeable")
+                     .permission("any", "read")
+                     .permission("*:/spaces/marketing", "read");
+    Item shared = jcr.addFile(folderPath + "/shared.txt", 2)
+                     .mixin("exo:privilegeable")
+                     .permission("any", "read")
+                     .permission("*:/spaces/marketing", "read");
+    Item closed = jcr.addFile(folderPath + "/closed.txt", 2).mixin("exo:privilegeable").permission("*:/spaces/marketing", "read");
+    jcr.commit();
+    String statement = "SELECT * FROM exo:privilegeable WHERE jcr:path LIKE '" + folderPath + "/%'";
+    jcr.setQueryHandler(query -> query.equals(statement) ? List.of(shared, closed) : List.of());
+
+    trashStorage.moveToTrash(jcr.node(johnSession, folder), mock(SessionProvider.class), "john");
+
+    assertTrue(jcr.getStatements().contains(statement), jcr.getStatements().toString());
+    for (Item item : List.of(folder, shared, closed)) {
+      assertFalse(item.getPermissions().stream().anyMatch(permission -> "any".equals(permission[0])), item.getId());
+      assertTrue(item.getPermissions().stream().anyMatch(permission -> "*:/spaces/marketing".equals(permission[0])), item.getId());
+    }
+    verify(trashService).keepReadAccess(argThat(hasId(folder)), eq("any"));
+    verify(trashService).keepReadAccess(argThat(hasId(shared)), eq("any"));
+    verify(trashService, never()).keepReadAccess(argThat(hasId(closed)), anyString());
+  }
+
+  /** A file shared with all users loses that access, with no statement for what it would hold. */
+  @Test
+  void aFileLosesTheAllUsersReadAccessWithNoStatementForWhatItHolds() throws Exception {
+    Item file = jcr.addFile(JOHN_HOME + "/Private/Documents/shared.txt", 2)
+                   .mixin("exo:privilegeable")
+                   .permission("any", "read")
+                   .permission("john", "read");
+    jcr.commit();
+
+    trashStorage.moveToTrash(jcr.node(johnSession, file), mock(SessionProvider.class), "john");
+
+    assertFalse(file.getPermissions().stream().anyMatch(permission -> "any".equals(permission[0])));
+    verify(trashService).keepReadAccess(argThat(hasId(file)), eq("any"));
+    assertFalse(jcr.getStatements().stream().anyMatch(statement -> statement.contains("exo:privilegeable")), jcr.getStatements().toString());
+  }
+
+  /**
+   * A document that holds no permissions of its own takes the trash folder's:
+   * the all-users access its folder gives it is neither withdrawn nor kept.
+   */
+  @Test
+  void aDocumentThatInheritsTheAllUsersReadAccessKeepsNothingForItsRestore() throws Exception {
+    jcr.add("/Groups/spaces/marketing/Documents/public", "nt:folder").mixin("exo:privilegeable").permission("any", "read");
+    Item file = jcr.addFile("/Groups/spaces/marketing/Documents/public/inherited.txt", 2);
+    jcr.commit();
+
+    trashStorage.moveToTrash(jcr.node(johnSession, file), mock(SessionProvider.class), "john");
+
+    verify(trashService, never()).keepReadAccess(any(), anyString());
+  }
+
+  /** A quote of the item's path is doubled in the statement that reads what it holds. */
+  @Test
+  void theStatementReadingWhatAnItemHoldsDoublesTheQuoteOfItsPath() throws Exception {
+    String folderPath = "/Groups/spaces/marketing/Documents/l'équipe";
+    Item folder = jcr.add(folderPath, "nt:folder");
+    jcr.commit();
+
+    trashStorage.moveToTrash(jcr.node(johnSession, folder), mock(SessionProvider.class), "john");
+
+    assertTrue(jcr.getStatements()
+                  .contains("SELECT * FROM exo:privilegeable WHERE jcr:path LIKE '/Groups/spaces/marketing/Documents/l''équipe/%'"),
+               jcr.getStatements().toString());
+    verify(trashService, never()).keepReadAccess(any(), anyString());
+  }
+
+  /**
+   * A node the statement finds outside the item, as a path that matches but
+   * for a character does, keeps its access.
+   */
+  @Test
+  void aNodeTheStatementFindsOutsideTheItemKeepsItsAllUsersReadAccess() throws Exception {
+    Item folder = jcr.add("/Groups/spaces/marketing/Documents/fol_er", "nt:folder");
+    Item outside = jcr.addFile("/Groups/spaces/marketing/Documents/folder/outside.txt", 2)
+                      .mixin("exo:privilegeable")
+                      .permission("any", "read");
+    jcr.commit();
+    jcr.setQueryHandler(query -> query.contains("exo:privilegeable") ? List.of(outside) : List.of());
+
+    trashStorage.moveToTrash(jcr.node(johnSession, folder), mock(SessionProvider.class), "john");
+
+    assertTrue(outside.getPermissions().stream().anyMatch(permission -> "any".equals(permission[0])));
+    verify(trashService, never()).keepReadAccess(any(), anyString());
+  }
+
+  /** A node of another workspace loses the all-users read access in its copy in the trash. */
+  @Test
+  void aNodeOfAnotherWorkspaceLosesTheAllUsersReadAccessInItsCopy() throws Exception {
+    FakeJcr other = new FakeJcr("dms-system");
+    Item file = other.addFile("/templates/form.txt", 4)
+                     .mixin("mix:referenceable")
+                     .mixin("exo:privilegeable")
+                     .permission("any", "read")
+                     .permission("john", "read");
+    jcr.linkWorkspace(other);
+    SessionImpl otherSystemSession = other.session("__system");
+    when(systemProvider.getSession(eq("dms-system"), any())).thenReturn(otherSystemSession);
+
+    trashStorage.moveToTrash(other.node(other.session("john"), file), mock(SessionProvider.class), "john");
+
+    Item trashed = jcr.at("/Trash/form.txt");
+    assertFalse(trashed.getPermissions().stream().anyMatch(permission -> "any".equals(permission[0])));
+    assertTrue(trashed.getPermissions().stream().anyMatch(permission -> "john".equals(permission[0])));
+    verify(trashService).keepReadAccess(argThat(hasId(trashed)), eq("any"));
+  }
+
   @Test
   void aNodeOfAnotherWorkspaceDeletedFromTheSamePathAsADriveIsReportedToo() throws Exception {
     FakeJcr other = new FakeJcr("dms-system");
@@ -710,6 +863,16 @@ class TrashStorageMoveToTrashTest {
     assertNotNull(copied);
     assertFalse(copied.has(NodeTypeConstants.EXO_RECYCLE_BIN_ITEM));
     verify(listenerService, never()).broadcast(anyString(), any(), any());
+  }
+
+  private org.mockito.ArgumentMatcher<Node> hasId(Item item) {
+    return node -> {
+      try {
+        return node != null && item.getId().equals(((ExtendedNode) node).getIdentifier());
+      } catch (RepositoryException e) {
+        return false;
+      }
+    };
   }
 
   private org.mockito.ArgumentMatcher<Object> isAt(String path) {
