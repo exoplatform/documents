@@ -17,7 +17,6 @@
 */
 import RecycleBin from './components/RecycleBin.vue';
 import RecycleBinToolbar from './components/RecycleBinToolbar.vue';
-import RecycleBinConfirmDialog from './components/RecycleBinConfirmDialog.vue';
 import RecycleBinDrawer from './components/RecycleBinDrawer.vue';
 import RecycleBinList from './components/list/RecycleBinList.vue';
 import RecycleBinItem from './components/list/RecycleBinItem.vue';
@@ -32,7 +31,6 @@ import RecycleBinSpaceSettings from './components/settings/RecycleBinSpaceSettin
 const components = {
   'documents-recycle-bin': RecycleBin,
   'documents-recycle-bin-toolbar': RecycleBinToolbar,
-  'documents-recycle-bin-confirm-dialog': RecycleBinConfirmDialog,
   'documents-recycle-bin-drawer': RecycleBinDrawer,
   'documents-recycle-bin-list': RecycleBinList,
   'documents-recycle-bin-item': RecycleBinItem,

@@ -18,18 +18,22 @@
 -->
 <template>
   <div class="recycle-bin-actions">
-    <documents-recycle-bin-confirm-dialog
+    <confirm-dialog
       ref="confirmDelete"
       :title="$t('recycleBin.confirm.delete.title')"
       :message="$t('recycleBin.confirm.delete.message')"
-      dialog-id="recycleBinConfirmDelete"
-      @confirm="remove(itemsToDelete)" />
-    <documents-recycle-bin-confirm-dialog
+      :ok-label="$t('recycleBin.button.confirm')"
+      :cancel-label="$t('recycleBin.button.cancel')"
+      content-class="recycleBinConfirmDelete"
+      @ok="remove(itemsToDelete)" />
+    <confirm-dialog
       ref="confirmEmpty"
       :title="$t('recycleBin.confirm.empty.title')"
       :message="$t('recycleBin.confirm.empty.message')"
-      dialog-id="recycleBinConfirmEmpty"
-      @confirm="empty" />
+      :ok-label="$t('recycleBin.button.confirm')"
+      :cancel-label="$t('recycleBin.button.cancel')"
+      content-class="recycleBinConfirmEmpty"
+      @ok="empty" />
   </div>
 </template>
 <script>
