@@ -118,7 +118,7 @@ public class TrashStorageImplTest {
     repositoryEntry = mock(RepositoryEntry.class);
     sessionProvider = mock(SessionProvider.class);
     session = mock(Session.class);
-    trashStorage = new TrashStorageImpl(repositoryService, sessionProviderService, listenerService, mock(org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator.class), identityManager, mock(org.exoplatform.social.core.space.spi.SpaceService.class), getParams());
+    trashStorage = new TrashStorageImpl(repositoryService, sessionProviderService, listenerService, mock(org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator.class), identityManager, mock(org.exoplatform.social.core.space.spi.SpaceService.class), mock(org.exoplatform.services.cms.documents.TrashService.class), getParams());
   }
   @Test
   public void testMoveToTrashDeniedOutsideOwnPrivateSpace() throws Exception {
