@@ -192,7 +192,8 @@ public interface RecycleBinStorage {
    *          ignored when administrator is true
    * @param administrator whether the caller acts as an administrator of the
    *          platform on the bin of a drive: the target is then not checked
-   * @return the item as it was in the bin
+   * @return the item as it was in the bin, naming the workspace it is
+   *         restored to and the identifier its document has there
    * @throws ObjectNotFoundException when no item of a bin carries that id
    * @throws IllegalAccessException with
    *           {@link org.exoplatform.documents.constant.RecycleBinError#RESTORE_TARGET_FORBIDDEN}
