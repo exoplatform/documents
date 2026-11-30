@@ -135,6 +135,7 @@ class TrashStorageNormalizeTest {
                                         nodeHierarchyCreator,
                                         identityManager,
                                         spaceService,
+                                        mock(org.exoplatform.services.cms.documents.TrashService.class),
                                         params) {
       @Override
       SessionProvider createSystemProvider() {

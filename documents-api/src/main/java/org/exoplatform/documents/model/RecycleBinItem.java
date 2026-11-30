@@ -87,4 +87,11 @@ public class RecycleBinItem {
    */
   private List<String> restoreFolderTitles;
 
+  /**
+   * The identifiers of the shortcuts deleted with the item that its restore
+   * brought back with it, in the workspace it is restored to. Null when not
+   * restored, or restored to another workspace than the trash's.
+   */
+  private List<String> restoredShortcutIds;
+
 }
