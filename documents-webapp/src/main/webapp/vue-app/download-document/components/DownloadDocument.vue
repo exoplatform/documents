@@ -147,12 +147,11 @@ export default {
         return;
       }
       this.isDownloading = true;
-      const password = this.password;
-      this.$documentFileService.checkPublicDocumentDownload(this.nodeId, password).then(() => {
-        // The browser downloads the file itself, streamed to disk, whatever
-        // its size
+      this.$documentFileService.downloadPublicDocument(this.nodeId, this.password).then((response) => {
+        return response.blob();
+      }).then(blob => {
         const element = document.createElement('a');
-        element.href = this.$documentFileService.getPublicDocumentDownloadUrl(this.nodeId, password);
+        element.href = URL.createObjectURL(blob);
         element.setAttribute('download', this.documentName);
         element.click();
         element.remove();
