@@ -32,7 +32,7 @@
       </div>
     </template>
     <template slot="content">
-      <div v-if="users.length" class="my-4">
+      <div v-if="users.length" class="px-4 my-4">
         <documents-visibility-collaborators
           v-for="user in users"
           :key="user"
