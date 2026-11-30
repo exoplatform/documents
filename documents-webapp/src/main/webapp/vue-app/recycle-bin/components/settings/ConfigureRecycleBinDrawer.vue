@@ -72,12 +72,14 @@
       ref="driveDrawer"
       drawer-id="recycleBinDriveDrawer"
       @changed="refreshOverview" />
-    <documents-recycle-bin-confirm-dialog
+    <confirm-dialog
       ref="confirmShorten"
       :title="$t('recycleBin.confirm.shorten.title')"
       :message="$t('recycleBin.confirm.shorten.message', {0: retentionDays})"
-      dialog-id="recycleBinConfirmShorten"
-      @confirm="save" />
+      :ok-label="$t('recycleBin.button.confirm')"
+      :cancel-label="$t('recycleBin.button.cancel')"
+      content-class="recycleBinConfirmShorten"
+      @ok="save" />
   </div>
 </template>
 <script>
