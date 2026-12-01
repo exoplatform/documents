@@ -22,7 +22,7 @@ export default {
       return this.file && this.file.sourceID || this.file.id;
     },
     readOnlyLink() {
-      return this.fileId && `${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}/oeditor?docId=${this.fileId}&mode=view&backTo=${window.location.pathname}` || null;
+      return this.fileId && `${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}/oeditor?docId=${this.fileId}&mode=view&backTo=${this.$documentsUtils.getEditorBackTo(this.file, this.$root.selectedView === 'folder')}` || null;
     },
   },
 };

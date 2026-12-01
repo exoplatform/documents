@@ -131,6 +131,12 @@ export function getPersonalDriveUrl() {
   return `${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}/documents`;
 }
 
+// The location the editor goes back to: the folder the user browses, or the
+// document's folder when the list is not a folder's (recent, search, filters)
+export function getEditorBackTo(file, inFolderView) {
+  return inFolderView ? window.location.pathname : getParentFolderUrl(file);
+}
+
 export function getEditorUrl(file, mode) {
   const fileId = file.sourceID? file.sourceID: file.id;
   let url = `${eXo.env.portal.context}/${eXo.env.portal.portalName}/oeditor?docId=${fileId}`;   
