@@ -131,6 +131,15 @@ export function getPersonalDriveUrl() {
   return `${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}/documents`;
 }
 
+// The location the editor goes back to: the folder the user browses, or the
+// document's folder when the list is not a folder's (recent, search, filters).
+// A document found under a folder shortcut carries its source path, in a drive
+// the user may not reach: it goes back to the page instead
+export function getEditorBackTo(file, inFolderView, ownerId) {
+  const toParentFolder = !inFolderView && file?.path && isInPageDrive(file.path, ownerId);
+  return encodeURIComponent(toParentFolder ? getParentFolderUrl(file) : window.location.pathname);
+}
+
 export function getEditorUrl(file, mode) {
   const fileId = file.sourceID? file.sourceID: file.id;
   let url = `${eXo.env.portal.context}/${eXo.env.portal.portalName}/oeditor?docId=${fileId}`;   
@@ -141,7 +150,7 @@ export function getEditorUrl(file, mode) {
     // An anonymous visitor (public site viewer) has no document location to go
     // back to, and the parent-folder URL would expose the space and the
     // document's folder path in the browser URL
-    url += `&backTo=${getParentFolderUrl(file)}`;
+    url += `&backTo=${encodeURIComponent(getParentFolderUrl(file))}`;
   }
   return url;
 }
