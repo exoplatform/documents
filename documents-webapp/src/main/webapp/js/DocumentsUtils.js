@@ -134,7 +134,7 @@ export function getPersonalDriveUrl() {
 // The location the editor goes back to: the folder the user browses, or the
 // document's folder when the list is not a folder's (recent, search, filters)
 export function getEditorBackTo(file, inFolderView) {
-  return inFolderView ? window.location.pathname : getParentFolderUrl(file);
+  return encodeURIComponent(inFolderView ? window.location.pathname : getParentFolderUrl(file));
 }
 
 export function getEditorUrl(file, mode) {
@@ -147,7 +147,7 @@ export function getEditorUrl(file, mode) {
     // An anonymous visitor (public site viewer) has no document location to go
     // back to, and the parent-folder URL would expose the space and the
     // document's folder path in the browser URL
-    url += `&backTo=${getParentFolderUrl(file)}`;
+    url += `&backTo=${encodeURIComponent(getParentFolderUrl(file))}`;
   }
   return url;
 }
