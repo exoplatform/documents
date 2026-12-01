@@ -252,6 +252,9 @@ export default {
     }
   },
   watch: {
+    selectedView() {
+      this.$root.selectedView = this.selectedView;
+    },
     recentViewSelected() {
       if (this.recentViewSelected) {
         this.$root.selectedPath = '/';
