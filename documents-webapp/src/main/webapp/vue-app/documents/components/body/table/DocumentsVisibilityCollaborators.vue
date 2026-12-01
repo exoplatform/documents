@@ -16,7 +16,7 @@
 -->
 <template>
   <div class="d-flex pt-2">
-    <div class="profile-popover user-wrapper">
+    <div class="profile-popover user-wrapper overflow-hidden">
       <a
         class="d-flex not-clickable flex-nowrap flex-grow-1 text-truncate container--fluid align-center">
         <v-icon
@@ -37,6 +37,7 @@
         <div v-if="displayName || $slots.subTitle" class="ms-2 overflow-hidden">
           <p
             v-if="displayName"
+            :title="displayName"
             class="text-truncate subtitle-2 text-color text-left mb-0 font-weight-bold">
             {{ displayName }}
           </p>
@@ -45,7 +46,7 @@
     </div>
     <v-spacer />
     <div
-      class="ma-auto d-flex pe-2">
+      class="ma-auto d-flex flex-shrink-0 pe-2">
       <v-icon
         v-if="userVisibility && userVisibility === 'edit' || user.permission === 'edit'"
         :size="16">
@@ -63,7 +64,7 @@
       <v-icon
         :title="$t('documents.label.visibility.remove')"
         :size="16"
-        class="pe-5 iconStyle"
+        class="pe-0 iconStyle"
         @click="$emit('remove-user', user)">
         fas fa-trash
       </v-icon>
