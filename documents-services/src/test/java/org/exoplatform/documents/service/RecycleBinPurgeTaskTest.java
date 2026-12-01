@@ -19,6 +19,7 @@ package org.exoplatform.documents.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -29,6 +30,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.quartz.CronExpression;
 import org.quartz.JobDataMap;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.env.MapPropertySource;
@@ -144,13 +146,15 @@ class RecycleBinPurgeTaskTest {
 
   /**
    * The schedule the scheduler of the cluster registers the run with, in
-   * Quartz's grammar: the platform starts only when it takes it.
+   * Quartz's grammar, parsed by Quartz itself: the platform starts only when
+   * Quartz takes it.
    */
   private String registeredCron(String configuredCron) throws Exception {
     JobSchedulerService jobSchedulerService = mock(JobSchedulerService.class);
     try (AnnotationConfigApplicationContext context = start(configuredCron, new ClusterTaskScheduler(() -> jobSchedulerService))) {
       ArgumentCaptor<String> quartzCron = ArgumentCaptor.forClass(String.class);
       verify(jobSchedulerService).addCronJob(any(JobInfo.class), quartzCron.capture(), any(JobDataMap.class));
+      assertTrue(CronExpression.isValidExpression(quartzCron.getValue()), quartzCron.getValue());
       return quartzCron.getValue();
     }
   }
