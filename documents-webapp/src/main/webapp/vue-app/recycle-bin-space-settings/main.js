@@ -20,8 +20,8 @@
 //
 // The entry has no isEnabled: an asynchronous one is lost when another
 // extension with one registers at the same time, the page then keeping only
-// the last of them. The entry renders nothing for who neither manages nor
-// publishes in the space, as an administrator of the platform may reach its
+// the last of them. The entry renders nothing for a user who does not manage
+// the space, an administrator of the platform included, who may reach its
 // settings.
 export function init() {
   return Vue.prototype.$recycleBinService.loadLabels().then(() => {
