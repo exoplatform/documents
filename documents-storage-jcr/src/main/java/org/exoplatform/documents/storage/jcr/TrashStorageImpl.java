@@ -493,9 +493,9 @@ public class TrashStorageImpl implements TrashStorage {
       return relativePaths;
     }
     String itemPath = item.getPath();
-    // The path is spliced as it is but for a quote: the engine reads its
-    // names as they are, a '%' or a '_' included, and what it finds is still
-    // kept only when the item holds it.
+    // The path is spliced as it is but for a quote. The engine reads a name
+    // that is exactly '%' as any name, so what it finds is kept only when the
+    // item holds it.
     String statement = "SELECT * FROM " + NodeTypeConstants.EXO_PRIVILEGEABLE + " WHERE jcr:path LIKE '"
         + itemPath.replace("'", "''") + "/%'";
     Query query = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL);
@@ -775,6 +775,10 @@ public class TrashStorageImpl implements TrashStorage {
       long size = measureItem(item, item.getPath(), workspaceName, trashSession, null, false);
       String name = JCRDocumentsUtil.getTitle(item).toLowerCase(Locale.ROOT);
 
+      // It entered the trash without the Recycle Bin: the all-users read
+      // access it and what it holds give of their own is withdrawn as at a
+      // move to a bin, and kept for its restore. No move is in this save.
+      withdrawAllUsersAccess(item, findAllUsersReaders(trashSession, item));
       item.addMixin(NodeTypeConstants.EXO_RECYCLE_BIN_ITEM);
       setOrRemoveProperty(item, NodeTypeConstants.RECYCLE_BIN_OWNER, ownerId);
       item.setProperty(NodeTypeConstants.DELETED_DATE, deletedDate);

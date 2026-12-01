@@ -24,9 +24,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -86,6 +88,8 @@ class TrashStorageNormalizeTest {
 
   private TrashStorageImpl    trashStorage;
 
+  private org.exoplatform.services.cms.documents.TrashService trashService;
+
   @BeforeEach
   void setUp() throws Exception {
     jcr = new FakeJcr(WORKSPACE);
@@ -95,7 +99,9 @@ class TrashStorageNormalizeTest {
     jcr.commit();
     jcr.setQueryHandler(statement -> {
       List<Item> found = new ArrayList<>();
-      collectRestorable(jcr.at("/Trash"), found);
+      if (statement.contains(NodeTypeConstants.EXO_RESTORE_LOCATION)) {
+        collectRestorable(jcr.at("/Trash"), found);
+      }
       return found;
     });
     systemSession = jcr.session("__system");
@@ -129,13 +135,14 @@ class TrashStorageNormalizeTest {
     InitParams params = new InitParams();
     params.addParameter(valueParam("trashWorkspace", WORKSPACE));
     params.addParameter(valueParam("trashHomeNodePath", "/Trash"));
+    trashService = mock(org.exoplatform.services.cms.documents.TrashService.class);
     trashStorage = new TrashStorageImpl(repositoryService,
                                         mock(SessionProviderService.class),
                                         mock(ListenerService.class),
                                         nodeHierarchyCreator,
                                         identityManager,
                                         spaceService,
-                                        mock(org.exoplatform.services.cms.documents.TrashService.class),
+                                        trashService,
                                         params) {
       @Override
       SessionProvider createSystemProvider() {
@@ -163,6 +170,76 @@ class TrashStorageNormalizeTest {
     assertEquals("report.docx", item.get(NodeTypeConstants.RECYCLE_BIN_NAME));
     assertEquals("t1", item.get(NodeTypeConstants.TRASH_ID));
     assertEquals(JOHN_HOME + "/Private/Documents/report.docx", item.get(NodeTypeConstants.RESTORE_PATH));
+  }
+
+  /**
+   * A folder that entered the trash before the Recycle Bin, and what it holds,
+   * lose the all-users read access of their own as they become an item of a
+   * bin, and keep it for the restore; a node closed to all users keeps its
+   * permissions and nothing for the restore.
+   */
+  @Test
+  void anItemDeletedBeforeTheRecycleBinLosesTheAllUsersReadAccessKeptForItsRestore() throws Exception {
+    Item folder = jcr.add("/Trash/public", "nt:folder")
+                     .mixin("exo:privilegeable")
+                     .permission("any", "read")
+                     .permission("*:/spaces/marketing", "read");
+    restorable(folder, "/Groups/spaces/marketing/Documents/public", "t1");
+    Item shared = jcr.addFile("/Trash/public/shared.txt", 2)
+                     .mixin("exo:privilegeable")
+                     .permission("any", "read")
+                     .permission("*:/spaces/marketing", "read");
+    Item closed = jcr.addFile("/Trash/public/closed.txt", 2).mixin("exo:privilegeable").permission("*:/spaces/marketing", "read");
+    jcr.commit();
+    String statement = "SELECT * FROM exo:privilegeable WHERE jcr:path LIKE '/Trash/public/%'";
+    jcr.setQueryHandler(query -> {
+      if (query.equals(statement)) {
+        return List.of(shared, closed);
+      }
+      List<Item> found = new ArrayList<>();
+      collectRestorable(jcr.at("/Trash"), found);
+      return found;
+    });
+
+    assertEquals(1, trashStorage.normalizeRecycleBinItems());
+
+    assertTrue(jcr.getStatements().contains(statement), jcr.getStatements().toString());
+    for (Item item : List.of(folder, shared, closed)) {
+      Item saved = jcr.find(item.getId());
+      assertFalse(saved.getPermissions().stream().anyMatch(permission -> "any".equals(permission[0])), item.getId());
+      assertTrue(saved.getPermissions().stream().anyMatch(permission -> "*:/spaces/marketing".equals(permission[0])), item.getId());
+    }
+    verify(trashService).keepReadAccess(argThat(node -> hasId(node, folder)), eq("any"));
+    verify(trashService).keepReadAccess(argThat(node -> hasId(node, shared)), eq("any"));
+    verify(trashService, never()).keepReadAccess(argThat(node -> hasId(node, closed)), anyString());
+  }
+
+  /** A file is read alone: no statement looks for what it holds. */
+  @Test
+  void aFileDeletedBeforeTheRecycleBinLosesTheAllUsersReadAccessWithNoStatementForWhatItHolds() throws Exception {
+    Item file = trashedFile("/Trash/report.docx", 10, JOHN_HOME + "/Private/Documents/report.docx", "t1");
+    file.mixin("exo:privilegeable").permission("any", "read").permission("john", "read");
+    jcr.commit();
+
+    assertEquals(1, trashStorage.normalizeRecycleBinItems());
+
+    assertFalse(jcr.find(file.getId()).getPermissions().stream().anyMatch(permission -> "any".equals(permission[0])));
+    verify(trashService).keepReadAccess(argThat(node -> hasId(node, file)), eq("any"));
+    assertFalse(jcr.getStatements().stream().anyMatch(statement -> statement.contains("exo:privilegeable")),
+                jcr.getStatements().toString());
+  }
+
+  /** An item that already carries its facts is left as it is, its permissions included. */
+  @Test
+  void anItemThatAlreadyCarriesItsFactsKeepsItsPermissions() throws Exception {
+    Item file = trashedFile("/Trash/report.docx", 10, JOHN_HOME + "/Private/Documents/report.docx", "t1");
+    file.mixin(NodeTypeConstants.EXO_RECYCLE_BIN_ITEM).mixin("exo:privilegeable").permission("any", "read");
+    jcr.commit();
+
+    assertEquals(0, trashStorage.normalizeRecycleBinItems());
+
+    assertTrue(jcr.find(file.getId()).getPermissions().stream().anyMatch(permission -> "any".equals(permission[0])));
+    verify(trashService, never()).keepReadAccess(any(), anyString());
   }
 
   @Test
@@ -346,6 +423,14 @@ class TrashStorageNormalizeTest {
         .set(NodeTypeConstants.RESTORE_WORKSPACE, WORKSPACE);
     if (trashId != null) {
       item.set(NodeTypeConstants.TRASH_ID, trashId);
+    }
+  }
+
+  private static boolean hasId(javax.jcr.Node node, Item item) {
+    try {
+      return node != null && item.getId().equals(((org.exoplatform.services.jcr.core.ExtendedNode) node).getIdentifier());
+    } catch (RepositoryException e) {
+      return false;
     }
   }
 
