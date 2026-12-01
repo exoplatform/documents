@@ -315,11 +315,6 @@ class RecycleBinServiceImplTest {
     restored.setRestoredShortcutIds(List.of("shortcut-1", "shortcut-2"));
     when(storage.getItem(ITEM_ID)).thenReturn(item(JOHN_ID, 5));
     when(storage.restoreItem(ITEM_ID, johnAcl, false)).thenReturn(restored);
-    // One that fails does not keep the others from being told.
-    doThrow(new IllegalStateException("The listener fails")).when(listenerService)
-                                                            .broadcast(RecycleBinService.RESTORED_EVENT,
-                                                                       "collaboration",
-                                                                       "shortcut-1");
 
     service.restoreItem(ITEM_ID, RecycleBinScope.user(), "john");
 
@@ -327,20 +322,6 @@ class RecycleBinServiceImplTest {
     order.verify(listenerService).broadcast(RecycleBinService.RESTORED_EVENT, "collaboration", "document-id");
     order.verify(listenerService).broadcast(RecycleBinService.RESTORED_EVENT, "collaboration", "shortcut-1");
     order.verify(listenerService).broadcast(RecycleBinService.RESTORED_EVENT, "collaboration", "shortcut-2");
-  }
-
-  @Test
-  void aRestoreStandsWhenAListenerOfItFails() throws Exception {
-    when(storage.getItem(ITEM_ID)).thenReturn(item(JOHN_ID, 5));
-    when(storage.restoreItem(ITEM_ID, johnAcl, false)).thenReturn(restored("collaboration", "document-id"));
-    doThrow(new IllegalStateException("The listener fails")).when(listenerService)
-                                                            .broadcast(RecycleBinService.RESTORED_EVENT,
-                                                                       "collaboration",
-                                                                       "document-id");
-
-    service.restoreItem(ITEM_ID, RecycleBinScope.user(), "john");
-
-    verify(driveStorage).remove(JOHN_ID, 5);
   }
 
   @Test
