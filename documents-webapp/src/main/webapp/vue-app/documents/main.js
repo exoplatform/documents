@@ -92,6 +92,7 @@ export async function init(appId, canEdit,  settings, settingsSaveUrl) {
       spaceId: null,
       selectedDrive: null,
       selectedPath: null,
+      selectedView: null,
     },
     computed: {
       categoryIds() {
@@ -170,11 +171,11 @@ export async function init(appId, canEdit,  settings, settingsSaveUrl) {
       },
       openInEditMode(file) {
         const fileId = file.sourceID ? file.sourceID : file.id;
-        this.$documentsUtils.openLink(`${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}/oeditor?docId=${fileId}&backTo=${window.location.pathname}`, '_blank');
+        this.$documentsUtils.openLink(`${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}/oeditor?docId=${fileId}&backTo=${this.$documentsUtils.getEditorBackTo(file, this.selectedView === 'folder', this.ownerId)}`, '_blank');
       },
       openInReadOnlyMode(file) {
         const fileId = file.sourceID ? file.sourceID : file.id;
-        this.$documentsUtils.openLink(`${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}/oeditor?docId=${fileId}&mode=view&backTo=${window.location.pathname}`, '_blank');
+        this.$documentsUtils.openLink(`${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}/oeditor?docId=${fileId}&mode=view&backTo=${this.$documentsUtils.getEditorBackTo(file, this.selectedView === 'folder', this.ownerId)}`, '_blank');
       },
     },
     template: `<documents-main id="${appId}" />`,
