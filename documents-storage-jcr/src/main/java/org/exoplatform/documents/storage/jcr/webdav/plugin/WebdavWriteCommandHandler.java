@@ -94,6 +94,8 @@ public class WebdavWriteCommandHandler {
 
   private static final String     RESOURCE_WITH_PATH_S_NOT_FOUND = "Resource with path '%s' not found";
 
+  private static final String     RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN = "Resource with path '%s' can't be written";
+
   private static final String     PATH_AND_NAME_PATTERN          = "%s/%s";
 
   private static final Context    LOCK_CONTEXT                   = Context.GLOBAL.id("WebDav");
@@ -590,7 +592,7 @@ public class WebdavWriteCommandHandler {
   private void checkNotDotName(String webDavPath) throws WebDavException {
     if (isDotName(pathCommandHandler.getLastVisibleSegment(webDavPath))) {
       throw new WebDavException(HttpStatus.SC_FORBIDDEN,
-                                String.format("Resource with path '%s' can't be written", webDavPath));
+                                String.format(RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN, webDavPath));
     }
   }
 
@@ -829,7 +831,7 @@ public class WebdavWriteCommandHandler {
         || StringUtils.contains(targetName, '/')
         || !StringUtils.equals(((Node) session.getItem(targetParentJcrPath)).getPath(), targetParentJcrPath)) {
       throw new WebDavException(HttpStatus.SC_FORBIDDEN,
-                                String.format("Resource with path '%s' can't be written", webDavTargetPath));
+                                String.format(RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN, webDavTargetPath));
     }
     String targetJcrPath;
     try {
@@ -883,7 +885,7 @@ public class WebdavWriteCommandHandler {
     if (!checkPermission((Node) session.getItem(targetParentJcrPath), PermissionType.ADD_NODE)
         || (removesSource && !checkPermission((Node) session.getItem(sourceJcrPath), PermissionType.REMOVE))) {
       throw new WebDavException(HttpStatus.SC_FORBIDDEN,
-                                String.format("Resource with path '%s' can't be written", webDavTargetPath));
+                                String.format(RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN, webDavTargetPath));
     }
   }
 
