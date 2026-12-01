@@ -298,7 +298,7 @@ class PublicLinkFolderDownloadTest {
     return names;
   }
 
-  private static void setPermissions(Node node, Map<String, String[]> permissions) throws Exception {
+  static void setPermissions(Node node, Map<String, String[]> permissions) throws Exception {
     node.addMixin("exo:privilegeable");
     ((ExtendedNode) node).setPermissions(permissions);
   }
