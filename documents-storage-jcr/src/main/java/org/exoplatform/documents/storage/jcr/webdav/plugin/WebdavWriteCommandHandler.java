@@ -416,9 +416,10 @@ public class WebdavWriteCommandHandler {
       Node storedNode = ((ExtendedSession) systemSession).getNodeByIdentifier(nodeId);
       Map<String, List<String>> accessList = guard.getAccessList(storedNode);
       node.restore(restoreVersion, true);
-      storedNode.refresh(false);
       try {
-        guard.restoreAccessList(storedNode, accessList);
+        // read again by id after the restore, which reloads the node: read only before it, the node keeps the list it
+        // was read with, the restore having run in another session
+        guard.restoreAccessList(((ExtendedSession) systemSession).getNodeByIdentifier(nodeId), accessList);
       } catch (RepositoryException | RuntimeException e) {
         // the version is restored: its access list is not the one the user may set
         LOG.error("Version of document {} restored, but its access list could not be put back", nodeId, e);
