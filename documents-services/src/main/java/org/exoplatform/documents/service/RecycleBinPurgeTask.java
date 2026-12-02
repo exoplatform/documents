@@ -75,10 +75,12 @@ public class RecycleBinPurgeTask {
   /**
    * The schedule of the daily run, read once from the property
    * exo.documents.recycleBin.purge.cron. The value reaches it as a parameter:
-   * set in an expression, a quote it held would end the expression.
+   * set in an expression, a quote it held would end the expression. The
+   * method is static: {@link #run()} reads the schedule while this class is
+   * still in creation, and the platform refuses a bean that needs it then.
    */
   @Bean
-  public String recycleBinPurgeCron(@Value("${exo.documents.recycleBin.purge.cron:}") String configuredCron) {
+  public static String recycleBinPurgeCron(@Value("${exo.documents.recycleBin.purge.cron:}") String configuredCron) {
     return readCron(configuredCron);
   }
 
