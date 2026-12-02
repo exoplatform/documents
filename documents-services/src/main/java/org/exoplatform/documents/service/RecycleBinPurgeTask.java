@@ -20,9 +20,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 
@@ -49,6 +49,9 @@ public class RecycleBinPurgeTask {
   /** The name of the job of the cluster that starts the run. */
   static final String             JOB_NAME     = "org.exoplatform.documents.service.RecycleBinPurgeTask.run";
 
+  /** The property that sets the schedule of the daily run. */
+  static final String             CRON_PROPERTY = "exo.documents.recycleBin.purge.cron";
+
   /** The macros of a daily schedule, which Spring and the scheduler of the cluster both read as 0 0 0 * * *. */
   private static final Set<String> DAILY_MACROS = Set.of("@daily", "@midnight");
 
@@ -64,7 +67,7 @@ public class RecycleBinPurgeTask {
   }
 
   /**
-   * Starts the daily run, on the schedule {@link #recycleBinPurgeCron(String)}
+   * Starts the daily run, on the schedule {@link #recycleBinPurgeCron(Environment)}
    * reads.
    */
   @Scheduled(cron = "#{@recycleBinPurgeCron}", scheduler = ClusterTaskScheduler.NAME)
@@ -74,14 +77,14 @@ public class RecycleBinPurgeTask {
 
   /**
    * The schedule of the daily run, read once from the property
-   * exo.documents.recycleBin.purge.cron. The value reaches it as a parameter:
-   * set in an expression, a quote it held would end the expression. The
-   * method is static: {@link #run()} reads the schedule while this class is
-   * still in creation, and the platform refuses a bean that needs it then.
+   * {@value #CRON_PROPERTY}. The value is read here, never set in an
+   * expression, where a quote it held would end the expression. The method is
+   * static: {@link #run()} reads the schedule while this class is still in
+   * creation, and the platform refuses a bean that needs it then.
    */
   @Bean
-  public static String recycleBinPurgeCron(@Value("${exo.documents.recycleBin.purge.cron:}") String configuredCron) {
-    return readCron(configuredCron);
+  public static String recycleBinPurgeCron(Environment environment) {
+    return readCron(environment.getProperty(CRON_PROPERTY, ""));
   }
 
   /**
