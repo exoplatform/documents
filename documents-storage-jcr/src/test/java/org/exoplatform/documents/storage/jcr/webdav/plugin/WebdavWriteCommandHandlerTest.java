@@ -167,6 +167,8 @@ public class WebdavWriteCommandHandlerTest {
   @Mock
   private NodeImpl                  storedNode;
 
+  private SessionImpl               uncheckoutSystemSession;
+
   private WebdavWriteCommandHandler spiedHandler;
 
   /** The spellings a client may use for exo:permissions. */
@@ -269,6 +271,13 @@ public class WebdavWriteCommandHandlerTest {
     verify(node, never()).getProperty(anyString());
   }
 
+  /**
+   * The list is put back on the document read again by its id after the
+   * restore, which reloads the node the system session holds: read only before
+   * it, the node keeps the list it was read with, the restore having run in the
+   * user's session, and the put-back would compare that list with itself and
+   * write nothing. Mutant: no read after the restore.
+   */
   @Test
   @SneakyThrows
   public void testUncheckoutRestoresTheAccessListOfAUserTheSpaceRefuses() {
@@ -278,10 +287,10 @@ public class WebdavWriteCommandHandlerTest {
 
     spiedHandler.uncheckout(session, JCR_PATH);
 
-    InOrder inOrder = inOrder(guard, node, storedNode);
+    InOrder inOrder = inOrder(guard, node, uncheckoutSystemSession);
     inOrder.verify(guard).getAccessList(storedNode);
     inOrder.verify(node).restore(version, true);
-    inOrder.verify(storedNode).refresh(false);
+    inOrder.verify(uncheckoutSystemSession).getNodeByIdentifier("documentId");
     inOrder.verify(guard).restoreAccessList(storedNode, accessList);
   }
 
@@ -298,9 +307,10 @@ public class WebdavWriteCommandHandlerTest {
 
     spiedHandler.uncheckout(session, JCR_PATH);
 
-    InOrder inOrder = inOrder(guard, node, storedNode);
+    InOrder inOrder = inOrder(guard, node, uncheckoutSystemSession);
     inOrder.verify(guard).getAccessList(storedNode);
     inOrder.verify(node).restore(version, true);
+    inOrder.verify(uncheckoutSystemSession).getNodeByIdentifier("documentId");
     inOrder.verify(guard).restoreAccessList(storedNode, accessList);
   }
 
@@ -341,9 +351,9 @@ public class WebdavWriteCommandHandlerTest {
     repositoryEntry.setName("repository");
     when(repository.getConfiguration()).thenReturn(repositoryEntry);
     when(repositoryService.getCurrentRepository()).thenReturn(repository);
-    SessionImpl systemSession = mock(SessionImpl.class);
-    when(repository.getSystemSession("collaboration")).thenReturn(systemSession);
-    when(systemSession.getNodeByIdentifier("documentId")).thenReturn(storedNode);
+    uncheckoutSystemSession = mock(SessionImpl.class);
+    when(repository.getSystemSession("collaboration")).thenReturn(uncheckoutSystemSession);
+    when(uncheckoutSystemSession.getNodeByIdentifier("documentId")).thenReturn(storedNode);
     DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
     when(guard.getAccessListChangeRefusal(node, "mary", null)).thenReturn(refusal);
     spiedHandler = spy(handler);
