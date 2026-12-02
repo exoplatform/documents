@@ -94,6 +94,8 @@ public class WebdavWriteCommandHandler {
 
   private static final String     RESOURCE_WITH_PATH_S_NOT_FOUND = "Resource with path '%s' not found";
 
+  private static final String     RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN = "Resource with path '%s' can't be written";
+
   private static final String     PATH_AND_NAME_PATTERN          = "%s/%s";
 
   private static final Context    LOCK_CONTEXT                   = Context.GLOBAL.id("WebDav");
@@ -134,6 +136,7 @@ public class WebdavWriteCommandHandler {
                            String webDavPath,
                            List<String> mixinTypes) {
     checkNotRoot(webDavPath);
+    checkNotDotName(webDavPath);
     String parentJcrPath = pathCommandHandler.resolveToJcrPath(session, getParentWebDavPath(webDavPath));
     String visibleName = pathCommandHandler.getLastVisibleSegment(webDavPath);
     String technicalName = pathCommandHandler.allocateTechnicalName(session, parentJcrPath, visibleName);
@@ -156,6 +159,7 @@ public class WebdavWriteCommandHandler {
                        List<String> mixinTypes,
                        InputStream inputStream) {
     checkNotRoot(webDavPath);
+    checkNotDotName(webDavPath);
     String jcrPath = null;
     Node node = null;
     try {
@@ -581,6 +585,18 @@ public class WebdavWriteCommandHandler {
     }
   }
 
+  private void checkNotDotName(String webDavPath) throws WebDavException {
+    if (isDotName(pathCommandHandler.getLastVisibleSegment(webDavPath))) {
+      throw new WebDavException(HttpStatus.SC_FORBIDDEN,
+                                String.format(RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN, webDavPath));
+    }
+  }
+
+  private static boolean isDotName(String name) {
+    String strippedName = StringUtils.strip(name);
+    return ".".equals(strippedName) || "..".equals(strippedName);
+  }
+
   private void checkNotIdentityRoot(String webDavPath) throws WebDavException {
     if (pathCommandHandler.isIdentityRootWebDavPath(webDavPath)) {
       throw new WebDavException(HttpStatus.SC_FORBIDDEN,
@@ -676,6 +692,10 @@ public class WebdavWriteCommandHandler {
     String propertyName = WebDavNamespaceContext.createName(property.getName());
     if (READ_ONLY_PROPS.contains(property.getName())) {
       return getStatusDescription(HTTPStatus.CONFLICT);
+    }
+
+    if (EXO_TITLE.equals(propertyName) && isDotName(property.getValue())) {
+      return getStatusDescription(HTTPStatus.FORBIDDEN);
     }
 
     try {
@@ -803,11 +823,11 @@ public class WebdavWriteCommandHandler {
     // ('.', '..'), or a target name the repository reads as a path, would let
     // the lookup below miss a document that mapping key already names
     String targetName = pathCommandHandler.getLastVisibleSegment(webDavTargetPath);
-    if (StringUtils.equalsAny(targetName, ".", "..")
+    if (isDotName(targetName)
         || StringUtils.contains(targetName, '/')
         || !StringUtils.equals(((Node) session.getItem(targetParentJcrPath)).getPath(), targetParentJcrPath)) {
       throw new WebDavException(HttpStatus.SC_FORBIDDEN,
-                                String.format("Resource with path '%s' can't be written", webDavTargetPath));
+                                String.format(RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN, webDavTargetPath));
     }
     String targetJcrPath;
     try {
@@ -861,7 +881,7 @@ public class WebdavWriteCommandHandler {
     if (!checkPermission((Node) session.getItem(targetParentJcrPath), PermissionType.ADD_NODE)
         || (removesSource && !checkPermission((Node) session.getItem(sourceJcrPath), PermissionType.REMOVE))) {
       throw new WebDavException(HttpStatus.SC_FORBIDDEN,
-                                String.format("Resource with path '%s' can't be written", webDavTargetPath));
+                                String.format(RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN, webDavTargetPath));
     }
   }
 
