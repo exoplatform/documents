@@ -158,7 +158,8 @@ public class SessionProviderCloseTest {
                                          identityRegistry,
                                          activityManager,
                                          bulkStorageActionService,
-                                         documentService);
+                                         documentService,
+                                         null);
   }
 
   @After
