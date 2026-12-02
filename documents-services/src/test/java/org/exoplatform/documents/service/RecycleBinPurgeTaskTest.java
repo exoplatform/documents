@@ -165,6 +165,9 @@ class RecycleBinPurgeTaskTest {
 
   private AnnotationConfigApplicationContext start(String configuredCron, TaskScheduler scheduler) {
     AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+    // As the platform's: Spring Boot, which starts the context of the webapp,
+    // refuses a reference to a bean that is still in creation.
+    context.setAllowCircularReferences(false);
     if (configuredCron != null) {
       context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", Map.of(PROPERTY, configuredCron)));
     }
