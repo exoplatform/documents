@@ -171,6 +171,8 @@ public class WebdavWriteCommandHandlerTest {
   @Mock
   private NodeImpl                  storedNode;
 
+  private SessionImpl               uncheckoutSystemSession;
+
   private WebdavWriteCommandHandler spiedHandler;
 
   /** The spellings a client may use for exo:permissions. */
@@ -301,9 +303,9 @@ public class WebdavWriteCommandHandlerTest {
     repositoryEntry.setName("repository");
     when(repository.getConfiguration()).thenReturn(repositoryEntry);
     when(repositoryService.getCurrentRepository()).thenReturn(repository);
-    SessionImpl systemSession = mock(SessionImpl.class);
-    when(repository.getSystemSession("collaboration")).thenReturn(systemSession);
-    when(systemSession.getNodeByIdentifier("documentId")).thenReturn(storedNode);
+    uncheckoutSystemSession = mock(SessionImpl.class);
+    when(repository.getSystemSession("collaboration")).thenReturn(uncheckoutSystemSession);
+    when(uncheckoutSystemSession.getNodeByIdentifier("documentId")).thenReturn(storedNode);
     DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
     when(guard.getAccessListChangeRefusal(node, "mary", null)).thenReturn(refusal);
     spiedHandler = spy(handler);
