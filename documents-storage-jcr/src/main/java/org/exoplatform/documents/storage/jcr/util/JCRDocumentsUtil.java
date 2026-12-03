@@ -734,6 +734,15 @@ public class JCRDocumentsUtil {
     return versionSize;
   }
 
+  /**
+   * Computes the user's rights on a listed node, as the repository grants
+   * them: an entry matches the user as {@link #matchesAclEntry} matches it,
+   * and the node's owner holds every right on a node in their own personal
+   * folder ({@link #isOwnerInOwnPersonalFolder}). canEdit counts
+   * set_property, canDelete remove, canAdd the add right of
+   * {@link #canAdd}; parentCanAdd is the add right on the node's parent
+   * folder, false when the user may not read it.
+   */
   public static void computeDocumentAcl(Node node, AbstractNode documentNode, Identity aclIdentity, IdentityManager identityManager, SpaceService spaceService) throws RepositoryException {
     boolean canEdit = false;
     boolean canDelete = false;
@@ -746,9 +755,7 @@ public class JCRDocumentsUtil {
       String nodeAclIdentity = accessControlEntry.getIdentity();
       MembershipEntry membershipEntry = accessControlEntry.getMembershipEntry();
       isPublic = isPublic || StringUtils.equals(IdentityConstants.ANY, nodeAclIdentity);
-      if (StringUtils.equals(nodeAclIdentity, userId)
-          || StringUtils.equals(IdentityConstants.ANY, userId)
-          || (membershipEntry != null && aclIdentity.isMemberOf(membershipEntry))) {
+      if (matchesAclEntry(nodeAclIdentity, aclIdentity)) {
         canEdit = canEdit || accessControlEntry.getPermission().contains(PermissionType.SET_PROPERTY);
         canDelete = canDelete || accessControlEntry.getPermission().contains(PermissionType.REMOVE);
       }
@@ -774,14 +781,107 @@ public class JCRDocumentsUtil {
       }
 
     }
+    boolean owner = isOwnerInOwnPersonalFolder(node, userId);
+    canEdit = canEdit || owner;
     // Owning the containing space outranks a node's own ACL for delete purposes — see
     // isInUserPrivateSpace.
-    canDelete = canDelete || isInUserPrivateSpace(node, userId);
+    canDelete = canDelete || owner || isInUserPrivateSpace(node, userId);
     NodePermission nodePermission = new NodePermission(true, canEdit, canDelete, isPublic, permissions, null, null, null);
+    nodePermission.setCanAdd(canAdd(node, aclIdentity));
+    nodePermission.setParentCanAdd(canAddToParent(node, aclIdentity));
     nodePermission.setInCreatorPersonalDrive(node.hasProperty(NodeTypeConstants.EXO_OWNER)
         && isInOwnPersonalDrive(node, node.getProperty(NodeTypeConstants.EXO_OWNER).getString()));
     setAccessManagementFlags(node, nodePermission, canEdit, userId);
     documentNode.setAcl(nodePermission);
+  }
+
+  /**
+   * Whether an access list entry grants its permission to the user, as the
+   * repository matches it (AccessManager#isPermissionMatch): the entry
+   * {@code any}, an entry naming the user, or a membership the user holds.
+   *
+   * @param entryIdentity the identity of the entry
+   * @param identity the user
+   * @return true when the entry applies to the user
+   */
+  public static boolean matchesAclEntry(String entryIdentity, Identity identity) {
+    if (entryIdentity == null || identity == null) {
+      return false;
+    }
+    if (IdentityConstants.ANY.equals(entryIdentity)) {
+      return true;
+    }
+    if (entryIdentity.indexOf(':') < 0) {
+      return entryIdentity.equals(identity.getUserId());
+    }
+    MembershipEntry membershipEntry = MembershipEntry.parse(entryIdentity);
+    return membershipEntry != null && identity.isMemberOf(membershipEntry);
+  }
+
+  /**
+   * Whether the user is the node's owner on a node of their own personal
+   * folder, where the repository grants its owner every right (D-33): the
+   * owner its access list carries is the user, and the node lies in the
+   * user's personal folder as the access manager of its session tests it
+   * ({@code AccessManager#isInOwnPersonalFolder}). Outside that folder, the
+   * owner has only what the entries give them.
+   *
+   * @param node the node
+   * @param userId the user, compared case-sensitively
+   * @return false when the user id is blank or the node's session exposes no
+   *         access manager
+   * @throws RepositoryException when the node's path or access list cannot be
+   *           read
+   */
+  public static boolean isOwnerInOwnPersonalFolder(Node node, String userId) throws RepositoryException {
+    if (node == null || StringUtils.isBlank(userId) || !(node.getSession() instanceof SessionImpl session)) {
+      return false;
+    }
+    return userId.equals(((ExtendedNode) node).getACL().getOwner())
+        && session.getAccessManager().isInOwnPersonalFolder(node.getPath(), userId);
+  }
+
+  /**
+   * Whether the user may add to the node (D-37): it is a folder
+   * ({@link #isFolder}: a file, whatever its mixins, and a folder shortcut are
+   * not), and the entries matching the user grant add_node and set_property,
+   * each from any of them, as the repository requires every permission an add
+   * needs and finds each one on any entry; or the user owns it in their own
+   * personal folder ({@link #isOwnerInOwnPersonalFolder}).
+   *
+   * @param node the node, null for none
+   * @param identity the user
+   * @return true when the user may add to it
+   * @throws RepositoryException when the node's access list or type cannot be
+   *           read
+   */
+  public static boolean canAdd(Node node, Identity identity) throws RepositoryException {
+    if (node == null || identity == null) {
+      return false;
+    }
+    boolean canAddNode = false;
+    boolean canSetProperty = false;
+    for (AccessControlEntry accessControlEntry : ((ExtendedNode) node).getACL().getPermissionEntries()) {
+      if (matchesAclEntry(accessControlEntry.getIdentity(), identity)) {
+        canAddNode = canAddNode || accessControlEntry.getPermission().contains(PermissionType.ADD_NODE);
+        canSetProperty = canSetProperty || accessControlEntry.getPermission().contains(PermissionType.SET_PROPERTY);
+      }
+    }
+    return (canAddNode && canSetProperty || isOwnerInOwnPersonalFolder(node, identity.getUserId())) && isFolder(node);
+  }
+
+  /**
+   * The add right on the node's parent folder, where a duplicate of the node
+   * is written. A parent the user may not read, as a timeline or a filtered
+   * view can list a document of, gives false.
+   */
+  private static boolean canAddToParent(Node node, Identity identity) {
+    try {
+      return canAdd(node.getParent(), identity);
+    } catch (RepositoryException e) {
+      LOG.debug("A parent folder that {} cannot read gives no add right on it", identity.getUserId(), e);
+      return false;
+    }
   }
 
   /**
@@ -872,42 +972,15 @@ public class JCRDocumentsUtil {
    *
    * @param node the node to check
    * @param username the user whose private space to check against
-   * @return true when the node's path sits under that user's own Private root
+   * @return true when the node is the user's own personal drive or lies below
+   *         it, tested as {@link #isInOwnPersonalDrive} tests it: under the
+   *         user's own personal folder, then Private, by path segments, so
+   *         that a folder named after a user under another user's drive is
+   *         never that user's
    * @throws RepositoryException if the node's path cannot be read
    */
   public static boolean isInUserPrivateSpace(Node node, String username) throws RepositoryException {
-    if (node == null || StringUtils.isBlank(username)) {
-      return false;
-    }
-    return StringUtils.equals(username, getPrivateDriveOwner(node.getPath()));
-  }
-
-  /**
-   * The user whose personal drive holds the given path.
-   * <p>
-   * Resolved by anchoring on the users home ({@link #getUsersPath()}) and on the
-   * <em>first</em> {@code Private} segment of the path, so that the owner is the user
-   * whose home node the drive belongs to — never a folder further down that happens to
-   * be named after a user, wherever it sits.
-   *
-   * @param path the JCR path to resolve
-   * @return the owning username, or null when the path is not inside a personal drive
-   */
-  private static String getPrivateDriveOwner(String path) {
-    String usersHomePath = getUsersPath();
-    if (StringUtils.isBlank(path) || !path.startsWith(usersHomePath + "/")) {
-      return null;
-    }
-    String privateRootSuffix = "/" + USER_PRIVATE_ROOT_NODE;
-    int index = path.indexOf(privateRootSuffix + "/");
-    if (index < 0 && path.endsWith(privateRootSuffix)) {
-      index = path.length() - privateRootSuffix.length();
-    }
-    if (index <= usersHomePath.length()) {
-      return null;
-    }
-    String userHomePath = path.substring(0, index);
-    return userHomePath.substring(userHomePath.lastIndexOf('/') + 1);
+    return isInOwnPersonalDrive(node, username);
   }
 
   /**

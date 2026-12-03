@@ -1,32 +1,53 @@
 <template>
   <div class="attachmentsUploadBlock" :class="hasAttachments ? 'compact' : 'hero'">
-    <!-- EMPTY state: dominant hero drop-zone, the whole card is clickable and
-         keyboard-focusable (role=button / tabindex / Enter-Space open the picker). -->
-    <div
-      v-if="!hasAttachments"
-      ref="uploadHero"
-      class="attachmentsUploadHero d-flex flex-column align-center justify-center text-center"
-      role="button"
-      tabindex="0"
-      :aria-label="$t('attachments.drawer.hero.title')"
-      @click="uploadFile"
-      @keydown.enter.prevent="uploadFile"
-      @keydown.space.prevent="uploadFile">
-      <v-icon size="48" color="primary">fa-cloud-upload-alt</v-icon>
-      <span class="attachmentsUploadHeroTitle font-weight-bold mt-4">{{ $t('attachments.drawer.hero.title') }}</span>
-      <span class="text-sub-title mt-1">{{ $t('attachments.drawer.hero.paste') }}</span>
-      <span class="text-sub-title">({{ $t('attachments.drawer.maxFileSize').replace('{0}', maxFileSize) }})</span>
-    </div>
-    <!-- POPULATED state: compact "add" button that keeps the list room. -->
-    <v-btn
-      v-else
-      outlined
-      class="attachmentsAddBarBtn"
-      :aria-label="$t('attachments.upload')"
-      @click="uploadFile">
-      <v-icon size="18" class="me-1">fa-cloud-upload-alt</v-icon>
-      <span>{{ $t('attachments.upload') }}</span>
-    </v-btn>
+    <!-- Disabled with a tooltip where the destination folder refuses an add -->
+    <v-tooltip
+      :disabled="canAdd"
+      content-class="cannotAddToFolderTooltip"
+      bottom>
+      <template #activator="{ on, attrs }">
+        <div
+          v-bind="attrs"
+          v-on="on">
+          <!-- EMPTY state: dominant hero drop-zone, the whole card is clickable and
+               keyboard-focusable (role=button / tabindex / Enter-Space open the picker). -->
+          <div
+            v-if="!hasAttachments"
+            ref="uploadHero"
+            :class="!canAdd && 'not-allowed'"
+            :aria-disabled="!canAdd ? 'true' : null"
+            class="attachmentsUploadHero d-flex flex-column align-center justify-center text-center"
+            role="button"
+            tabindex="0"
+            :aria-label="$t('attachments.drawer.hero.title')"
+            @click="uploadFile"
+            @keydown.enter.prevent="uploadFile"
+            @keydown.space.prevent="uploadFile">
+            <v-icon
+              :color="canAdd ? 'primary' : null"
+              :class="!canAdd && 'icon-disabled-color'"
+              size="48">
+              fa-cloud-upload-alt
+            </v-icon>
+            <span :class="!canAdd && 'text-disabled-color'" class="attachmentsUploadHeroTitle font-weight-bold mt-4">{{ $t('attachments.drawer.hero.title') }}</span>
+            <span class="text-sub-title mt-1">{{ $t('attachments.drawer.hero.paste') }}</span>
+            <span class="text-sub-title">({{ $t('attachments.drawer.maxFileSize').replace('{0}', maxFileSize) }})</span>
+          </div>
+          <!-- POPULATED state: compact "add" button that keeps the list room. -->
+          <v-btn
+            v-else
+            :disabled="!canAdd"
+            outlined
+            class="attachmentsAddBarBtn"
+            :aria-label="$t('attachments.upload')"
+            @click="uploadFile">
+            <v-icon size="18" class="me-1">fa-cloud-upload-alt</v-icon>
+            <span>{{ $t('attachments.upload') }}</span>
+          </v-btn>
+        </div>
+      </template>
+      <span>{{ $t('documents.tooltip.cannotAddToFolder') }}</span>
+    </v-tooltip>
     <div class="fileHidden d-none">
       <input
         ref="uploadInput"
@@ -67,6 +88,11 @@ export default {
     pathDestinationFolder: {
       type: Object,
       default: () => null
+    },
+    // false where the destination folder refuses an add (D-37): the upload is disabled
+    canAdd: {
+      type: Boolean,
+      default: true
     },
   },
   data() {
@@ -129,9 +155,19 @@ export default {
   },
   methods: {
     uploadFile: function () {
-      this.$refs.uploadInput.click();
+      if (this.canAdd) {
+        this.$refs.uploadInput.click();
+      }
     },
     handleFileUpload: function (files) {
+      // Dropped, pasted and provided files come here too
+      if (!this.canAdd) {
+        document.dispatchEvent(new CustomEvent('alert-message', {detail: {
+          alertType: 'warning',
+          alertMessage: this.$t('documents.tooltip.cannotAddToFolder'),
+        }}));
+        return;
+      }
       if (this.$refs.uploadInput){
         this.abortUploading = false;
         const newFilesArray = Array.from(files);

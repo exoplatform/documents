@@ -74,7 +74,7 @@ export default {
       return this.selectedView === 'folder';
     },
     disableButton(){
-      return this.currentFolder && this.currentFolder.accessList && this.currentFolder.accessList.canEdit === false ;
+      return this.currentFolder?.accessList?.canEdit === false || this.currentFolder?.accessList?.canAdd === false;
     },
     importTooltipText(){
       if (this.importEnabled) {

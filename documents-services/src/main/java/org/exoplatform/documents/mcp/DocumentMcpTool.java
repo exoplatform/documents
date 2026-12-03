@@ -1464,9 +1464,10 @@ public class DocumentMcpTool implements McpToolPlugin {
   /**
    * Tells what the current user may do on a folder or a file: the edit right
    * as the repository checks it for the user; the delete right as the
-   * storage computes it (the document's permission entries, and any document
-   * of the user's own drive), plus the owner's, whom the repository grants
-   * every right although that computation leaves the owner out. For a
+   * storage computes it: the document's permission entries and every right
+   * for its owner on a document of the owner's own personal folder only
+   * (D-33), as the repository grants them, plus any document of the user's
+   * own drive, which the storage deletes through a system session. For a
    * shortcut, the rights are its target's, named in the answer, and the delete
    * right is left out: deleting the shortcut removes only the shortcut.
    *
@@ -1493,7 +1494,7 @@ public class DocumentMcpTool implements McpToolPlugin {
                                         shortcut ? document.getId() : null,
                                         true,
                                         canEdit,
-                                        shortcut ? null : isOwner(document) || (acl != null && acl.isCanDelete()));
+                                        shortcut ? null : acl != null && acl.isCanDelete());
   }
 
   public List<BreadcrumbItemModel> getFolderBreadcrumb(String folderId) throws ObjectNotFoundException,
@@ -3046,10 +3047,11 @@ public class DocumentMcpTool implements McpToolPlugin {
   /**
    * Copies the user's edit and delete rights the storage computed on a
    * document into its model, leaving them unknown when it computed none. The
-   * storage computes them from the document's permission entries, and a
-   * delete right on any document of the user's own drive, while the
-   * repository grants every right to the document's owner: the owner's rights
-   * are added here, as {@link #getDocumentPermissions} adds them. A shortcut
+   * storage computes them from the document's permission entries and every
+   * right for its owner on a document of the owner's own personal folder only
+   * (D-33), as the repository grants them, plus a delete right on any
+   * document of the user's own drive, which the storage deletes through a
+   * system session. A shortcut
    * listed in a folder is the shortcut node itself, whose rights aren't its
    * target's: its rights are left unknown and its target named, for
    * {@link #getDocumentPermissions} to tell them. A shortcut asked by its id
@@ -3063,21 +3065,9 @@ public class DocumentMcpTool implements McpToolPlugin {
     if (StringUtils.isNotBlank(document.getSourceID())) {
       model.setShortcutTargetId(document.getSourceID());
     } else if (acl != null) {
-      boolean owner = isOwner(document);
-      model.setCanEdit(owner || acl.isCanEdit());
-      model.setCanDelete(owner || acl.isCanDelete());
+      model.setCanEdit(acl.isCanEdit());
+      model.setCanDelete(acl.isCanDelete());
     }
-  }
-
-  /**
-   * Tells whether the current user owns a document, the repository granting
-   * its owner every right whatever its permission entries say.
-   *
-   * @param document the document
-   * @return true when the user is its owner
-   */
-  private boolean isOwner(AbstractNode document) {
-    return StringUtils.equals(document.getCreatorUserName(), getCurrentUserName());
   }
 
   private String getAudioTranscription(String documentId) {
