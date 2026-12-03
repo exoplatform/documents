@@ -120,6 +120,7 @@
                     :data-fileId="item.id"
                     :data-isFolder="item.folder? 'true': 'false'"
                     :data-canEdit="canEditFile(item)? 'true': 'false'"
+                    :data-canAdd="canAddToFile(item)? 'true': 'false'"
                     :draggable="!editName"
                     @mouseover="showSelectionInput(item)"
                     @mouseleave="hideSelectionInput(item)"
@@ -415,6 +416,9 @@ export default {
     },
     canEditFile(file) {
       return file?.acl?.canEdit;
+    },
+    canAddToFile(file) {
+      return file?.acl?.canAdd !== false;
     },
     setLoading(value) {
       this.loading = value;
