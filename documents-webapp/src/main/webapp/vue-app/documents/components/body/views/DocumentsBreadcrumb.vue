@@ -24,7 +24,8 @@
         id="breadcrumb-list-items"
         data-isfolder="true"
         :data-fileId="documentsBreadcrumbToDisplay[0].id"
-        :data-canEdit="canEditFile(documentsBreadcrumbToDisplay[0])? 'true': 'false'"
+        :data-canEdit="canEditFile(openedFolder)? 'true': 'false'"
+        :data-canAdd="canAddToFile(openedFolder)? 'true': 'false'"
         class="d-flex align-center width-full pa-1 mb-1 ps-0"
         role="list">
         <template v-for="(document, index) in documentsBreadcrumbList">
@@ -186,6 +187,10 @@ export default {
         return documentsBreadcrumbToDisplay;
       }
     },
+    // A drop on the breadcrumb lands in the open folder, its last item (handleMoveDroppedOnBreadcrumb): its rights decide it
+    openedFolder() {
+      return this.documentsBreadcrumbToDisplay[this.documentsBreadcrumbToDisplay.length - 1];
+    },
     ellipsisLabel() {
       const hiddenFolder = this.documentsEllipsisList[this.documentsEllipsisList.length - 1];
       return this.$t('documents.breadcrumb.ellipsis.label', {0: hiddenFolder?.name || ''});
@@ -272,6 +277,10 @@ export default {
     },
     canEditFile(file) {
       return file?.accessList?.canEdit;
+    },
+    // A move dropped here goes to the open folder's path: a folder shortcut's is the link's, which holds no child
+    canAddToFile(file) {
+      return file?.accessList?.canAdd !== false && !file?.symlink;
     },
     showDrives() {
       this.documentsBreadcrumb = [];

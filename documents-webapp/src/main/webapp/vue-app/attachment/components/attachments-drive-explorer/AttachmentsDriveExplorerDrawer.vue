@@ -206,12 +206,25 @@
           @click="closeAttachmentsDriveExplorerDrawer()">
           {{ $t('attachments.drawer.cancel') }}
         </v-btn>
-        <v-btn
-          class="btn btn-primary"
-          :disabled="!selectFromDrivesEnabled"
-          @click="selectActionDriveExplorerDrawer()">
-          {{ $t('attachments.drawer.select') }}
-        </v-btn>
+        <v-tooltip
+          :disabled="!cannotAddToDestination"
+          content-class="cannotAddToFolderTooltip"
+          top>
+          <template #activator="{ on, attrs }">
+            <div
+              v-bind="attrs"
+              v-on="on"
+              class="d-inline-block">
+              <v-btn
+                class="driveExplorerSelectButton btn btn-primary"
+                :disabled="!selectFromDrivesEnabled"
+                @click="selectActionDriveExplorerDrawer()">
+                {{ $t('attachments.drawer.select') }}
+              </v-btn>
+            </div>
+          </template>
+          <span>{{ $t('documents.tooltip.cannotAddToFolder') }}</span>
+        </v-tooltip>
       </div>
     </template>
   </exo-drawer>
@@ -351,8 +364,17 @@ export default {
       return this.removedFiles && !!this.removedFiles.length;
     },
     selectFromDrivesEnabled() {
-      return this.isSelectedFromDrivesFiles || this.isRemovedFromDrivesFiles || this.modeFolderSelection;
-    }
+      if (this.modeFolderSelection) {
+        return !this.cannotAddToDestination;
+      }
+      return this.isSelectedFromDrivesFiles || this.isRemovedFromDrivesFiles;
+    },
+    // The destination picked is the open folder, the breadcrumb's last item (computeLegacyDestination):
+    // a folder where the user may not add is not offered
+    cannotAddToDestination() {
+      const openedFolder = this.breadcrumb && this.breadcrumb.length && this.breadcrumb[this.breadcrumb.length - 1];
+      return this.modeFolderSelection && openedFolder?.accessList?.canAdd === false;
+    },
   },
   watch: {
     filesCountLeft() {

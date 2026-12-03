@@ -15,22 +15,37 @@
         <p class="text-light-color">
           <span>{{ noContentFolderLabel }}</span>
         </p>
-        <div v-if="displayNoContentFolderActions">
-          <span class="ps-1">{{ addFolderLabel }}</span>
-          <v-icon
-            size="13"
-            class="pe-1 text-sub-title"
-            @click="addFolder()">
-            fas fa-folder
-          </v-icon>
-          <span class="ps-1">{{ addDocumentLabel }}</span>
-          <v-icon
-            size="13"
-            class="pe-1 text-sub-title"
-            @click="openDrawer()">
-            fas fa-file-alt
-          </v-icon>
-        </div>
+        <v-tooltip
+          v-if="displayNoContentFolderActions"
+          :disabled="canAddToFolder"
+          content-class="cannotAddToFolderTooltip"
+          bottom>
+          <template #activator="{ on, attrs }">
+            <div
+              v-bind="attrs"
+              v-on="on">
+              <span :class="!canAddToFolder && 'text-disabled-color'" class="ps-1">{{ addFolderLabel }}</span>
+              <v-icon
+                id="emptyFolderAddFolder"
+                :class="canAddToFolder ? 'text-sub-title' : 'icon-disabled-color'"
+                size="13"
+                class="pe-1"
+                v-on="canAddToFolder ? { click: addFolder } : {}">
+                fas fa-folder
+              </v-icon>
+              <span :class="!canAddToFolder && 'text-disabled-color'" class="ps-1">{{ addDocumentLabel }}</span>
+              <v-icon
+                id="emptyFolderAddDocument"
+                :class="canAddToFolder ? 'text-sub-title' : 'icon-disabled-color'"
+                size="13"
+                class="pe-1"
+                v-on="canAddToFolder ? { click: openDrawer } : {}">
+                fas fa-file-alt
+              </v-icon>
+            </div>
+          </template>
+          <span>{{ $t('documents.tooltip.cannotAddToFolder') }}</span>
+        </v-tooltip>
       </div>
     </div>
     <v-card
@@ -79,7 +94,11 @@ export default {
     },
     displayNoContentFolderActions() {
       return this.currentFolder?.accessList?.canEdit === true;
-    }
+    },
+    canAddToFolder() {
+      // A folder giving add without edit refuses the add: its actions are shown disabled
+      return this.currentFolder?.accessList?.canAdd !== false;
+    },
   },
   created() {
     this.$root.$on('set-current-folder', (folder) => this.currentFolder = folder);

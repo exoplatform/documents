@@ -988,14 +988,22 @@ public class WebdavWriteCommandHandler {
    * repository runs those checks only when the operation itself starts. A move
    * needs ADD_NODE on the target parent and REMOVE on the source
    * (<code>SessionImpl#move</code>), a copy needs ADD_NODE on the target parent
-   * (<code>WorkspaceImpl#copy</code>).
+   * (<code>WorkspaceImpl#copy</code>). The add right also needs SET_PROPERTY on
+   * the target parent (D-37): the name, title and mapping the handler writes
+   * after the repository's operation would otherwise be refused once it has
+   * committed, leaving a half-written node. A target parent that is not a
+   * folder, such as a file, whatever its mixins, or a folder shortcut, is
+   * refused too.
    */
   private void checkCanWriteTarget(Session session,
                                    String sourceJcrPath,
                                    String targetParentJcrPath,
                                    String webDavTargetPath,
                                    boolean removesSource) throws RepositoryException, WebDavException {
-    if (!checkPermission((Node) session.getItem(targetParentJcrPath), PermissionType.ADD_NODE)
+    Node targetParent = (Node) session.getItem(targetParentJcrPath);
+    if (!JCRDocumentsUtil.isFolder(targetParent)
+        || !checkPermission(targetParent, PermissionType.ADD_NODE)
+        || !checkPermission(targetParent, PermissionType.SET_PROPERTY)
         || (removesSource && !checkPermission((Node) session.getItem(sourceJcrPath), PermissionType.REMOVE))) {
       throw new WebDavException(HttpStatus.SC_FORBIDDEN,
                                 String.format(RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN, webDavTargetPath));

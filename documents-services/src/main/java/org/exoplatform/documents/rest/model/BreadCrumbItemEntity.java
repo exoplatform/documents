@@ -34,4 +34,16 @@ public class BreadCrumbItemEntity {
 
   private boolean isSymlink;
   private Map<String, Boolean> accessList ;
+
+  /** For a folder shortcut, the id of its target, as a listed shortcut carries it */
+  private String sourceID;
+
+  public BreadCrumbItemEntity(String id,
+                              String name,
+                              String technicalName,
+                              String path,
+                              boolean isSymlink,
+                              Map<String, Boolean> accessList) {
+    this(id, name, technicalName, path, isSymlink, accessList, null);
+  }
 }
