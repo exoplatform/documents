@@ -152,6 +152,53 @@ public class EntityBuilderTest {
         assertFalse(invokeToNodePermissionEntity(node).isKeptInsideSpace());
     }
 
+    /**
+     * A folder shortcut's breadcrumb item carries its target's id to the UI,
+     * which opens the shortcut through it as through a listed shortcut's;
+     * another item carries none. Mutant: EntityBuilder without the copy of
+     * sourceID.
+     */
+    @Test
+    public void aShortcutsBreadcrumbItemCarriesItsTargetsId() {
+      java.util.Map<String, Boolean> accessList = java.util.Map.of("canEdit", true, "canAdd", true);
+      List<org.exoplatform.documents.rest.model.BreadCrumbItemEntity> entities =
+          EntityBuilder.toBreadCrumbItemEntities(List.of(new org.exoplatform.documents.model.BreadCrumbItem("linkId", "Public", "Public", "/Users/u/Private/Public", true, accessList, "targetId"),
+                                                         new org.exoplatform.documents.model.BreadCrumbItem("folderId", "F", "F", "/Groups/spaces/x/Documents/F", false, accessList)));
+      // the items come back root first
+      assertEquals("folderId", entities.get(0).getId());
+      assertNull(entities.get(0).getSourceID());
+      assertEquals("linkId", entities.get(1).getId());
+      assertEquals("targetId", entities.get(1).getSourceID());
+    }
+
+    /**
+     * The access answer carries the add right on the node and on its parent,
+     * which the UI disables its add controls and its Duplicate on (D-37), each
+     * copied as it is, true and false. Mutant: EntityBuilder without the copy
+     * of canAdd, of parentCanAdd.
+     */
+    @Test
+    public void toNodePermissionEntityCarriesTheAddRights() throws Exception {
+        FileNode node = new FileNode();
+        node.setId("fileId");
+        node.setPath("/Groups/spaces/testspace");
+        when(publicDocumentAccessService.hasDocumentPublicAccess("fileId")).thenReturn(false);
+        NodePermission acl = new NodePermission(true, true, false, false, List.of(), null, null, null);
+        acl.setCanAdd(true);
+        acl.setParentCanAdd(false);
+        node.setAcl(acl);
+
+        NodePermissionEntity result = invokeToNodePermissionEntity(node);
+        assertTrue(result.isCanAdd());
+        assertFalse(result.isParentCanAdd());
+
+        acl.setCanAdd(false);
+        acl.setParentCanAdd(true);
+        result = invokeToNodePermissionEntity(node);
+        assertFalse(result.isCanAdd());
+        assertTrue(result.isParentCanAdd());
+    }
+
     @Test
     public void toNodePermissionEntityShowsCreatorWhenExplicitlyAddedAsReadCollaborator() throws Exception {
         Space space = new Space();

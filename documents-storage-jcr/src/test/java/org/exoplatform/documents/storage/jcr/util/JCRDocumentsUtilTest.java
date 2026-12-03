@@ -54,6 +54,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
@@ -83,6 +84,7 @@ import org.exoplatform.documents.model.DocumentFolderFilter;
 import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.model.FileNode;
 import org.exoplatform.documents.model.FileVersion;
+import org.exoplatform.documents.model.NodePermission;
 import org.exoplatform.documents.model.TrashElementNode;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.jcr.model.DownloadBudget;
@@ -104,6 +106,8 @@ import org.exoplatform.services.organization.Group;
 import org.exoplatform.services.organization.GroupHandler;
 import org.exoplatform.services.organization.OrganizationService;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityConstants;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
@@ -356,7 +360,11 @@ public class JCRDocumentsUtilTest {
     when(node.getIdentifier()).thenReturn(name);
     when(node.getPath()).thenReturn("/Groups/spaces/listed/Documents/" + name);
     when(node.isNodeType(NodeTypeConstants.NT_FILE)).thenReturn(true);
-    when(node.getSession()).thenReturn(mock(SessionImpl.class));
+    // The delete right by ownership asks the workspace's access manager for the user's personal drive
+    SessionImpl session = mock(SessionImpl.class);
+    when(session.getAccessManager()).thenReturn(new AccessManager(null, null) {
+    });
+    when(node.getSession()).thenReturn(session);
     NodeType primaryType = mock(NodeType.class);
     when(primaryType.getName()).thenReturn("");
     when(node.getPrimaryNodeType()).thenReturn(primaryType);
@@ -397,6 +405,12 @@ public class JCRDocumentsUtilTest {
     // Build node properties
     NodeImpl parentNode = mock(NodeImpl.class);
     when(((NodeImpl) parentNode).getIdentifier()).thenReturn("identifierOfParentNode");
+    // The add rights read the node's and its parent's type and list (D-37)
+    when(parentNode.getACL()).thenReturn(new AccessControlList());
+    NodeType parentNodeType = nodeType(NodeTypeConstants.NT_FOLDER);
+    when(parentNode.getPrimaryNodeType()).thenReturn(parentNodeType);
+    NodeType nodePrimaryType = nodeType(NodeTypeConstants.NT_FILE);
+    when(node.getPrimaryNodeType()).thenReturn(nodePrimaryType);
     when(node.getParent()).thenReturn(parentNode);
     when(node.getName()).thenReturn("NodeName.pdf");
     when(node.getPath()).thenReturn("/Users/root/Private/NodeName.pdf");
@@ -472,6 +486,9 @@ public class JCRDocumentsUtilTest {
     when(fileContent.getProperty(NodeTypeConstants.JCR_MIME_TYPE)).thenReturn(mimeTypeProperty);
     when(file.hasProperty(NodeTypeConstants.JCR_DATA)).thenReturn(false);
     when(file.getACL()).thenReturn(new AccessControlList());
+    // The add right reads the type of a node whose list grants it (D-37)
+    NodeType fileType = nodeType(NodeTypeConstants.NT_FILE);
+    when(file.getPrimaryNodeType()).thenReturn(fileType);
 
     // This file inside a folder's symlink will be converted and returned
     NodeImpl fileInFolderSymlink = mock(NodeImpl.class);
@@ -481,6 +498,8 @@ public class JCRDocumentsUtilTest {
     when(fileInFolderSymlink.getNode(NodeTypeConstants.JCR_CONTENT)).thenReturn(fileContent);
     when(fileInFolderSymlink.hasProperty(NodeTypeConstants.JCR_DATA)).thenReturn(false);
     when(fileInFolderSymlink.getACL()).thenReturn(new AccessControlList());
+    NodeType fileInFolderSymlinkType = nodeType(NodeTypeConstants.NT_FILE);
+    when(fileInFolderSymlink.getPrimaryNodeType()).thenReturn(fileInFolderSymlinkType);
 
     // Folder where we search files
     NodeImpl folderNode = mock(NodeImpl.class);
@@ -930,6 +949,12 @@ public class JCRDocumentsUtilTest {
     }
   }
 
+  private static NodeType nodeType(String name) {
+    NodeType nodeType = mock(NodeType.class);
+    when(nodeType.getName()).thenReturn(name);
+    return nodeType;
+  }
+
   private static NodeImpl nodeInSession(AccessManager accessManager) throws RepositoryException {
     SessionImpl session = mock(SessionImpl.class);
     when(session.getAccessManager()).thenReturn(accessManager);
@@ -938,43 +963,447 @@ public class JCRDocumentsUtilTest {
     return node;
   }
 
+  /**
+   * A node is in the user's private space when it is the Private folder of the
+   * user's own personal folder, in the form the workspace's access manager
+   * builds it, or lies below it.
+   */
   @Test
   public void testIsInUserPrivateSpace() throws RepositoryException {
-    Node node = mock(NodeImpl.class);
+    NodeImpl node = nodeInSession(new AccessManager(null, null) {
+    });
+    String rootFolder = "/Users/r___/ro___/roo___/root";
 
     // The user's own personal drive.
-    when(node.getPath()).thenReturn("/Users/r___/ro__/root/Private/file.pdf");
+    when(node.getPath()).thenReturn(rootFolder + "/Private/file.pdf");
     assertTrue(JCRDocumentsUtil.isInUserPrivateSpace(node, "root"));
 
     // The Private root itself.
-    when(node.getPath()).thenReturn("/Users/r___/ro__/root/Private");
+    when(node.getPath()).thenReturn(rootFolder + "/Private");
     assertTrue(JCRDocumentsUtil.isInUserPrivateSpace(node, "root"));
 
     // Somebody else's personal drive.
     assertFalse(JCRDocumentsUtil.isInUserPrivateSpace(node, "bob"));
 
     // The user's Public drive is not their Private one.
-    when(node.getPath()).thenReturn("/Users/r___/ro__/root/Public/file.pdf");
+    when(node.getPath()).thenReturn(rootFolder + "/Public/file.pdf");
     assertFalse(JCRDocumentsUtil.isInUserPrivateSpace(node, "root"));
 
     assertFalse(JCRDocumentsUtil.isInUserPrivateSpace(null, "root"));
-    when(node.getPath()).thenReturn("/Users/r___/ro__/root/Private/file.pdf");
+    when(node.getPath()).thenReturn(rootFolder + "/Private/file.pdf");
     assertFalse(JCRDocumentsUtil.isInUserPrivateSpace(node, ""));
   }
 
   @Test
   public void testIsInUserPrivateSpaceIsNotAPathSubstringMatch() throws RepositoryException {
-    Node node = mock(NodeImpl.class);
+    NodeImpl node = nodeInSession(new AccessManager(null, null) {
+    });
 
     // A folder named after another user, holding a "Private" folder, inside root's drive:
     // the drive belongs to root, not to bob.
-    when(node.getPath()).thenReturn("/Users/r___/ro__/root/Private/bob/Private/file.pdf");
+    when(node.getPath()).thenReturn("/Users/r___/ro___/roo___/root/Private/bob/Private/file.pdf");
     assertTrue(JCRDocumentsUtil.isInUserPrivateSpace(node, "root"));
     assertFalse(JCRDocumentsUtil.isInUserPrivateSpace(node, "bob"));
 
     // The same folder shape in a space drive is not a personal drive at all.
     when(node.getPath()).thenReturn("/Groups/spaces/myspace/Documents/bob/Private/file.pdf");
     assertFalse(JCRDocumentsUtil.isInUserPrivateSpace(node, "bob"));
+  }
+
+  /**
+   * A folder named after a user under another user's folder, holding a
+   * Private folder, is not that user's private space: the private space is
+   * the access manager's personal folder of the user, not a path a folder
+   * name can spell (#28). Mutant: the private space read from the path, its
+   * owner taken from the segment before the first Private segment, so that
+   * /Users/a/Public/c/Private/doc is c's.
+   */
+  @Test
+  public void testIsInUserPrivateSpaceIsNotAFolderNamedAfterTheUserUnderAnotherUsersDrive() throws RepositoryException {
+    NodeImpl node = nodeInSession(new AccessManager(null, null) {
+    });
+
+    when(node.getPath()).thenReturn("/Users/a/Public/c/Private/doc");
+    assertFalse(JCRDocumentsUtil.isInUserPrivateSpace(node, "c"));
+    assertFalse(JCRDocumentsUtil.isInUserPrivateSpace(node, "a"));
+
+    when(node.getPath()).thenReturn("/Users/a/Private/Public/c/Private/doc");
+    assertFalse(JCRDocumentsUtil.isInUserPrivateSpace(node, "c"));
+    assertTrue(JCRDocumentsUtil.isInUserPrivateSpace(node, "a"));
+
+    when(node.getPath()).thenReturn("/Users/a/Private/doc");
+    assertTrue(JCRDocumentsUtil.isInUserPrivateSpace(node, "a"));
+    assertFalse(JCRDocumentsUtil.isInUserPrivateSpace(node, "c"));
+  }
+
+  /**
+   * The entry {@code any} grants its permission to every user, as the
+   * repository matches it. Mutant: matchesAclEntry without its {@code any}
+   * branch.
+   */
+  @Test
+  public void testMatchesAclEntryMatchesTheAnyEntry() {
+    assertTrue(JCRDocumentsUtil.matchesAclEntry(IdentityConstants.ANY, new Identity("john")));
+    assertFalse(JCRDocumentsUtil.matchesAclEntry(null, new Identity("john")));
+  }
+
+  /**
+   * A membership entry grants its permission to a user holding that
+   * membership, and only to one. Mutant: the membership branch answering
+   * always true, or always false.
+   */
+  @Test
+  public void testMatchesAclEntryMatchesAMembershipTheUserHolds() {
+    Identity john = new Identity("john", List.of(new MembershipEntry("/spaces/team", "member")));
+
+    assertTrue(JCRDocumentsUtil.matchesAclEntry("member:/spaces/team", john));
+    assertFalse(JCRDocumentsUtil.matchesAclEntry("member:/spaces/other", john));
+  }
+
+  /**
+   * An entry naming a user grants its permission to that user, and not to
+   * another. Mutant: the user branch answering always true, or always false.
+   */
+  @Test
+  public void testMatchesAclEntryMatchesTheUsersOwnName() {
+    Identity john = new Identity("john", List.of(new MembershipEntry("/spaces/team", "member")));
+
+    assertTrue(JCRDocumentsUtil.matchesAclEntry("john", john));
+    assertFalse(JCRDocumentsUtil.matchesAclEntry("mary", john));
+  }
+
+  /**
+   * The owner a node's list carries is the owner the repository grants every
+   * right on a node of their own personal folder, in the form the
+   * workspace's access manager builds it, whatever the length of the user
+   * id (D-33).
+   */
+  @Test
+  public void testIsOwnerInOwnPersonalFolderForTheOwnerInTheirFolder() throws RepositoryException {
+    for (String[] user : List.of(new String[] { "a", "/Users/a" },
+                                 new String[] { "bo", "/Users/b___/bo" },
+                                 new String[] { "bob", "/Users/b___/bo___/bob" },
+                                 new String[] { "john", "/Users/j___/jo___/joh___/john" })) {
+      String userId = user[0];
+      for (String path : List.of(user[1] + "/Private/doc", user[1] + "/Public/doc", user[1])) {
+        NodeImpl node = aclNode(path, userId, NodeTypeConstants.NT_FOLDER);
+        assertTrue(path, JCRDocumentsUtil.isOwnerInOwnPersonalFolder(node, userId));
+      }
+    }
+  }
+
+  /**
+   * Outside the owner's own personal folder, the owner has only what the
+   * entries give: a space drive, another user's folder. Mutant: the personal
+   * folder term removed.
+   */
+  @Test
+  public void testIsOwnerInOwnPersonalFolderIsFalseOutsideTheirFolder() throws RepositoryException {
+    for (String path : List.of("/Groups/spaces/x/Documents/f",
+                               "/Users/j___/jo___/joh___/john/Private/f",
+                               "/Users/b___/bo___/bob___/bobby/Private/f")) {
+      NodeImpl node = aclNode(path, "bob", NodeTypeConstants.NT_FOLDER);
+      assertFalse(path, JCRDocumentsUtil.isOwnerInOwnPersonalFolder(node, "bob"));
+    }
+  }
+
+  /**
+   * A node of the user's own personal folder that someone else owns gives the
+   * user no owner right. Mutant: the owner term removed.
+   */
+  @Test
+  public void testIsOwnerInOwnPersonalFolderIsFalseForANodeSomeoneElseOwns() throws RepositoryException {
+    NodeImpl node = aclNode("/Users/b___/bo___/bob/Private/f", "mary", NodeTypeConstants.NT_FOLDER);
+
+    assertFalse(JCRDocumentsUtil.isOwnerInOwnPersonalFolder(node, "bob"));
+    assertFalse(JCRDocumentsUtil.isOwnerInOwnPersonalFolder(node, " "));
+    assertFalse(JCRDocumentsUtil.isOwnerInOwnPersonalFolder(null, "bob"));
+  }
+
+  /**
+   * A session that exposes no access manager grants no owner right.
+   */
+  @Test
+  public void testIsOwnerInOwnPersonalFolderIsFalseOnASessionThatIsNotASessionImpl() throws RepositoryException {
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(node.getPath()).thenReturn("/Users/b___/bo___/bob/Private/f");
+    when(node.getACL()).thenReturn(new AccessControlList("bob", new ArrayList<>()));
+    when(node.getSession()).thenReturn(mock(Session.class));
+
+    assertFalse(JCRDocumentsUtil.isOwnerInOwnPersonalFolder(node, "bob"));
+  }
+
+  /**
+   * The add right on a folder needs add_node and set_property, both granted
+   * by the one membership the user holds (D-37).
+   */
+  @Test
+  public void testCanAddWithAddNodeAndSetPropertyFromOneMembership() throws RepositoryException {
+    NodeImpl folder = aclNode("/Groups/spaces/x/Documents/f",
+                              "mary",
+                              NodeTypeConstants.NT_FOLDER,
+                              new AccessControlEntry("member:/spaces/x", PermissionType.ADD_NODE),
+                              new AccessControlEntry("member:/spaces/x", PermissionType.SET_PROPERTY));
+
+    assertTrue(JCRDocumentsUtil.canAdd(folder, spaceMember("/spaces/x")));
+  }
+
+  /**
+   * add_node and set_property may come from two memberships, one each, as the
+   * repository finds each permission on any entry.
+   */
+  @Test
+  public void testCanAddWithAddNodeAndSetPropertyFromTwoMemberships() throws RepositoryException {
+    NodeImpl folder = aclNode("/Groups/spaces/x/Documents/f",
+                              "mary",
+                              NodeTypeConstants.NT_FOLDER,
+                              new AccessControlEntry("member:/spaces/x", PermissionType.ADD_NODE),
+                              new AccessControlEntry("member:/spaces/y", PermissionType.SET_PROPERTY));
+
+    assertTrue(JCRDocumentsUtil.canAdd(folder, spaceMember("/spaces/x", "/spaces/y")));
+  }
+
+  /**
+   * add_node alone gives no add right. Mutant: the set_property term removed.
+   */
+  @Test
+  public void testCanAddIsFalseWithAddNodeAlone() throws RepositoryException {
+    NodeImpl folder = aclNode("/Groups/spaces/x/Documents/f",
+                              "mary",
+                              NodeTypeConstants.NT_FOLDER,
+                              new AccessControlEntry("member:/spaces/x", PermissionType.READ),
+                              new AccessControlEntry("member:/spaces/x", PermissionType.ADD_NODE));
+
+    assertFalse(JCRDocumentsUtil.canAdd(folder, spaceMember("/spaces/x")));
+  }
+
+  /**
+   * set_property alone gives no add right. Mutant: the add_node term removed.
+   */
+  @Test
+  public void testCanAddIsFalseWithSetPropertyAlone() throws RepositoryException {
+    NodeImpl folder = aclNode("/Groups/spaces/x/Documents/f",
+                              "mary",
+                              NodeTypeConstants.NT_FOLDER,
+                              new AccessControlEntry("member:/spaces/x", PermissionType.READ),
+                              new AccessControlEntry("member:/spaces/x", PermissionType.SET_PROPERTY));
+
+    assertFalse(JCRDocumentsUtil.canAdd(folder, spaceMember("/spaces/x")));
+  }
+
+  /**
+   * Neither add_node nor set_property gives no add right, nor do the entries
+   * of a membership the user does not hold. Mutant: the owner term always
+   * true.
+   */
+  @Test
+  public void testCanAddIsFalseWithNeither() throws RepositoryException {
+    NodeImpl folder = aclNode("/Groups/spaces/x/Documents/f",
+                              "john",
+                              NodeTypeConstants.NT_FOLDER,
+                              new AccessControlEntry("member:/spaces/x", PermissionType.READ),
+                              new AccessControlEntry("member:/spaces/y", PermissionType.ADD_NODE),
+                              new AccessControlEntry("member:/spaces/y", PermissionType.SET_PROPERTY));
+
+    assertFalse(JCRDocumentsUtil.canAdd(folder, spaceMember("/spaces/x")));
+    assertFalse(JCRDocumentsUtil.canAdd(null, spaceMember("/spaces/x")));
+  }
+
+  /**
+   * The owner of a folder in their own personal folder may add to it with no
+   * entry naming them (D-33). Mutant: the owner term removed.
+   */
+  @Test
+  public void testCanAddForTheOwnerInTheirOwnPersonalFolder() throws RepositoryException {
+    NodeImpl folder = aclNode("/Users/b___/bo___/bob/Private/f",
+                              "bob",
+                              NodeTypeConstants.NT_FOLDER,
+                              new AccessControlEntry("mary", PermissionType.READ));
+
+    assertTrue(JCRDocumentsUtil.canAdd(folder, new Identity("bob")));
+  }
+
+  /**
+   * A file gives no add right, a file carrying exo:document included, even to
+   * its owner in their own personal folder. Mutant: canAdd's folder test
+   * removed.
+   */
+  @Test
+  public void testCanAddIsFalseOnAFileTheOwnerHoldsInTheirOwnPersonalFolder() throws RepositoryException {
+    NodeImpl file = aclNode("/Users/b___/bo___/bob/Private/f.docx",
+                            "bob",
+                            NodeTypeConstants.NT_FILE,
+                            new AccessControlEntry("bob", PermissionType.ADD_NODE),
+                            new AccessControlEntry("bob", PermissionType.SET_PROPERTY));
+    when(file.isNodeType("exo:document")).thenReturn(true);
+
+    assertFalse(JCRDocumentsUtil.canAdd(file, new Identity("bob")));
+  }
+
+  /**
+   * A folder shortcut gives no add right, even to its owner in their own
+   * Personal Documents: the shortcut node holds no child. Mutant: canAdd's
+   * folder test removed.
+   */
+  @Test
+  public void testCanAddIsFalseOnAFolderShortcutTheOwnerHoldsInTheirOwnPersonalDocuments() throws RepositoryException {
+    NodeImpl shortcut = aclNode("/Users/b___/bo___/bob/Private/toFolder",
+                                "bob",
+                                NodeTypeConstants.EXO_SYMLINK,
+                                new AccessControlEntry("bob", PermissionType.ADD_NODE),
+                                new AccessControlEntry("bob", PermissionType.SET_PROPERTY));
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+
+    assertFalse(JCRDocumentsUtil.canAdd(shortcut, new Identity("bob")));
+  }
+
+  /**
+   * The owner holds every right on a node of their own personal folder with
+   * no entry naming them, and only what the entries give in a space drive
+   * (D-33). Mutant: computeDocumentAcl without the owner rule on canEdit, on
+   * canDelete.
+   */
+  @Test
+  public void testComputeDocumentAclGivesTheOwnerEveryRightInTheirOwnPersonalFolderOnly() throws Exception {
+    // Public, outside Private, so that the delete right is the owner's, not the private drive's
+    NodeImpl ownFolder = aclNode("/Users/b___/bo___/bob/Public/f",
+                                 "bob",
+                                 NodeTypeConstants.NT_FOLDER,
+                                 new AccessControlEntry("mary", PermissionType.READ));
+    NodeImpl spaceFolder = aclNode("/Groups/spaces/x/Documents/f",
+                                   "bob",
+                                   NodeTypeConstants.NT_FOLDER,
+                                   new AccessControlEntry("mary", PermissionType.READ));
+
+    NodePermission own = computedAcl(ownFolder, new Identity("bob"));
+    assertTrue(own.isCanAdd());
+    assertTrue(own.isCanEdit());
+    assertTrue(own.isCanDelete());
+
+    NodePermission inSpace = computedAcl(spaceFolder, new Identity("bob"));
+    assertFalse(inSpace.isCanAdd());
+    assertFalse(inSpace.isCanEdit());
+    assertFalse(inSpace.isCanDelete());
+  }
+
+  /**
+   * The entry {@code any} grants its permission to the user: set_property
+   * from it gives the edit right. Mutant: matchesAclEntry without its
+   * {@code any} branch.
+   */
+  @Test
+  public void testComputeDocumentAclMatchesTheAnyEntry() throws Exception {
+    NodeImpl editable = aclNode("/Groups/spaces/x/Documents/f.docx",
+                                "root",
+                                NodeTypeConstants.NT_FILE,
+                                new AccessControlEntry(IdentityConstants.ANY, PermissionType.READ),
+                                new AccessControlEntry(IdentityConstants.ANY, PermissionType.SET_PROPERTY));
+    NodeImpl readable = aclNode("/Groups/spaces/x/Documents/g.docx",
+                                "root",
+                                NodeTypeConstants.NT_FILE,
+                                new AccessControlEntry(IdentityConstants.ANY, PermissionType.READ));
+
+    assertTrue(computedAcl(editable, new Identity("mary")).isCanEdit());
+    assertFalse(computedAcl(readable, new Identity("mary")).isCanEdit());
+  }
+
+  /**
+   * The add right on the node's parent, where a duplicate is written: true
+   * from a parent granting add_node and set_property, false from one granting
+   * add_node only. Mutant: parentCanAdd not set, or read from the node.
+   */
+  @Test
+  public void testComputeDocumentAclTellsTheAddRightOnTheParent() throws Exception {
+    NodeImpl document = aclNode("/Groups/spaces/x/Documents/f/a.docx",
+                                "root",
+                                NodeTypeConstants.NT_FILE,
+                                new AccessControlEntry("member:/spaces/x", PermissionType.READ));
+    NodeImpl writableParent = aclNode("/Groups/spaces/x/Documents/f",
+                                      "root",
+                                      NodeTypeConstants.NT_FOLDER,
+                                      new AccessControlEntry("member:/spaces/x", PermissionType.ADD_NODE),
+                                      new AccessControlEntry("member:/spaces/x", PermissionType.SET_PROPERTY));
+    NodeImpl addOnlyParent = aclNode("/Groups/spaces/x/Documents/g",
+                                     "root",
+                                     NodeTypeConstants.NT_FOLDER,
+                                     new AccessControlEntry("member:/spaces/x", PermissionType.ADD_NODE));
+
+    when(document.getParent()).thenReturn(writableParent);
+    assertTrue(computedAcl(document, spaceMember("/spaces/x")).isParentCanAdd());
+
+    when(document.getParent()).thenReturn(addOnlyParent);
+    assertFalse(computedAcl(document, spaceMember("/spaces/x")).isParentCanAdd());
+  }
+
+  /**
+   * A parent the user may not read, as a timeline lists a document of, gives
+   * no add right on it, and the document's rights are still computed.
+   * Mutant: the parent read's catch answering true.
+   */
+  @Test
+  public void testComputeDocumentAclGivesNoAddRightOnAParentTheUserMayNotRead() throws Exception {
+    NodeImpl document = aclNode("/Groups/spaces/x/Documents/f/a.docx",
+                                "root",
+                                NodeTypeConstants.NT_FILE,
+                                new AccessControlEntry("member:/spaces/x", PermissionType.READ),
+                                new AccessControlEntry("member:/spaces/x", PermissionType.SET_PROPERTY));
+    when(document.getParent()).thenThrow(new AccessDeniedException("f"));
+
+    NodePermission acl = computedAcl(document, spaceMember("/spaces/x"));
+
+    assertNotNull(acl);
+    assertFalse(acl.isParentCanAdd());
+    assertTrue(acl.isCanEdit());
+  }
+
+  /**
+   * The owner may delete a node of their own home outside their private
+   * drive, such as their Public folder, with no remove entry; another user
+   * may not. Mutant: computeDocumentAcl without the owner term on canDelete.
+   */
+  @Test
+  public void testComputeDocumentAclGivesTheOwnerTheDeleteRightInTheirHomeOutsidePrivate() throws Exception {
+    NodeImpl document = aclNode("/Users/a/Public/doc",
+                                "a",
+                                NodeTypeConstants.NT_FILE,
+                                new AccessControlEntry(IdentityConstants.ANY, PermissionType.READ));
+
+    assertTrue(computedAcl(document, new Identity("a")).isCanDelete());
+    assertFalse(computedAcl(document, new Identity("c")).isCanDelete());
+  }
+
+  /**
+   * A node in the access manager's session, carrying the given list, owner
+   * and primary type
+   */
+  private static NodeImpl aclNode(String path, String owner, String primaryType, AccessControlEntry... entries) throws RepositoryException {
+    NodeImpl node = nodeInSession(new AccessManager(null, null) {
+    });
+    when(node.getPath()).thenReturn(path);
+    when(node.getACL()).thenReturn(new AccessControlList(owner, new ArrayList<>(List.of(entries))));
+    NodeType type = nodeType(primaryType);
+    when(node.getPrimaryNodeType()).thenReturn(type);
+    return node;
+  }
+
+  /**
+   * A user named john holding the membership member of each group
+   */
+  private static Identity spaceMember(String... groups) {
+    return new Identity("john", Arrays.stream(groups).map(group -> new MembershipEntry(group, "member")).toList());
+  }
+
+  /**
+   * The rights computeDocumentAcl sets on a document of the node, the node
+   * in no space
+   */
+  private static NodePermission computedAcl(NodeImpl node, Identity identity) throws Exception {
+    try (MockedStatic<DocumentSpaceGuard> guards = mockStatic(DocumentSpaceGuard.class)) {
+      guards.when(DocumentSpaceGuard::getInstance).thenReturn(mock(DocumentSpaceGuard.class));
+      FileNode document = new FileNode();
+      JCRDocumentsUtil.computeDocumentAcl(node, document, identity, mock(IdentityManager.class), mock(SpaceService.class));
+      return document.getAcl();
+    }
   }
 
   /**
@@ -1793,36 +2222,20 @@ public class JCRDocumentsUtilTest {
   }
 
   @Test
-  public void computeDocumentAclGivesTheOwnerEveryRight() throws RepositoryException {
-    // an owner whose entries grant no edit nor remove right, as the JCR still lets the owner do everything
-    AccessControlList acl = new AccessControlList("john",
-                                                  Arrays.asList(new org.exoplatform.services.jcr.access.AccessControlEntry("john",
-                                                                                                                           PermissionType.READ)));
-    AbstractNode owner = computeAcl("john", acl);
-    assertTrue(owner.getAcl().isCanEdit());
-    assertTrue(owner.getAcl().isCanDelete());
-    // another user of the same node keeps what its entries give
-    AbstractNode other = computeAcl("mary", acl);
-    assertFalse(other.getAcl().isCanEdit());
-    assertFalse(other.getAcl().isCanDelete());
-  }
-
-  @Test
-  public void computeDocumentAclDoesNotGiveAShortcutItsCreatorTheOwnersRights() throws RepositoryException {
-    ExtendedNode symlink = mock(ExtendedNode.class);
+  public void computeDocumentAclDoesNotGiveAShortcutItsCreatorTheOwnersRights() throws Exception {
+    // In its creator's own personal folder, where the owner holds every right (D-33), outside Private so that
+    // the private drive gives no delete right either: owned by its creator, with the read-only entry
+    // copied from its target
+    NodeImpl symlink = aclNode("/Users/b___/bo___/bob/Public/link",
+                               "bob",
+                               NodeTypeConstants.NT_FILE,
+                               new AccessControlEntry("bob", PermissionType.READ));
     when(symlink.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
-    // owned by its creator, with the read-only entry copied from its target
-    when(symlink.getACL()).thenReturn(new AccessControlList("john",
-                                                            Arrays.asList(new org.exoplatform.services.jcr.access.AccessControlEntry("john",
-                                                                                                                                     PermissionType.READ))));
-    AbstractNode documentNode = new FileNode();
-    JCRDocumentsUtil.computeDocumentAcl(symlink,
-                                        documentNode,
-                                        new Identity("john"),
-                                        mock(IdentityManager.class),
-                                        mock(SpaceService.class));
-    assertFalse(documentNode.getAcl().isCanEdit());
-    assertFalse(documentNode.getAcl().isCanDelete());
+
+    NodePermission rights = computedAcl(symlink, new Identity("bob"));
+
+    assertFalse(rights.isCanEdit());
+    assertFalse(rights.isCanDelete());
   }
 
   @Test

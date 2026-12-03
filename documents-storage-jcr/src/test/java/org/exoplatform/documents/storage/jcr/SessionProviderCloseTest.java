@@ -378,6 +378,10 @@ public class SessionProviderCloseTest {
     when(identityManager.getIdentity("7")).thenReturn(owner);
     Node node = mock(Node.class);
     when(node.canAddMixin(NodeTypeConstants.EXO_MODIFY)).thenThrow(new RepositoryException("down"));
+    // The move is refused before it touches the node unless the user may add to the destination
+    Node destination = mock(Node.class);
+    when(session.getItem("dest")).thenReturn(destination);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.canAdd(destination, aclIdentity)).thenReturn(true);
     jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
                                                                      nodeHierarchyCreator,
                                                                      USER,

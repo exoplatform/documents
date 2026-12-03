@@ -36,6 +36,7 @@ import java.util.Optional;
 
 import javax.jcr.Node;
 import javax.jcr.PathNotFoundException;
+import javax.jcr.nodetype.NodeType;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -144,13 +145,14 @@ public class WebdavWriteCommandHandlerTargetPathTest {
     when(session.getLocationFactory()).thenReturn(locationFactory);
     when(session.getWorkspace()).thenReturn(workspace);
 
-    NodeImpl driveRoot = node(DRIVE_ROOT_JCR_PATH, "drive-root");
+    // The target parent of a write is a folder (D-37): the drive root and its folders are
+    NodeImpl driveRoot = folder(DRIVE_ROOT_JCR_PATH, "drive-root");
     when(userNode.getNode("Private")).thenReturn(driveRoot);
     when(node(EXISTING_JCR_PATH, "existing").getParent()).thenReturn(driveRoot);
     when(node(SOURCE_JCR_PATH, "source").getParent()).thenReturn(driveRoot);
-    NodeImpl folder = node(DRIVE_ROOT_JCR_PATH + "/F", "folder");
+    NodeImpl folder = folder(DRIVE_ROOT_JCR_PATH + "/F", "folder");
     when(folder.getParent()).thenReturn(driveRoot);
-    when(node(DRIVE_ROOT_JCR_PATH + "/F/G", "child").getParent()).thenReturn(folder);
+    when(folder(DRIVE_ROOT_JCR_PATH + "/F/G", "child").getParent()).thenReturn(folder);
     existingMapping = mapping("B", EXISTING_JCR_PATH, "existing");
     mapping("F", DRIVE_ROOT_JCR_PATH + "/F", "folder");
     mapping(DRIVE_ROOT_JCR_PATH + "/F", "G", DRIVE_ROOT_JCR_PATH + "/F/G", "child", DRIVE + "/F/G");
@@ -403,6 +405,14 @@ public class WebdavWriteCommandHandlerTargetPathTest {
     when(item.getIdentifier()).thenReturn(identifier);
     when(item.getSession()).thenReturn(session);
     nodes.put(path, item);
+    return item;
+  }
+
+  private NodeImpl folder(String path, String identifier) throws Exception {
+    NodeImpl item = node(path, identifier);
+    NodeType folderType = mock(NodeType.class);
+    when(folderType.getName()).thenReturn("nt:folder");
+    when(item.getPrimaryNodeType()).thenReturn(folderType);
     return item;
   }
 

@@ -83,7 +83,6 @@ import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
-import org.exoplatform.services.jcr.access.AccessControlList;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
@@ -301,6 +300,18 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   private final SimpleDateFormat                    formatter                   = new SimpleDateFormat(DATE_FORMAT);
 
   private static final String                       GROUP_ADMINISTRATORS        = "*:/platform/administrators";
+
+  /**
+   * The message code of a move refused because the user may not add to its
+   * destination (D-37)
+   */
+  private static final String                       CANNOT_ADD_TO_FOLDER        = "cannot_add_to_folder";
+
+  /** The message code of a shortcut refused because its destination is not a folder */
+  private static final String                       DESTINATION_IS_NOT_A_FOLDER = "destination_is_not_a_folder";
+
+  /** The key of the add right in {@link #countNodeAccessList}, which a write's precheck reads (D-37) */
+  private static final String                       CAN_ADD                     = "canAdd";
 
   /** The memberships of a space's group whose holders write its drive in every mode */
   private static final List<String>                 SPACE_WRITER_MEMBERSHIP_TYPES = List.of("manager", "redactor", "publisher");
@@ -1071,12 +1082,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                         node.hasProperty(NodeTypeConstants.EXO_TITLE) ?
                                                                       node.getProperty(NodeTypeConstants.EXO_TITLE).getString() :
                                                                       node.getName();
-        parents.add(new BreadCrumbItem(((NodeImpl) node).getIdentifier(),
-                                       nodeName,
-                                       node.getName(),
-                                       node.getPath(),
-                                       node.isNodeType(NodeTypeConstants.EXO_SYMLINK),
-                                       countNodeAccessList(node, aclIdentity)));
+        parents.add(toBreadCrumbItem(session, node, nodeName, aclIdentity));
         if (node.getPath().contains(SPACE_PATH_PREFIX)) {
           String[] pathParts = node.getPath().split(SPACE_PATH_PREFIX)[1].split("/");
           homePath = SPACE_PATH_PREFIX + pathParts[0] + "/" + pathParts[1];
@@ -1110,12 +1116,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                          node.hasProperty(NodeTypeConstants.EXO_TITLE) ?
                                                                        node.getProperty(NodeTypeConstants.EXO_TITLE).getString() :
                                                                        node.getName();
-                parents.add(new BreadCrumbItem(((NodeImpl) node).getIdentifier(),
-                                               nodeName,
-                                               node.getName(),
-                                               node.getPath(),
-                                               node.isNodeType(NodeTypeConstants.EXO_SYMLINK),
-                                               countNodeAccessList(node, aclIdentity)));
+                parents.add(toBreadCrumbItem(session, node, nodeName, aclIdentity));
               }
               break;
             } else {
@@ -1134,12 +1135,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                            .anyMatch(breadCrumbItem -> breadCrumbItem.isSymlink() && breadCrumbItem.getId().equals(identifier))) {
                   node = parentNode;
                 }
-                parents.add(new BreadCrumbItem(((NodeImpl) node).getIdentifier(),
-                                               nodeName,
-                                               node.getName(),
-                                               node.getPath(),
-                                               node.isNodeType(NodeTypeConstants.EXO_SYMLINK),
-                                               countNodeAccessList(node, aclIdentity)));
+                parents.add(toBreadCrumbItem(session, node, nodeName, aclIdentity));
               }
             }
           } catch (RepositoryException repositoryException) {
@@ -1158,6 +1154,26 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
     }
     return parents;
+  }
+
+  /**
+   * A breadcrumb item, with the rights it carries: the node's own, but for a
+   * folder shortcut the add right of its target, whose id it carries too
+   * (sourceID, as a listed shortcut does). The Documents app adds to an open
+   * folder shortcut through that target (a new folder by the target's id, an
+   * upload by a path the upload follows), while a write given the link itself
+   * is refused, the link holding no child.
+   */
+  private BreadCrumbItem toBreadCrumbItem(Session session, Node node, String nodeName, Identity aclIdentity) throws RepositoryException {
+    Map<String, Boolean> accessList = countNodeAccessList(node, aclIdentity);
+    boolean symlink = node.isNodeType(NodeTypeConstants.EXO_SYMLINK);
+    String sourceId = null;
+    if (symlink && node.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)) {
+      sourceId = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
+      Node target = getNodeByIdentifier(session, sourceId);
+      accessList.put(CAN_ADD, target != null && JCRDocumentsUtil.canAdd(target, aclIdentity));
+    }
+    return new BreadCrumbItem(((NodeImpl) node).getIdentifier(), nodeName, node.getName(), node.getPath(), symlink, accessList, sourceId);
   }
 
   Node checkSymlinkHistory(Node node, Session session, Long ownerId) throws RepositoryException {
@@ -1316,10 +1332,11 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         } catch (RepositoryException repositoryException) {
           throw new ObjectNotFoundException("Folder with path : " + folderPath + " isn't found");
         }
+        node = toShortcutTarget(session, node, folderPath);
       }
+      // The add right (D-37), which a file's and a shortcut's id never give
       Map<String, Boolean> nodeAccessList = countNodeAccessList(node, aclIdentity);
-      String canEdit = "canEdit";
-      if (nodeAccessList.containsKey(canEdit) && !nodeAccessList.get(canEdit).booleanValue()) {
+      if (Boolean.FALSE.equals(nodeAccessList.get(CAN_ADD))) {
         throw new IllegalAccessException("Permission to add folder is missing");
       }
       // no need to this object later make it eligible to the garbage collactor
@@ -1434,7 +1451,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    */
   private Node addFolder(Node parent, String title, Identity aclIdentity) throws IllegalAccessException, RepositoryException {
     Map<String, Boolean> nodeAccessList = countNodeAccessList(parent, aclIdentity);
-    if (nodeAccessList == null || Boolean.FALSE.equals(nodeAccessList.get("canEdit"))) {
+    if (nodeAccessList == null || Boolean.FALSE.equals(nodeAccessList.get(CAN_ADD))) {
       throw new IllegalAccessException("Permission to add folder is missing");
     }
     Node addedNode = parent.addNode(folderNodeName(title), NodeTypeConstants.NT_FOLDER);
@@ -1491,9 +1508,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
           throw new ObjectNotFoundException("Folder with path : " + folderPath + " isn't found");
         }
       }
+      // The add right (D-37), which a file's and a shortcut's id never give
       Map<String, Boolean> nodeAccessList = countNodeAccessList(node, aclIdentity);
-      String canEdit = "canEdit";
-      if (nodeAccessList.containsKey(canEdit) && !nodeAccessList.get(canEdit).booleanValue()) {
+      if (Boolean.FALSE.equals(nodeAccessList.get(CAN_ADD))) {
         throw new IllegalAccessException("Permission to add document is missing");
       }
       // no need to this object later make it eligible to the garbage collactor
@@ -1828,6 +1845,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         } catch (RepositoryException repositoryException) {
           throw new ObjectNotFoundException("Folder with path : " + folderPath + " isn't found");
         }
+        node = toShortcutTarget(systemSession, node, folderPath);
       }
       String name = Text.escapeIllegalJcrChars(cleanName(title.toLowerCase(), NodeTypeConstants.NT_FOLDER));
       int i = 0;
@@ -2225,7 +2243,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       } else {
         node = getNodeByIdentifier(session, fileId);
       }
-      moveNode(session, node, username, destPath, conflictAction);
+      moveNode(session, node, username, aclIdentity, destPath, conflictAction);
     } finally {
       if (sessionProvider != null) {
         sessionProvider.close();
@@ -2236,11 +2254,13 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   private void moveNode(Session session,
                         Node node,
                         String username,
+                        Identity aclIdentity,
                         String destPath,
                         String conflictAction) throws Exception {
     if (node == null) {
       return;
     }
+    checkCanMoveInto(session, destPath, aclIdentity);
     if (node.canAddMixin(NodeTypeConstants.EXO_MODIFY)) {
       node.addMixin(NodeTypeConstants.EXO_MODIFY);
     }
@@ -2264,12 +2284,58 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     }
   }
 
+  /**
+   * A folder given by its path whose last node is a folder shortcut is its
+   * target, where the listing by path lists it: the Documents app reached by
+   * a URL that ends on a shortcut (Personal Documents' Public, reloaded)
+   * creates a new folder there. Only the last node is resolved: a shortcut at
+   * a middle segment, which the listing of a space drive follows, is not, and
+   * the import by path does not resolve one. Read in the given session, a
+   * target it cannot read is not found. A shortcut's id is not resolved
+   * either: createFolder given one with no path refuses it on its add right,
+   * and a path given with it is read under the link, which holds no child,
+   * so a child it names is not found; a path that leads back to the link
+   * itself ({@code .}) reaches its target, on the target's add right.
+   */
+  private Node toShortcutTarget(Session session, Node node, String folderPath) throws RepositoryException,
+                                                                                  ObjectNotFoundException {
+    if (!node.isNodeType(NodeTypeConstants.EXO_SYMLINK) || !node.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)) {
+      return node;
+    }
+    Node target = getNodeByIdentifier(session, node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
+    if (target == null) {
+      throw new ObjectNotFoundException("Folder with path : " + folderPath + " isn't found");
+    }
+    return target;
+  }
+
+  /**
+   * Refuses a move into a destination the user may not add to (D-37), before
+   * anything is written: its add right ({@link JCRDocumentsUtil#canAdd}) is
+   * false on a folder whose entries do not give the user add_node and
+   * set_property and that the user does not own in their own personal folder,
+   * and on a node that is not a folder, such as a file or a folder shortcut.
+   * The repository's own check on a move asks the destination for add_node
+   * only.
+   *
+   * @throws IllegalAccessException with {@link #CANNOT_ADD_TO_FOLDER} when the
+   *           user may not add there
+   * @throws RepositoryException when the destination cannot be read
+   */
+  private void checkCanMoveInto(Session session, String destPath, Identity aclIdentity) throws IllegalAccessException,
+                                                                                         RepositoryException {
+    Item destination = session.getItem(destPath);
+    if (!(destination instanceof Node destinationNode) || !JCRDocumentsUtil.canAdd(destinationNode, aclIdentity)) {
+      throw new IllegalAccessException(CANNOT_ADD_TO_FOLDER);
+    }
+  }
+
   @Override
   public void moveDocument(long ownerId,
                            String fileId,
                            String destPath,
                            Identity aclIdentity,
-                           String conflictAction) throws ObjectAlreadyExistsException, ObjectNotFoundException {
+                           String conflictAction) throws ObjectAlreadyExistsException, ObjectNotFoundException, IllegalAccessException {
     SessionProvider sessionProvider = null;
     Session session;
     try {
@@ -2280,6 +2346,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     } catch (ObjectAlreadyExistsException e) {
       throw new ObjectAlreadyExistsException(e);
     } catch (ObjectNotFoundException e) {
+      throw e;
+    } catch (IllegalAccessException e) {
       throw e;
     } catch (Exception e) {
       throw new IllegalStateException("Error moving document's id " + fileId, e);
@@ -3903,6 +3971,11 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       Node currentNode = getNodeByIdentifier(session, documentId);
       // add symlink to destination document
       rootNode = (Node) session.getItem(destPath);
+      if (!JCRDocumentsUtil.isFolder(rootNode)) {
+        // A file, whatever its mixins, and a folder shortcut hold no shortcut:
+        // refused before anything is written, the source's mixin included
+        throw new IllegalArgumentException(DESTINATION_IS_NOT_A_FOLDER);
+      }
       if (currentNode != null && currentNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
         String sourceNodeId = currentNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
         currentNode = getNodeByIdentifier(session, sourceNodeId);
@@ -3934,9 +4007,6 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       linkNode.setProperty(NodeTypeConstants.EXO_FILE_TYPE, nodeMimeType);
       rootNode.save();
 
-      if (linkNode.canAddMixin(NodeTypeConstants.EXO_PRIVILEGEABLE)) {
-        linkNode.addMixin(NodeTypeConstants.EXO_PRIVILEGEABLE);
-      }
       Map<String, String[]> perMap = new HashMap<>();
       List<String> permsList;
       List<String> idList = new ArrayList<>();
@@ -3947,11 +4017,15 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
           perMap.put(accessEntry.getIdentity(), permsList.toArray(new String[0]));
         }
       }
-      ((ExtendedNode) linkNode).setPermissions(perMap);
-
-      session.save();
+      writeShortcutAccessList(((ExtendedNode) linkNode).getIdentifier(), perMap);
     } catch (ObjectAlreadyExistsException e) {
       throw new ObjectAlreadyExistsException(e);
+    } catch (IllegalArgumentException e) {
+      if (DESTINATION_IS_NOT_A_FOLDER.equals(e.getMessage())) {
+        throw e;
+      }
+      throw new IllegalStateException("Error while creating a shortcut for document's id " + documentId + " to destination path" +
+          destPath, e);
     } catch (Exception e) {
       throw new IllegalStateException("Error while creating a shortcut for document's id " + documentId + " to destination path" +
           destPath, e);
@@ -3959,6 +4033,55 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       if (sessionProvider != null) {
         sessionProvider.close();
       }
+    }
+  }
+
+  /**
+   * Writes a new shortcut's access list, a copy of its target's, through a
+   * system session. Setting it needs add_node, set_property and remove on the
+   * link (CHANGE_PERMISSION), which a folder giving add and edit without
+   * delete does not give the user who adds the link there outside their own
+   * personal folder (D-33); the list grants nothing its target does not. When
+   * that write fails, the link is removed through a system session, so that no
+   * link is left with its folder's list; when the removal fails too, the link
+   * stays, logged at ERROR with its id.
+   *
+   * @param linkId the id of the link, committed
+   * @param permissions the list to write
+   * @throws RepositoryException when the list cannot be written
+   */
+  private void writeShortcutAccessList(String linkId, Map<String, String[]> permissions) throws RepositoryException {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      ExtendedNode link = (ExtendedNode) getSystemNode(systemProvider, linkId);
+      if (link.canAddMixin(NodeTypeConstants.EXO_PRIVILEGEABLE)) {
+        link.addMixin(NodeTypeConstants.EXO_PRIVILEGEABLE);
+      }
+      link.setPermissions(permissions);
+      link.getSession().save();
+    } catch (RepositoryException | RuntimeException e) {
+      removeShortcut(linkId);
+      throw e;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * Removes a link whose access list could not be written, through a fresh
+   * system session: the session whose save failed still holds its changes.
+   */
+  private void removeShortcut(String linkId) {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      Node link = getSystemNode(systemProvider, linkId);
+      Session systemSession = link.getSession();
+      link.remove();
+      systemSession.save();
+    } catch (Exception e) {
+      LOG.error("The shortcut {} has no access list of its own and could not be removed", linkId, e);
+    } finally {
+      systemProvider.close();
     }
   }
 
@@ -4442,6 +4565,16 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     return ((ExtendedSession) systemSession).getNodeByIdentifier(nodeId);
   }
 
+  /**
+   * The user's rights on a node, as a folder's breadcrumb carries them, each
+   * entry matched as the repository matches it
+   * ({@link JCRDocumentsUtil#matchesAclEntry}): canAccess, canEdit (add_node or
+   * set_property), canDelete, and canAdd, the add right
+   * ({@link JCRDocumentsUtil#canAdd}). On a node of the user's own personal
+   * folder that the user owns, every key is true, as the repository grants it
+   * there (D-33), but canAdd on a node that is not a folder, and on a
+   * shortcut, which keeps what its entries give.
+   */
   public Map<String, Boolean> countNodeAccessList(Node node, Identity aclIdentity) throws RepositoryException {
 
     Map<String, Boolean> keyValuePermission = new HashMap<>();
@@ -4450,34 +4583,31 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     boolean canAccess = false;
     boolean canEdit = false;
     boolean canDelete = false;
-    String userId = aclIdentity.getUserId();
+    boolean canAdd;
     try {
       ExtendedNode extendedNode = (ExtendedNode) node;
-      AccessControlList acl = extendedNode.getACL();
-      if (isAclOwner(node, acl, userId)) {
-        canAccess = true;
-        canEdit = true;
-        canDelete = true;
-      }
-      List<AccessControlEntry> permsList = acl.getPermissionEntries();
+      List<AccessControlEntry> permsList = extendedNode.getACL().getPermissionEntries();
       for (AccessControlEntry accessControlEntry : permsList) {
-        String nodeAclIdentity = accessControlEntry.getIdentity();
+        if (!JCRDocumentsUtil.matchesAclEntry(accessControlEntry.getIdentity(), aclIdentity)) {
+          continue;
+        }
+        String permission = accessControlEntry.getPermission();
         MembershipEntry membershipEntry = accessControlEntry.getMembershipEntry();
-        if (StringUtils.equals(nodeAclIdentity, userId)
-            || StringUtils.equals(IdentityConstants.ANY, nodeAclIdentity)
-            || (membershipEntry != null && aclIdentity.isMemberOf(membershipEntry))) {
-          canEdit = canEdit || accessControlEntry.getPermission().contains(PermissionType.ADD_NODE)
-                    || accessControlEntry.getPermission()
-                                         .contains(PermissionType.SET_PROPERTY);
-          canDelete = canDelete || accessControlEntry.getPermission().contains(PermissionType.REMOVE);
-          canAccess = canAccess || accessControlEntry.getPermission().contains(PermissionType.READ);
-        }
-        if (StringUtils.equals(nodeAclIdentity, userId)
-            || (membershipEntry != null && aclIdentity.isMemberOf(membershipEntry)
-                && !StringUtils.equals(membershipEntry.toString(), GROUP_ADMINISTRATORS))) {
-          canAccess = true;
-        }
+        canEdit = canEdit || permission.contains(PermissionType.ADD_NODE) || permission.contains(PermissionType.SET_PROPERTY);
+        canDelete = canDelete || permission.contains(PermissionType.REMOVE);
+        // An entry given to "any" grants access only with read, as the repository does; an entry naming
+        // the user, or a membership of a group other than the administrators', grants it by itself
+        canAccess = canAccess || permission.contains(PermissionType.READ)
+            || (membershipEntry == null ? !StringUtils.equals(IdentityConstants.ANY, accessControlEntry.getIdentity())
+                                        : !StringUtils.equals(membershipEntry.toString(), GROUP_ADMINISTRATORS));
       }
+      // A shortcut's owner is whoever created it: its rights are its entries', copied from its target
+      boolean owner = JCRDocumentsUtil.isOwnerInOwnPersonalFolder(node, aclIdentity.getUserId())
+          && !node.isNodeType(NodeTypeConstants.EXO_SYMLINK);
+      canAccess = canAccess || owner;
+      canEdit = canEdit || owner;
+      canDelete = canDelete || owner;
+      canAdd = JCRDocumentsUtil.canAdd(node, aclIdentity);
     } catch (Exception e) {
       throw new IllegalStateException("Error checking access permission for node'" + node.getUUID() + " for user " +
           aclIdentity.getUserId(), e);
@@ -4485,6 +4615,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     keyValuePermission.put("canAccess", canAccess);
     keyValuePermission.put("canEdit", canEdit);
     keyValuePermission.put("canDelete", canDelete);
+    keyValuePermission.put(CAN_ADD, canAdd);
     return keyValuePermission;
   }
 
@@ -5160,15 +5291,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         || SPACE_WRITER_MEMBERSHIP_TYPES.stream().anyMatch(type -> savingIdentity.isMemberOf(spaceGroupId, type))) {
       return false;
     }
-    return permissions.keySet().stream().noneMatch(entryIdentity -> matchesEntry(entryIdentity, savingIdentity));
-  }
-
-  private static boolean matchesEntry(String entryIdentity, Identity identity) {
-    if (IdentityConstants.ANY.equals(entryIdentity)) {
-      return true;
-    }
-    MembershipEntry membershipEntry = MembershipEntry.parse(entryIdentity);
-    return membershipEntry == null ? entryIdentity.equals(identity.getUserId()) : identity.isMemberOf(membershipEntry);
+    return permissions.keySet().stream().noneMatch(entryIdentity -> JCRDocumentsUtil.matchesAclEntry(entryIdentity, savingIdentity));
   }
 
   /**

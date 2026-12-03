@@ -47,6 +47,7 @@
           <documents-no-body
             :query="query"
             :can-add="canAdd"
+            :can-add-to-folder="canAddToCurrentFolder"
             :is-mobile="isMobile" />
         </div>
         <div
@@ -255,7 +256,11 @@ export default {
     },
     canEditCurrentFolder() {
       return this.currentFolder?.accessList?.canEdit;
-    }
+    },
+    canAddToCurrentFolder() {
+      // A folder giving add without edit refuses the add: its controls are shown disabled
+      return this.currentFolder?.accessList?.canAdd !== false;
+    },
   },
   watch: {
     recentViewSelected() {
@@ -1414,6 +1419,8 @@ export default {
                 })
               });
             });
+          } else if (e.status === 403) {
+            this.$root.$emit('show-alert', {type: 'warning', message: this.$t('documents.tooltip.cannotAddToFolder')});
           } else {
             this.$root.$emit('show-alert', {type: 'error', message: this.$t('document.alert.move.error')});
           }
@@ -1768,8 +1775,12 @@ export default {
         this.$documentsUtils.openLink(url,tab ? tab:'_blank');
       }
     },
-    async dragFile(e){     
-      if (this.canAdd) {
+    async dragFile(e){
+      if (this.canAdd && !this.canAddToCurrentFolder) {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          this.$root.$emit('show-alert', {type: 'warning', message: this.$t('documents.tooltip.cannotAddToFolder')});
+        }
+      } else if (this.canAdd) {
         const items = e.dataTransfer.items;
         const filesArray = [];
         const entryPromises = [];
@@ -1787,7 +1798,7 @@ export default {
     },
     startDrag(){
       this.showOverlay = true;
-      if (this.canAdd) {
+      if (this.canAdd && this.canAddToCurrentFolder) {
         this.$root.$emit('show-upload-overlay');
       }
     },
