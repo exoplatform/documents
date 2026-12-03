@@ -31,13 +31,15 @@
               :max-files-count="maxFilesCount"
               :max-files-size="maxFileSize"
               :current-drive="currentDrive"
-              :path-destination-folder="pathDestinationFolder" />
+              :path-destination-folder="pathDestinationFolder"
+              :can-add="destinationCanAdd" />
             <attachments-select-from-drive
               v-if="(entityId && entityType) || !attachToEntity"
               :has-attachments="hasUploadedFiles" />
             <attachment-create-document-input
               v-if="(!entityType && !entityId) || !attachToEntity && displayCreateDocumentInput"
-              :has-attachments="hasUploadedFiles" />
+              :has-attachments="hasUploadedFiles"
+              :can-add="destinationCanAdd" />
           </div>
           <attachments-uploaded-files
             :attachments="attachments"
@@ -213,7 +215,10 @@ export default {
       drawer: false,
       dragging: false,
       dragLeaveTimer: null,
-      dragEl: null
+      dragEl: null,
+      // Whether the user may add to the destination folder (D-37); unknown allows, the server still refuses
+      destinationCanAdd: true,
+      destinationCheckId: 0,
     };
   },
   computed: {
@@ -258,6 +263,10 @@ export default {
     newUploadedFilesInProgress() {
       return this.newUploadedFiles && this.newUploadedFiles.some(file => file.uploadProgress < 100);
     },
+    // The folder the uploads and the new documents land in: the drive and its drive-relative path
+    destinationKey() {
+      return `${this.currentDrive && this.currentDrive.name || ''}|${this.destinationPath()}`;
+    },
     confirmAbortUploadLabels() {
       return {
         title: this.$t('attachment.cancel.upload'),
@@ -292,6 +301,10 @@ export default {
     },
     defaultDrive() {
       this.initDefaultDestinationFolderPath(this.defaultFolder);
+    },
+    // The default destination and the one the user picks both change the drive or the path
+    destinationKey() {
+      this.readDestinationCanAdd();
     },
   },
   created() {
@@ -396,6 +409,11 @@ export default {
         return;
       }
       event.preventDefault();
+      if (!this.destinationCanAdd) {
+        // no drop overlay, and the browser refuses the drop
+        event.dataTransfer.dropEffect = 'none';
+        return;
+      }
       event.dataTransfer.dropEffect = 'copy';
       this.dragging = true;
       window.clearTimeout(this.dragLeaveTimer);
@@ -440,6 +458,8 @@ export default {
         this.openSelectFromDrivesDrawer();
       });
       this.$refs.attachmentsAppDrawer.open();
+      // read again on each opening: the destination's rights may have changed since the last one
+      this.readDestinationCanAdd();
       this.$root.$emit('attachments-app-drawer-opened');
       // Bind drag & drop once the drawer body is rendered in the DOM.
       this.$nextTick(() => this.attachDragListeners());
@@ -788,6 +808,69 @@ export default {
         };
         document.dispatchEvent(new CustomEvent('exo-statistic-message', {detail: fileAnalytics}));
       }
+    },
+    // The destination's path under the drive root ('' or '/' for the root)
+    destinationPath() {
+      let path = this.pathDestinationFolder;
+      if (path && typeof path === 'object') {
+        path = path.path;
+      }
+      return typeof path === 'string' ? path : '';
+    },
+    // Reads whether the user may add to the destination folder (D-37), from its breadcrumb, whose last item carries
+    // accessList.canAdd. The upload creates a missing folder of the path in the existing folder above it
+    // (ManageDocumentService#getNode in ecms), so for a folder that does not exist yet, the nearest existing one
+    // above it decides. An owner this drawer cannot resolve, a failed request or an older server allows: the
+    // server still refuses the add.
+    readDestinationCanAdd() {
+      const checkId = ++this.destinationCheckId;
+      this.destinationCanAdd = true;
+      const path = this.destinationPath();
+      if (path.startsWith('DRIVE_ROOT_NODE')) {
+        // stored above the space's Documents folder, which the breadcrumb does not reach
+        return;
+      }
+      return this.getDestinationOwnerId()
+        .then(ownerId => ownerId && this.readFolderCanAdd(ownerId, path.split('/').filter(name => name)))
+        .then(canAdd => {
+          if (checkId === this.destinationCheckId) {
+            this.destinationCanAdd = canAdd !== false;
+          }
+        })
+        .catch(() => {
+          if (checkId === this.destinationCheckId) {
+            this.destinationCanAdd = true;
+          }
+        });
+    },
+    // The breadcrumb of a folder that does not exist answers no item in a personal drive and an error in a space
+    // drive (DocumentFileRest#getBreadcrumb, JCRDocumentFileStorage#getNodeByPath): its parent is read instead
+    readFolderCanAdd(ownerId, folderNames) {
+      return this.$documentFileService.getBreadCrumbs(null, ownerId, folderNames.join('/'))
+        .then(crumbs => {
+          const folder = crumbs && crumbs.length && crumbs[crumbs.length - 1];
+          if (!folder) {
+            throw new Error('Destination folder not found');
+          }
+          return folder.accessList && folder.accessList.canAdd;
+        })
+        .catch(() => (folderNames.length ? this.readFolderCanAdd(ownerId, folderNames.slice(0, -1)) : null));
+    },
+    // The identity owning the destination drive: the user for the personal drive, the space for a space drive
+    // (its legacy name is .spaces.<group suffix>); null for another drive
+    getDestinationOwnerId() {
+      const driveName = this.currentDrive && this.currentDrive.name || '';
+      if (driveName === 'Personal Documents') {
+        return Promise.resolve(eXo.env.portal.userIdentityId);
+      }
+      if (driveName.startsWith('.spaces.')) {
+        const groupSuffix = driveName.substring('.spaces.'.length);
+        if (this.currentSpace && this.currentSpace.identityId && this.currentSpace.groupId === `/spaces/${groupSuffix}`) {
+          return Promise.resolve(this.currentSpace.identityId);
+        }
+        return this.$spaceService.getSpaceByGroupSuffix(groupSuffix).then(space => space && space.identityId);
+      }
+      return Promise.resolve(null);
     },
     isDriveExplorerDrawerClosed() {
       return this.$refs.attachmentsDriveExplorerDrawer.isClosed();
