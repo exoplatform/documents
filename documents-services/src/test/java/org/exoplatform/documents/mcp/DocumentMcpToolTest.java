@@ -3214,12 +3214,10 @@ public class DocumentMcpToolTest {
 
   /**
    * The listed folders and files carry the rights the storage computed for
-   * the user, the owner's being all of them as the repository grants, and a
-   * folder its last change; a document whose rights weren't computed leaves
-   * them unknown rather than false.
+   * the user, and a folder its last change; a document whose rights weren't
+   * computed leaves them unknown rather than false.
    * Mutants: the rights not copied, edit and delete swapped, unknown rights
-   * reported as false, the owner's rights left to the entries, the folder's
-   * date dropped.
+   * reported as false, the folder's date dropped.
    *
    * @throws Exception never
    */
@@ -3230,13 +3228,9 @@ public class DocumentMcpToolTest {
     AbstractNode file = childChangedAt(DOCUMENT_ID, false, 1L);
     file.setAcl(new NodePermission(true, false, true, false, null, null, null, null));
     AbstractNode unknown = childChangedAt("unknown", false, 1L);
-    AbstractNode owned = childChangedAt("owned", true, 1L);
-    owned.setCreatorUserName(USERNAME);
-    owned.setAcl(new NodePermission(true, false, false, false, null, null, null, null));
     when(documentFileService.getFolderChildNodes(any(), anyInt(), anyInt(), anyLong())).thenReturn(List.of(folder,
                                                                                                            file,
-                                                                                                           unknown,
-                                                                                                           owned));
+                                                                                                           unknown));
 
     List<DocumentModel> models;
     // the creator's user card is not what this test checks
@@ -3251,9 +3245,38 @@ public class DocumentMcpToolTest {
     assertEquals(Boolean.TRUE, models.get(1).getCanDelete());
     assertEquals(null, models.get(2).getCanEdit());
     assertEquals(null, models.get(2).getCanDelete());
-    // the repository grants every right to the owner, whatever the entries say
-    assertEquals(Boolean.TRUE, models.get(3).getCanEdit());
-    assertEquals(Boolean.TRUE, models.get(3).getCanDelete());
+  }
+
+  /**
+   * A listed document its creator lists carries the rights the storage
+   * computed, and only those: the repository grants its owner every right in
+   * their own personal folder only (D-33), which the storage computes, so the
+   * creator gets no right the computation refused. Mutant: setPermissions
+   * granting the edit and delete rights whenever the user is the document's
+   * creator.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void listedDocumentsOfTheirCreatorCarryOnlyTheComputedRights() throws Exception {
+    AbstractNode refused = childChangedAt("refused", true, 1L);
+    refused.setCreatorUserName(USERNAME);
+    refused.setAcl(new NodePermission(true, false, false, false, null, null, null, null));
+    AbstractNode granted = childChangedAt("granted", false, 1L);
+    granted.setCreatorUserName(USERNAME);
+    granted.setAcl(new NodePermission(true, true, true, false, null, null, null, null));
+    when(documentFileService.getFolderChildNodes(any(), anyInt(), anyInt(), anyLong())).thenReturn(List.of(refused, granted));
+
+    List<DocumentModel> models;
+    // the creator's user card is not what this test checks
+    try (MockedStatic<io.meeds.mcp.server.tool.util.UserToolUtils> users = Mockito.mockStatic(io.meeds.mcp.server.tool.util.UserToolUtils.class)) {
+      models = documentMcpTool.listFolderChildren(FOLDER_ID, null, null, null);
+    }
+
+    assertEquals(Boolean.FALSE, models.get(0).getCanEdit());
+    assertEquals(Boolean.FALSE, models.get(0).getCanDelete());
+    assertEquals(Boolean.TRUE, models.get(1).getCanEdit());
+    assertEquals(Boolean.TRUE, models.get(1).getCanDelete());
   }
 
   /**
@@ -3470,15 +3493,17 @@ public class DocumentMcpToolTest {
   }
 
   /**
-   * get_document_permissions adds the owner's delete right as a listing
-   * does, so both tell the same about a document the user owns whose entries
-   * grant nothing.
-   * Mutants: the owner's delete right left to the entries.
+   * get_document_permissions takes the delete right from the rights the
+   * storage computed, as a listing does, never from the creator: a document
+   * its creator owns outside their own personal folder, whose computed rights
+   * refuse the delete, answers can_delete false (D-33).
+   * Mutant: the delete right granted whenever the user is the document's
+   * creator.
    *
    * @throws Exception never
    */
   @Test
-  public void getDocumentPermissionsTellsTheOwnersDeleteRightAsAListingDoes() throws Exception {
+  public void getDocumentPermissionsTakesTheDeleteRightFromTheComputedRightsNotTheCreator() throws Exception {
     FileNode file = fileNode(DOCUMENT_ID, "application/pdf");
     file.setCreatorUserName(USERNAME);
     file.setAcl(new NodePermission(true, false, false, false, null, null, null, null));
@@ -3488,6 +3513,11 @@ public class DocumentMcpToolTest {
     org.exoplatform.documents.mcp.model.DocumentPermissionsModel permissions = documentMcpTool.getDocumentPermissions(DOCUMENT_ID);
 
     assertTrue(permissions.isCanEdit());
+    assertEquals(Boolean.FALSE, permissions.getCanDelete());
+
+    file.setAcl(new NodePermission(true, false, true, false, null, null, null, null));
+    permissions = documentMcpTool.getDocumentPermissions(DOCUMENT_ID);
+
     assertEquals(Boolean.TRUE, permissions.getCanDelete());
   }
 

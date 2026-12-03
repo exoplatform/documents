@@ -49,7 +49,7 @@ import javax.jcr.Node;
 import javax.jcr.Property;
 import javax.jcr.RepositoryException;
 import javax.jcr.lock.Lock;
-import javax.xml.namespace.QName;
+import javax.jcr.nodetype.NodeType;
 import javax.jcr.version.Version;
 import javax.xml.namespace.QName;
 
@@ -73,6 +73,7 @@ import org.exoplatform.documents.webdav.model.WebDavItemProperty;
 import org.exoplatform.documents.webdav.model.constant.PropertyConstants;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.AccessManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
 import org.exoplatform.services.jcr.core.ManageableRepository;
@@ -208,6 +209,9 @@ public class WebdavWriteCommandHandlerTest {
     when(session.getItem(PARENT_JCR_PATH + "/" + TECHNICAL_NAME)).thenReturn(node);
 
     when(parentNode.getPath()).thenReturn(PARENT_JCR_PATH);
+    // A write's target parent must be a folder (D-37): the real folder test, on a folder
+    givenFolderType(parentNode);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(any())).thenCallRealMethod();
     when(parentNode.addNode(TECHNICAL_NAME, "nt:file")).thenReturn(node);
     when(parentNode.addNode(TECHNICAL_NAME, "nt:folder")).thenReturn(node);
 
@@ -790,6 +794,164 @@ public class WebdavWriteCommandHandlerTest {
     verify(workspace, never()).copy(anyString(), anyString());
   }
 
+  /**
+   * A move whose target parent gives add_node without set_property is
+   * refused with 403 before anything is written: the name, title and mapping
+   * written after the repository's move would be refused once it committed
+   * (D-37). Mutant: checkCanWriteTarget without its SET_PROPERTY term.
+   */
+  @Test
+  @SneakyThrows
+  public void testMoveIsRefusedBeforeTheTrashWhenTheTargetParentGivesAddNodeWithoutSetProperty() {
+    givenMoveSource();
+    givenExistingTarget();
+    doThrow(new AccessControlException("denied")).when(parentNode).checkPermission(PermissionType.SET_PROPERTY);
+
+    assertStatus(403, () -> handler.move(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true));
+
+    assertTargetUntouched();
+  }
+
+  /**
+   * The copy counterpart of
+   * {@link #testMoveIsRefusedBeforeTheTrashWhenTheTargetParentGivesAddNodeWithoutSetProperty()}.
+   */
+  @Test
+  @SneakyThrows
+  public void testCopyIsRefusedBeforeTheTrashWhenTheTargetParentGivesAddNodeWithoutSetProperty() {
+    givenCopySource();
+    givenExistingTarget();
+    doThrow(new AccessControlException("denied")).when(parentNode).checkPermission(PermissionType.SET_PROPERTY);
+
+    assertStatus(403, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, true));
+
+    assertTargetUntouched();
+    verify(workspace, never()).copy(anyString(), anyString());
+  }
+
+  /**
+   * A move whose target parent is a file, one carrying exo:document
+   * included, is refused with 403 before anything is written, though the
+   * file gives add_node and set_property. Mutant: checkCanWriteTarget without
+   * its isFolder term.
+   */
+  @Test
+  @SneakyThrows
+  public void testMoveIsRefusedBeforeTheTrashWhenTheTargetParentIsADocument() {
+    givenMoveSource();
+    givenExistingTarget();
+    givenPrimaryType(parentNode, "nt:file");
+    when(parentNode.isNodeType("exo:document")).thenReturn(true);
+
+    assertStatus(403, () -> handler.move(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true));
+
+    assertTargetUntouched();
+  }
+
+  /**
+   * The copy counterpart of
+   * {@link #testMoveIsRefusedBeforeTheTrashWhenTheTargetParentIsADocument()}.
+   */
+  @Test
+  @SneakyThrows
+  public void testCopyIsRefusedBeforeTheTrashWhenTheTargetParentIsADocument() {
+    givenCopySource();
+    givenExistingTarget();
+    givenPrimaryType(parentNode, "nt:file");
+    when(parentNode.isNodeType("exo:document")).thenReturn(true);
+
+    assertStatus(403, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, true));
+
+    assertTargetUntouched();
+    verify(workspace, never()).copy(anyString(), anyString());
+  }
+
+  /**
+   * A move into a folder giving add_node and set_property proceeds, both
+   * asked on the target parent.
+   */
+  @Test
+  @SneakyThrows
+  public void testMoveProceedsWhenTheTargetParentGivesAddNodeAndSetProperty() {
+    givenMoveSource();
+    givenExistingTarget();
+
+    assertTrue(allowed(() -> handler.move(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true)));
+
+    verify(parentNode).checkPermission(PermissionType.ADD_NODE);
+    verify(parentNode).checkPermission(PermissionType.SET_PROPERTY);
+    verify(session).move(SOURCE_JCR_PATH, NEW_TARGET_JCR_PATH);
+  }
+
+  /**
+   * A copy into a folder giving add_node and set_property proceeds, both
+   * asked on the target parent.
+   */
+  @Test
+  @SneakyThrows
+  public void testCopyProceedsWhenTheTargetParentGivesAddNodeAndSetProperty() {
+    givenCopySource();
+    givenExistingTarget();
+
+    allowed(() -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, true));
+
+    verify(parentNode).checkPermission(PermissionType.ADD_NODE);
+    verify(parentNode).checkPermission(PermissionType.SET_PROPERTY);
+    assertTargetReplacedThenCopied();
+  }
+
+  /**
+   * A node under another user's folder, in a folder named after the user
+   * holding a Private folder, is not in the user's private space: a list
+   * giving the user no remove keeps it from them (#28). Mutant:
+   * isInUserPrivateSpace reading the private space from the path, its owner
+   * taken from the segment before the first Private segment, so that
+   * /Users/a/Public/c/Private/doc is c's.
+   */
+  @Test
+  @SneakyThrows
+  public void testDeleteDeniedUnderAFolderNamedAfterTheUserInAnotherUsersDrive() {
+    givenRealPrivateSpace("c", "/Users/a/Public/c/Private/doc");
+    doThrow(new AccessControlException("denied")).when(node).checkPermission(PermissionType.REMOVE);
+
+    assertStatus(403, () -> handler.delete(session, JCR_PATH));
+
+    verify(trashStorage, never()).moveToTrash(any(), any());
+  }
+
+  /**
+   * The counterpart: the user's own private drive, in the access manager's
+   * form, lets them delete a node whose list gives them no remove.
+   */
+  @Test
+  @SneakyThrows
+  public void testDeleteAllowedInTheUsersOwnPrivateDriveDespiteMissingAcl() {
+    givenRealPrivateSpace("c", "/Users/c/Private/doc");
+    doThrow(new AccessControlException("denied")).when(node).checkPermission(PermissionType.REMOVE);
+
+    allowed(() -> handler.delete(session, JCR_PATH));
+
+    verify(trashStorage).moveToTrash(eq(node), any(SessionProvider.class));
+  }
+
+  /**
+   * The node at {@link #JCR_PATH} lies at the path, the session is the
+   * user's with a real access manager, and the private space is tested by
+   * the real isInUserPrivateSpace and isInOwnPersonalDrive.
+   */
+  @SneakyThrows
+  private void givenRealPrivateSpace(String userId, String path) {
+    when(session.getUserState()).thenReturn(conversationState);
+    when(session.getUserID()).thenReturn(userId);
+    when(session.getAccessManager()).thenReturn(new AccessManager(null, null) {
+    });
+    when(node.getPath()).thenReturn(path);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isInUserPrivateSpace(node, userId)).thenCallRealMethod();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isInOwnPersonalDrive(node, userId)).thenCallRealMethod();
+    // the users home, for a rule reading the path to find it as the platform configures it
+    JCR_DOCUMENTS_UTIL.when(JCRDocumentsUtil::getUsersPath).thenReturn("/Users");
+  }
+
   @SneakyThrows
   private void givenMoveSource() {
     when(pathCommandHandler.resolveToJcrPath(session, WEBDAV_SOURCE_PATH)).thenReturn(SOURCE_JCR_PATH);
@@ -803,21 +965,34 @@ public class WebdavWriteCommandHandlerTest {
   @SneakyThrows
   private void givenTargetParentAt(String parentPath) {
     when(pathCommandHandler.resolveToJcrPath(session, WEBDAV_PARENT_PATH)).thenReturn(parentPath);
-    givenNodeAt(parentPath, parentPath);
+    givenFolderType(givenNodeAt(parentPath, parentPath));
   }
 
   @SneakyThrows
   private void givenParentSpelledOtherwise() {
     when(pathCommandHandler.resolveToJcrPath(session, WEBDAV_PARENT_PATH + "/.")).thenReturn(PARENT_JCR_PATH + "/.");
     when(pathCommandHandler.resolveToJcrPath(session, WEBDAV_DOT_FILE_PATH)).thenThrow(new WebDavException(404, "missing"));
-    givenNodeAt(PARENT_JCR_PATH + "/.", PARENT_JCR_PATH);
+    givenFolderType(givenNodeAt(PARENT_JCR_PATH + "/.", PARENT_JCR_PATH));
   }
 
   @SneakyThrows
-  private void givenNodeAt(String resolvedPath, String nodePath) {
+  private NodeImpl givenNodeAt(String resolvedPath, String nodePath) {
     NodeImpl resolvedNode = org.mockito.Mockito.mock(NodeImpl.class);
     when(resolvedNode.getPath()).thenReturn(nodePath);
     when(session.getItem(resolvedPath)).thenReturn(resolvedNode);
+    return resolvedNode;
+  }
+
+  @SneakyThrows
+  private static void givenFolderType(Node folder) {
+    givenPrimaryType(folder, "nt:folder");
+  }
+
+  @SneakyThrows
+  private static void givenPrimaryType(Node node, String primaryType) {
+    NodeType nodeType = mock(NodeType.class);
+    when(nodeType.getName()).thenReturn(primaryType);
+    when(node.getPrimaryNodeType()).thenReturn(nodeType);
   }
 
   @Test
@@ -963,5 +1138,25 @@ public class WebdavWriteCommandHandlerTest {
     WebDavException exception = assertThrows(WebDavException.class, runnable);
     assertEquals(status, exception.getHttpError());
     return exception;
+  }
+
+  /**
+   * Runs a call the pin expects to be allowed, a refusal failing the pin's
+   * assertion rather than erroring the test.
+   */
+  private static <T> T allowed(java.util.concurrent.Callable<T> call) {
+    try {
+      return call.call();
+    } catch (Exception e) {
+      throw new AssertionError("refused: " + e, e);
+    }
+  }
+
+  private static void allowed(org.junit.function.ThrowingRunnable call) {
+    try {
+      call.run();
+    } catch (Throwable e) {
+      throw new AssertionError("refused: " + e, e);
+    }
   }
 }

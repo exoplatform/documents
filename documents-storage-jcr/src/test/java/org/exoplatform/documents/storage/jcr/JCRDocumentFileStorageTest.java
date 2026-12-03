@@ -52,6 +52,8 @@ import org.exoplatform.services.jcr.access.AccessManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
 import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
@@ -166,6 +168,12 @@ public class JCRDocumentFileStorageTest {
                                                              bulkStorageActionService,
                                                              documentService,
                                                              null);
+    // The rights the storage computes match the entries, the owner and the add
+    // right as the repository does (D-37): the real rules, the node types they
+    // read stubbed per test
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.matchesAclEntry(any(), any())).thenCallRealMethod();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isOwnerInOwnPersonalFolder(any(), any())).thenCallRealMethod();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.canAdd(any(), any())).thenCallRealMethod();
   }
 
   @Test
@@ -440,14 +448,50 @@ public class JCRDocumentFileStorageTest {
   }
 
   /**
-   * @return a folder node the test user can add a folder to
+   * @return a folder node the test user can add a folder to: add_node and
+   *         set_property, the add right (D-37)
    * @throws Exception never
    */
   private ExtendedNode editableFolder() throws Exception {
     ExtendedNode folder = mock(ExtendedNode.class);
-    AccessControlEntry editEntry = new AccessControlEntry("john", PermissionType.ADD_NODE);
-    lenient().when(folder.getACL()).thenReturn(new AccessControlList("john", Arrays.asList(editEntry)));
+    AccessControlEntry addEntry = new AccessControlEntry("john", PermissionType.ADD_NODE);
+    AccessControlEntry editEntry = new AccessControlEntry("john", PermissionType.SET_PROPERTY);
+    lenient().when(folder.getACL()).thenReturn(new AccessControlList("john", Arrays.asList(addEntry, editEntry)));
     return folder;
+  }
+
+  /**
+   * @param userId the user the entries name
+   * @param permissions the permissions they give
+   * @return a folder whose list gives the user those permissions, the real
+   *         folder test stubbed
+   * @throws Exception never
+   */
+  private static ExtendedNode folderGranting(String userId, String... permissions) throws Exception {
+    return nodeGranting(NodeTypeConstants.NT_FOLDER, userId, permissions);
+  }
+
+  /**
+   * @param primaryType the node's primary type
+   * @param userId the user the entries name
+   * @param permissions the permissions they give
+   * @return a node of that type whose list gives the user those permissions,
+   *         the real folder test stubbed
+   * @throws Exception never
+   */
+  private static ExtendedNode nodeGranting(String primaryType, String userId, String... permissions) throws Exception {
+    ExtendedNode node = mock(ExtendedNode.class);
+    List<AccessControlEntry> entries = new ArrayList<>();
+    for (String permission : permissions) {
+      entries.add(new AccessControlEntry(userId, permission));
+    }
+    when(node.getACL()).thenReturn(new AccessControlList("root", entries));
+    withPrimaryType(node, primaryType);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(any())).thenCallRealMethod();
+    // an add the precheck lets through completes, for a pin to see it rather than a failure further on
+    Node added = mock(Node.class);
+    when(node.addNode(anyString(), anyString())).thenReturn(added);
+    return node;
   }
 
   @Test
@@ -468,9 +512,13 @@ public class JCRDocumentFileStorageTest {
     ExtendedNode folderNode = mock(ExtendedNode.class);
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "1")).thenReturn(folderNode);
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isValidDocumentTitle("Q3 report.docx")).thenReturn(true);
-    // Grant the user edit access so countNodeAccessList reports canEdit=true.
-    AccessControlEntry editEntry = new AccessControlEntry("john", PermissionType.ADD_NODE);
-    when(folderNode.getACL()).thenReturn(new AccessControlList("john", Arrays.asList(editEntry)));
+    // Grant the user the add right so countNodeAccessList reports canAdd=true:
+    // add_node and set_property on a folder (D-37).
+    AccessControlEntry addEntry = new AccessControlEntry("john", PermissionType.ADD_NODE);
+    AccessControlEntry editEntry = new AccessControlEntry("john", PermissionType.SET_PROPERTY);
+    when(folderNode.getACL()).thenReturn(new AccessControlList("john", Arrays.asList(addEntry, editEntry)));
+    withPrimaryType(folderNode, NodeTypeConstants.NT_FOLDER);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(any(Node.class))).thenCallRealMethod();
 
     // A template whose extension carries the leading dot, as onlyoffice stores it.
     NewDocumentTemplate template = mock(NewDocumentTemplate.class);
@@ -1494,6 +1542,15 @@ public class JCRDocumentFileStorageTest {
     SessionProvider sessionProvider = mock(SessionProvider.class);
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService,identity)).thenReturn(sessionProvider);
     when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(userSession);
+    // The destination must be a folder; the link's list is written through a system session
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(any())).thenCallRealMethod();
+    SessionProvider systemProvider = mock(SessionProvider.class);
+    ExtendedSession systemSession = mock(ExtendedSession.class);
+    ExtendedNode systemLink = mock(ExtendedNode.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemProvider);
+    when(systemProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    when(systemSession.getNodeByIdentifier(any())).thenReturn(systemLink);
+    when(systemLink.getSession()).thenReturn(systemSession);
     Throwable exception =
             assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.createShortcut(null, null, "user", null));
     assertEquals("Error while creating a shortcut for document's id " + null + " to destination path" + null, exception.getMessage());
@@ -1508,6 +1565,7 @@ public class JCRDocumentFileStorageTest {
 
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "11111111")).thenReturn(currentNode);
     when((Node) userSession.getItem("/Groups/spaces/test/Documents/test")).thenReturn(rootNode);
+    withPrimaryType(rootNode, NodeTypeConstants.NT_FOLDER);
 
     when(currentNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(false);
     when(currentNode.getName()).thenReturn("test");
@@ -1524,6 +1582,7 @@ public class JCRDocumentFileStorageTest {
     when(nodeType.getName()).thenReturn("nt:file");
     when(((ExtendedNode) currentNode).getIdentifier()).thenReturn("123");
     when(linkNode.canAddMixin(NodeTypeConstants.EXO_PRIVILEGEABLE)).thenReturn(true);
+    when(linkNode.getIdentifier()).thenReturn("linkId");
 
     jcrDocumentFileStorage.createShortcut("11111111", "/Groups/spaces/test/Documents/test", "user", null);
     verify(sessionProvider, times(2)).close();
@@ -2791,6 +2850,9 @@ public class JCRDocumentFileStorageTest {
     when(node.getSession()).thenReturn(session);
     Workspace workspace = mock(Workspace.class);
     when(session.getWorkspace()).thenReturn(workspace);
+    // A destination folder the user may add to (D-37)
+    ExtendedNode destination = folderGranting("user", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    when(session.getItem("destPath")).thenReturn(destination);
     jcrDocumentFileStorage.moveDocument(1L, "123", "destPath", identity, null);
     verify(workspace, times(1)).move("path", "destPath/test.docx");
     verify(node, times(2)).save();
@@ -6136,5 +6198,787 @@ public class JCRDocumentFileStorageTest {
 
     jcrDocumentFileStorage.cancelBulkAction("7", "alice");
     assertEquals(ActionStatus.CANCELED.name(), alicesDownload.getStatus());
+  }
+
+  /**
+   * The add right from add_node and set_property, both from the one
+   * membership the user holds (D-37); the edit right from either.
+   */
+  @Test
+  public void countNodeAccessListGivesTheAddRightFromOneMembership() throws Exception {
+    ExtendedNode folder = nodeGrantingEntries(NodeTypeConstants.NT_FOLDER,
+                                              new AccessControlEntry("member:/spaces/x", PermissionType.ADD_NODE),
+                                              new AccessControlEntry("member:/spaces/x", PermissionType.SET_PROPERTY));
+
+    Map<String, Boolean> rights = jcrDocumentFileStorage.countNodeAccessList(folder, memberOf("john", "/spaces/x"));
+
+    assertEquals(true, rights.get("canAdd"));
+    assertEquals(true, rights.get("canEdit"));
+  }
+
+  /**
+   * add_node and set_property from two memberships, one each, give the add
+   * right, as the repository finds each permission on any entry.
+   */
+  @Test
+  public void countNodeAccessListGivesTheAddRightFromTwoMemberships() throws Exception {
+    ExtendedNode folder = nodeGrantingEntries(NodeTypeConstants.NT_FOLDER,
+                                              new AccessControlEntry("member:/spaces/x", PermissionType.ADD_NODE),
+                                              new AccessControlEntry("member:/spaces/y", PermissionType.SET_PROPERTY));
+
+    Map<String, Boolean> rights = jcrDocumentFileStorage.countNodeAccessList(folder, memberOf("john", "/spaces/x", "/spaces/y"));
+
+    assertEquals(true, rights.get("canAdd"));
+    assertEquals(true, rights.get("canEdit"));
+  }
+
+  /**
+   * add_node alone gives the edit right, and no add right. Mutant:
+   * the canAdd key read from the edit right, or canAdd without its
+   * set_property term.
+   */
+  @Test
+  public void countNodeAccessListGivesNoAddRightFromAddNodeAlone() throws Exception {
+    ExtendedNode folder = nodeGrantingEntries(NodeTypeConstants.NT_FOLDER,
+                                              new AccessControlEntry("member:/spaces/x", PermissionType.READ),
+                                              new AccessControlEntry("member:/spaces/x", PermissionType.ADD_NODE));
+
+    Map<String, Boolean> rights = jcrDocumentFileStorage.countNodeAccessList(folder, memberOf("john", "/spaces/x"));
+
+    assertEquals(false, rights.get("canAdd"));
+    assertEquals(true, rights.get("canEdit"));
+  }
+
+  /**
+   * set_property alone gives the edit right, and no add right.
+   */
+  @Test
+  public void countNodeAccessListGivesNoAddRightFromSetPropertyAlone() throws Exception {
+    ExtendedNode folder = nodeGrantingEntries(NodeTypeConstants.NT_FOLDER,
+                                              new AccessControlEntry("member:/spaces/x", PermissionType.READ),
+                                              new AccessControlEntry("member:/spaces/x", PermissionType.SET_PROPERTY));
+
+    Map<String, Boolean> rights = jcrDocumentFileStorage.countNodeAccessList(folder, memberOf("john", "/spaces/x"));
+
+    assertEquals(false, rights.get("canAdd"));
+    assertEquals(true, rights.get("canEdit"));
+  }
+
+  /**
+   * Neither add_node nor set_property gives neither right.
+   */
+  @Test
+  public void countNodeAccessListGivesNoAddRightFromNeither() throws Exception {
+    ExtendedNode folder = nodeGrantingEntries(NodeTypeConstants.NT_FOLDER,
+                                              new AccessControlEntry("member:/spaces/x", PermissionType.READ));
+
+    Map<String, Boolean> rights = jcrDocumentFileStorage.countNodeAccessList(folder, memberOf("john", "/spaces/x"));
+
+    assertEquals(false, rights.get("canAdd"));
+    assertEquals(false, rights.get("canEdit"));
+    assertEquals(true, rights.get("canAccess"));
+  }
+
+  /**
+   * The entry {@code any} grants every key it gives to every user, and only
+   * those. Mutant: an entry matching a user only when the user's id is
+   * {@code any}.
+   */
+  @Test
+  public void countNodeAccessListMatchesTheAnyEntryForEveryKeyItGrants() throws Exception {
+    ExtendedNode open = nodeGrantingEntries(NodeTypeConstants.NT_FOLDER,
+                                            new AccessControlEntry(IdentityConstants.ANY, PermissionType.READ),
+                                            new AccessControlEntry(IdentityConstants.ANY, PermissionType.ADD_NODE),
+                                            new AccessControlEntry(IdentityConstants.ANY, PermissionType.SET_PROPERTY),
+                                            new AccessControlEntry(IdentityConstants.ANY, PermissionType.REMOVE));
+    ExtendedNode readable = nodeGrantingEntries(NodeTypeConstants.NT_FOLDER,
+                                                new AccessControlEntry(IdentityConstants.ANY, PermissionType.READ));
+    org.exoplatform.services.security.Identity mary = new org.exoplatform.services.security.Identity("mary");
+
+    Map<String, Boolean> rights = jcrDocumentFileStorage.countNodeAccessList(open, mary);
+    assertEquals(true, rights.get("canAccess"));
+    assertEquals(true, rights.get("canEdit"));
+    assertEquals(true, rights.get("canDelete"));
+    assertEquals(true, rights.get("canAdd"));
+
+    rights = jcrDocumentFileStorage.countNodeAccessList(readable, mary);
+    assertEquals(true, rights.get("canAccess"));
+    assertEquals(false, rights.get("canEdit"));
+    assertEquals(false, rights.get("canDelete"));
+    assertEquals(false, rights.get("canAdd"));
+  }
+
+  /**
+   * The owner of a node of their own personal folder gets every key with no
+   * entry naming them (D-33), but the add right on a node that is not a
+   * folder; outside that folder, only what the entries give. Mutant: the
+   * owner rule removed from countNodeAccessList.
+   */
+  @Test
+  public void countNodeAccessListGivesTheOwnerEveryKeyInTheirOwnPersonalFolder() throws Exception {
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(any())).thenCallRealMethod();
+    org.exoplatform.services.security.Identity bob = new org.exoplatform.services.security.Identity("bob");
+    NodeImpl ownFolder = ownedNode("/Users/b___/bo___/bob/Private/f", "bob", NodeTypeConstants.NT_FOLDER);
+    NodeImpl ownFile = ownedNode("/Users/b___/bo___/bob/Private/f.docx", "bob", NodeTypeConstants.NT_FILE);
+    NodeImpl spaceFolder = ownedNode("/Groups/spaces/x/Documents/f", "bob", NodeTypeConstants.NT_FOLDER);
+
+    Map<String, Boolean> rights = jcrDocumentFileStorage.countNodeAccessList(ownFolder, bob);
+    assertEquals(true, rights.get("canAccess"));
+    assertEquals(true, rights.get("canEdit"));
+    assertEquals(true, rights.get("canDelete"));
+    assertEquals(true, rights.get("canAdd"));
+
+    rights = jcrDocumentFileStorage.countNodeAccessList(ownFile, bob);
+    assertEquals(true, rights.get("canAccess"));
+    assertEquals(true, rights.get("canEdit"));
+    assertEquals(true, rights.get("canDelete"));
+    assertEquals(false, rights.get("canAdd"));
+
+    rights = jcrDocumentFileStorage.countNodeAccessList(spaceFolder, bob);
+    assertEquals(false, rights.get("canAccess"));
+    assertEquals(false, rights.get("canEdit"));
+    assertEquals(false, rights.get("canDelete"));
+    assertEquals(false, rights.get("canAdd"));
+  }
+
+  /**
+   * A new folder in a folder giving add_node without set_property is
+   * refused before anything is added; a folder giving both takes it (D-37).
+   * Mutant: createFolder reading the edit right.
+   */
+  @Test
+  public void createFolderByIdNeedsTheAddRight() throws Exception {
+    org.exoplatform.services.security.Identity john = new org.exoplatform.services.security.Identity("john");
+    Session session = folderPathSession(john);
+    ExtendedNode addOnly = folderGranting("john", PermissionType.ADD_NODE);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "addOnly")).thenReturn(addOnly);
+    ExtendedNode writable = folderGranting("john", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "writable")).thenReturn(writable);
+    when(writable.addNode("new", NodeTypeConstants.NT_FOLDER)).thenReturn(mock(Node.class));
+
+    IllegalAccessException refusal = assertThrows(IllegalAccessException.class,
+                                                  () -> jcrDocumentFileStorage.createFolder(0L, "addOnly", null, "New", john));
+    assertEquals("Permission to add folder is missing", refusal.getMessage());
+    verify(addOnly, never()).addNode(anyString(), anyString());
+    verify(addOnly, never()).save();
+
+    allowed(() -> jcrDocumentFileStorage.createFolder(0L, "writable", null, "New", john));
+    verify(writable).addNode("new", NodeTypeConstants.NT_FOLDER);
+    verify(writable).save();
+  }
+
+  /**
+   * The same add right on the folder a path under the folder names.
+   */
+  @Test
+  public void createFolderByPathNeedsTheAddRight() throws Exception {
+    org.exoplatform.services.security.Identity john = new org.exoplatform.services.security.Identity("john");
+    Session session = folderPathSession(john);
+    ExtendedNode root = folderGranting("john", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "1")).thenReturn(root);
+    ExtendedNode addOnly = folderGranting("john", PermissionType.ADD_NODE);
+    when(root.getNode("addOnly")).thenReturn(addOnly);
+    ExtendedNode writable = folderGranting("john", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    when(root.getNode("writable")).thenReturn(writable);
+    when(writable.addNode("new", NodeTypeConstants.NT_FOLDER)).thenReturn(mock(Node.class));
+
+    assertThrows(IllegalAccessException.class, () -> jcrDocumentFileStorage.createFolder(0L, "1", "addOnly", "New", john));
+    verify(addOnly, never()).addNode(anyString(), anyString());
+    verify(root, never()).addNode(anyString(), anyString());
+
+    allowed(() -> jcrDocumentFileStorage.createFolder(0L, "1", "writable", "New", john));
+    verify(writable).addNode("new", NodeTypeConstants.NT_FOLDER);
+  }
+
+  /**
+   * A path whose last node is a folder shortcut names its target, as the
+   * listing by path reads it (the Documents app opened by a URL): the folder
+   * is added there, on the target's add right; a target refusing the add
+   * refuses it, and nothing is added under the link. Mutant: createFolder
+   * without the shortcut's resolution.
+   */
+  @Test
+  public void createFolderByPathThroughAFolderShortcutAddsInItsTarget() throws Exception {
+    org.exoplatform.services.security.Identity john = new org.exoplatform.services.security.Identity("john");
+    Session session = folderPathSession(john);
+    ExtendedNode root = folderGranting("john", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "1")).thenReturn(root);
+    ExtendedNode link = folderShortcutTo("targetId");
+    when(root.getNode("Public")).thenReturn(link);
+    ExtendedNode target = folderGranting("john", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "targetId")).thenReturn(target);
+    when(target.addNode("new", NodeTypeConstants.NT_FOLDER)).thenReturn(mock(Node.class));
+
+    allowed(() -> jcrDocumentFileStorage.createFolder(0L, "1", "Public", "New", john));
+    verify(target).addNode("new", NodeTypeConstants.NT_FOLDER);
+    verify(link, never()).addNode(anyString(), anyString());
+
+    ExtendedNode addOnlyTarget = folderGranting("john", PermissionType.ADD_NODE);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "targetId")).thenReturn(addOnlyTarget);
+
+    assertThrows(IllegalAccessException.class, () -> jcrDocumentFileStorage.createFolder(0L, "1", "Public", "New", john));
+    verify(addOnlyTarget, never()).addNode(anyString(), anyString());
+    verify(link, never()).addNode(anyString(), anyString());
+  }
+
+  /**
+   * The name probe of a new folder reads the folder a path names as
+   * createFolder adds to it: a last folder shortcut's target, whose children
+   * the name must not clash with. Mutant: getNewName without the shortcut's
+   * resolution (the link, holding no child, is probed).
+   */
+  @Test
+  public void getNewNameByPathThroughAFolderShortcutProbesItsTarget() throws Exception {
+    ManageableRepository repository = mock(ManageableRepository.class, RETURNS_DEEP_STUBS);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    when(repository.getConfiguration().getDefaultWorkspaceName()).thenReturn("collaboration");
+    SessionProvider systemProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemProvider);
+    Session systemSession = mock(Session.class);
+    when(systemProvider.getSession("collaboration", repository)).thenReturn(systemSession);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.cleanName(anyString(), anyString())).thenCallRealMethod();
+    ExtendedNode root = folderGranting("john", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "1")).thenReturn(root);
+    ExtendedNode link = folderShortcutTo("targetId");
+    when(root.getNode("Public")).thenReturn(link);
+    ExtendedNode target = folderGranting("john", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "targetId")).thenReturn(target);
+    when(target.hasNode("new")).thenReturn(true);
+
+    assertEquals("New (1)", jcrDocumentFileStorage.getNewName(0L, "1", "Public", "New"));
+    verify(link, never()).hasNode(anyString());
+  }
+
+  /**
+   * @param targetId the target's id
+   * @return a folder shortcut to that target, its own list giving its user
+   *         every write
+   */
+  private static ExtendedNode folderShortcutTo(String targetId) throws Exception {
+    ExtendedNode link = nodeGranting(NodeTypeConstants.EXO_SYMLINK, "john", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    when(link.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    when(link.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(true);
+    Property targetIdProperty = mock(Property.class);
+    when(targetIdProperty.getString()).thenReturn(targetId);
+    when(link.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(targetIdProperty);
+    return link;
+  }
+
+  /**
+   * A destination that is not a folder is refused, nothing added, though its
+   * list gives add_node and set_property: a file, a file carrying
+   * exo:document, a file shortcut and a folder shortcut. Mutant: canAdd's
+   * folder test removed.
+   */
+  @Test
+  public void createFolderRefusesADestinationThatIsNotAFolder() throws Exception {
+    org.exoplatform.services.security.Identity john = new org.exoplatform.services.security.Identity("john");
+    Session session = folderPathSession(john);
+    for (Map.Entry<String, ExtendedNode> destination : nonFolderDestinations("john").entrySet()) {
+      JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, destination.getKey()))
+                        .thenReturn(destination.getValue());
+
+      assertThrows(destination.getKey(),
+                   IllegalAccessException.class,
+                   () -> jcrDocumentFileStorage.createFolder(0L, destination.getKey(), null, "New", john));
+      verify(destination.getValue(), never()).addNode(anyString(), anyString());
+      verify(destination.getValue(), never()).save();
+    }
+  }
+
+  /**
+   * createFolderPath's new folder needs the add right on its parent: refused
+   * on add_node alone and on a destination that is not a folder, nothing
+   * added; taken on both. Mutant: addFolder reading the edit right.
+   */
+  @Test
+  public void createFolderPathNeedsTheAddRight() throws Exception {
+    org.exoplatform.services.security.Identity john = new org.exoplatform.services.security.Identity("john");
+    Session session = folderPathSession(john);
+    Map<String, ExtendedNode> refused = new LinkedHashMap<>(nonFolderDestinations("john"));
+    refused.put("addOnly", folderGranting("john", PermissionType.ADD_NODE));
+    for (Map.Entry<String, ExtendedNode> destination : refused.entrySet()) {
+      JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, destination.getKey()))
+                        .thenReturn(destination.getValue());
+
+      IllegalAccessException refusal = assertThrows(destination.getKey(),
+                                                    IllegalAccessException.class,
+                                                    () -> jcrDocumentFileStorage.createFolderPath(destination.getKey(),
+                                                                                                  List.of("New"),
+                                                                                                  john));
+      assertEquals("Permission to add folder is missing", refusal.getMessage());
+      verify(destination.getValue(), never()).addNode(anyString(), anyString());
+    }
+
+    ExtendedNode writable = folderGranting("john", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "writable")).thenReturn(writable);
+    when(writable.addNode("new", NodeTypeConstants.NT_FOLDER)).thenReturn(mock(Node.class));
+    allowed(() -> jcrDocumentFileStorage.createFolderPath("writable", List.of("New"), john));
+    verify(writable).addNode("new", NodeTypeConstants.NT_FOLDER);
+  }
+
+  /**
+   * A document from a template (the MCP's path 5) needs the add right on its
+   * destination: refused on add_node alone and on a destination that is not a
+   * folder, nothing created; created on both. Mutant: createDocumentFromTemplate
+   * reading the edit right.
+   */
+  @Test
+  public void createDocumentFromTemplateNeedsTheAddRight() throws Exception {
+    org.exoplatform.services.security.Identity john = new org.exoplatform.services.security.Identity("john");
+    Session session = templateSession(john);
+    Map<String, ExtendedNode> refused = new LinkedHashMap<>(nonFolderDestinations("john"));
+    refused.put("addOnly", folderGranting("john", PermissionType.ADD_NODE));
+    for (Map.Entry<String, ExtendedNode> destination : refused.entrySet()) {
+      JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, destination.getKey()))
+                        .thenReturn(destination.getValue());
+
+      IllegalAccessException refusal =
+                                     assertThrows(destination.getKey(),
+                                                  IllegalAccessException.class,
+                                                  () -> jcrDocumentFileStorage.createDocumentFromTemplate(0L,
+                                                                                                          destination.getKey(),
+                                                                                                          null,
+                                                                                                          "Q3.docx",
+                                                                                                          "docx",
+                                                                                                          john));
+      assertEquals("Permission to add document is missing", refusal.getMessage());
+    }
+    verify(documentService, never()).createDocumentFromTemplate(any(), any(), any());
+
+    ExtendedNode writable = folderGranting("john", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "writable")).thenReturn(writable);
+    allowed(() -> jcrDocumentFileStorage.createDocumentFromTemplate(0L, "writable", null, "Q3.docx", "docx", john));
+    verify(documentService).createDocumentFromTemplate(eq(writable), eq("Q3.docx"), any());
+  }
+
+  /**
+   * A move into a folder giving add_node without set_property is refused
+   * with cannot_add_to_folder before anything is written: no stamp on the
+   * source, no move (D-37). Mutant: checkCanMoveInto removed, or moved after
+   * the stamp.
+   */
+  @Test
+  public void moveDocumentIntoAFolderGivingAddNodeAloneIsRefusedBeforeAnythingIsWritten() throws Exception {
+    MoveFixture move = moveFixture(folderGranting("user", PermissionType.ADD_NODE));
+
+    IllegalAccessException refusal = assertThrows(IllegalAccessException.class,
+                                                  () -> jcrDocumentFileStorage.moveDocument(1L, "123", "/dest", move.identity(), null));
+
+    assertEquals("cannot_add_to_folder", refusal.getMessage());
+    assertNothingMoved(move);
+  }
+
+  /**
+   * A move into a destination that is not a folder is refused the same way,
+   * though its list gives add_node and set_property: a file, a file carrying
+   * exo:document, a file shortcut and a folder shortcut. Mutant: canAdd's
+   * folder test removed.
+   */
+  @Test
+  public void moveDocumentIntoADestinationThatIsNotAFolderIsRefusedBeforeAnythingIsWritten() throws Exception {
+    for (Map.Entry<String, ExtendedNode> destination : nonFolderDestinations("user").entrySet()) {
+      MoveFixture move = moveFixture(destination.getValue());
+
+      IllegalAccessException refusal = assertThrows(destination.getKey(),
+                                                    IllegalAccessException.class,
+                                                    () -> jcrDocumentFileStorage.moveDocument(1L,
+                                                                                              "123",
+                                                                                              "/dest",
+                                                                                              move.identity(),
+                                                                                              null));
+      assertEquals(destination.getKey(), "cannot_add_to_folder", refusal.getMessage());
+      assertNothingMoved(move);
+    }
+  }
+
+  /**
+   * A move into a folder giving add_node and set_property moves the source.
+   */
+  @Test
+  public void moveDocumentIntoAFolderGivingTheAddRightMoves() throws Exception {
+    MoveFixture move = moveFixture(folderGranting("user", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY));
+
+    allowed(() -> jcrDocumentFileStorage.moveDocument(1L, "123", "/dest", move.identity(), null));
+
+    verify(move.workspace()).move("/src/test.docx", "/dest/test.docx");
+  }
+
+  /**
+   * The refusal reaches the caller as the IllegalAccessException it is, for
+   * the REST endpoint to answer 403 with its code, never wrapped. Mutant: the
+   * five-argument moveDocument without its IllegalAccessException catch.
+   */
+  @Test
+  public void moveDocumentRethrowsTheRefusalAsIs() throws Exception {
+    MoveFixture move = moveFixture(folderGranting("user", PermissionType.ADD_NODE));
+
+    Exception refusal = assertThrows(Exception.class,
+                                     () -> jcrDocumentFileStorage.moveDocument(1L, "123", "/dest", move.identity(), null));
+
+    assertEquals(IllegalAccessException.class, refusal.getClass());
+    assertEquals("cannot_add_to_folder", refusal.getMessage());
+    verify(move.sessionProvider()).close();
+  }
+
+  /**
+   * A shortcut into a destination that is not a folder is refused with
+   * destination_is_not_a_folder before anything is written: no
+   * mix:referenceable on the source, no link, no save. Mutant: the isFolder
+   * check removed, or moved after the source's mixin.
+   */
+  @Test
+  public void createShortcutIntoADestinationThatIsNotAFolderIsRefusedBeforeAnythingIsWritten() throws Exception {
+    for (Map.Entry<String, ExtendedNode> destination : nonFolderDestinations("user").entrySet()) {
+      ShortcutFixture shortcut = shortcutFixture(destination.getValue());
+
+      IllegalArgumentException refusal = assertThrows(destination.getKey(),
+                                                      IllegalArgumentException.class,
+                                                      () -> jcrDocumentFileStorage.createShortcut("sourceId",
+                                                                                                  "/dest",
+                                                                                                  "user",
+                                                                                                  null));
+      assertEquals(destination.getKey(), "destination_is_not_a_folder", refusal.getMessage());
+      verify(shortcut.source(), never()).addMixin(NodeTypeConstants.MIX_REFERENCEABLE);
+      verify(shortcut.source(), never()).save();
+      verify(destination.getValue(), never()).addNode(anyString(), anyString());
+      verify(destination.getValue(), never()).save();
+      SESSION_PROVIDER.verify(SessionProvider::createSystemProvider, never());
+    }
+  }
+
+  /**
+   * A shortcut in a folder: the link is added in the user's session, then its
+   * list, a copy of the source's entries, is set on the node the system
+   * session reads by the link's id, never on the user's link, and saved.
+   * Mutant: the list set on the user's link.
+   */
+  @Test
+  public void createShortcutWritesTheLinksListThroughASystemSession() throws Exception {
+    ExtendedNode destination = folderGranting("user", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    ShortcutFixture shortcut = shortcutFixture(destination);
+
+    allowed(() -> jcrDocumentFileStorage.createShortcut("sourceId", "/dest", "user", null));
+
+    verify(destination).addNode("report.docx", NodeTypeConstants.EXO_SYMLINK);
+    verify(destination).save();
+    verify(shortcut.link(), never()).setPermissions(any());
+    verify(shortcut.systemLink()).addMixin(NodeTypeConstants.EXO_PRIVILEGEABLE);
+    verify(shortcut.systemLink()).setPermissions(argThat(SOURCE_ENTRIES));
+    verify(shortcut.writeSession()).save();
+    verify(shortcut.removedLink(), never()).remove();
+    verify(shortcut.writeProvider()).close();
+  }
+
+  /**
+   * When the system write of the link's list fails, the link is removed
+   * through a fresh system session and the request fails, so that no link is
+   * left with its folder's list. Mutant: writeShortcutAccessList without its
+   * removal.
+   */
+  @Test
+  public void createShortcutRemovesTheLinkWhenItsListCannotBeWritten() throws Exception {
+    ExtendedNode destination = folderGranting("user", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    ShortcutFixture shortcut = shortcutFixture(destination);
+    doThrow(new javax.jcr.AccessDeniedException("link")).when(shortcut.systemLink()).setPermissions(any());
+
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.createShortcut("sourceId", "/dest", "user", null));
+
+    verify(shortcut.writeSession(), never()).save();
+    verify(shortcut.removedLink()).remove();
+    verify(shortcut.removeSession()).save();
+    verify(shortcut.writeProvider()).close();
+    verify(shortcut.removeProvider()).close();
+  }
+
+  /**
+   * When the removal fails too, the request fails and nothing else is
+   * attempted: the removal is not saved, nor tried again.
+   */
+  @Test
+  public void createShortcutFailsWhenTheLinkCannotBeRemovedEither() throws Exception {
+    ExtendedNode destination = folderGranting("user", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    ShortcutFixture shortcut = shortcutFixture(destination);
+    doThrow(new javax.jcr.AccessDeniedException("link")).when(shortcut.systemLink()).setPermissions(any());
+    doThrow(new RepositoryException("locked")).when(shortcut.removedLink()).remove();
+
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.createShortcut("sourceId", "/dest", "user", null));
+
+    verify(shortcut.removedLink(), times(1)).remove();
+    verify(shortcut.removeSession(), never()).save();
+    verify(shortcut.writeSession(), never()).save();
+    SESSION_PROVIDER.verify(SessionProvider::createSystemProvider, times(2));
+    verify(shortcut.removeProvider()).close();
+  }
+
+  /**
+   * An open folder shortcut's breadcrumb item carries its target's add right
+   * and its target's id: the Documents app adds to it through its target, the
+   * link holding no child. Mutants: the item's add right taken from the link
+   * itself (false here); the target's add right ignored (always true); the
+   * target's id left out.
+   */
+  @Test
+  public void aFolderShortcutsBreadcrumbItemCarriesItsTargetsAddRight() throws Exception {
+    org.exoplatform.services.security.Identity identity = new org.exoplatform.services.security.Identity("user");
+    ManageableRepository repository = mock(ManageableRepository.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    SessionProvider userProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity)).thenReturn(userProvider);
+    Session userSession = mock(Session.class);
+    when(userProvider.getSession("collaboration", repository)).thenReturn(userSession);
+    org.exoplatform.services.jcr.impl.core.NodeImpl link = mock(org.exoplatform.services.jcr.impl.core.NodeImpl.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "linkId")).thenReturn(link);
+    when(link.getIdentifier()).thenReturn("linkId");
+    when(link.getName()).thenReturn("Public");
+    when(link.getPath()).thenReturn("/Users/u___/us___/use___/user/Private/Public");
+    when(link.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    when(link.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(true);
+    Property targetId = mock(Property.class);
+    when(targetId.getString()).thenReturn("targetId");
+    when(link.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(targetId);
+    when(link.getACL()).thenReturn(new AccessControlList("root", List.of(new AccessControlEntry("user", PermissionType.READ))));
+    withPrimaryType(link, NodeTypeConstants.EXO_SYMLINK);
+    ExtendedNode target = folderGranting("user", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "targetId")).thenReturn(target);
+
+    List<org.exoplatform.documents.model.BreadCrumbItem> crumbs = jcrDocumentFileStorage.getBreadcrumb(0, "linkId", null, identity);
+
+    assertEquals("linkId", crumbs.get(0).getId());
+    assertEquals(Boolean.TRUE, crumbs.get(0).getAccessList().get("canAdd"));
+    // the app opens the shortcut through its target, as from a listed shortcut
+    assertEquals("targetId", crumbs.get(0).getSourceID());
+
+    when(target.getACL()).thenReturn(new AccessControlList("root", List.of(new AccessControlEntry("user", PermissionType.ADD_NODE))));
+
+    crumbs = jcrDocumentFileStorage.getBreadcrumb(0, "linkId", null, identity);
+
+    assertEquals("linkId", crumbs.get(0).getId());
+    assertEquals(Boolean.FALSE, crumbs.get(0).getAccessList().get("canAdd"));
+  }
+
+  /** The source's entries, as the link's list copies them: mary read and set_property, the space read */
+  private static final org.mockito.ArgumentMatcher<Map<String, String[]>> SOURCE_ENTRIES =
+                                                                                     map -> map != null && map.size() == 2
+                                                                                         && Arrays.equals(new String[] {
+                                                                                             PermissionType.READ,
+                                                                                             PermissionType.SET_PROPERTY },
+                                                                                                          map.get("mary"))
+                                                                                         && Arrays.equals(new String[] {
+                                                                                             PermissionType.READ },
+                                                                                                          map.get("*:/spaces/x"));
+
+  private record MoveFixture(org.exoplatform.services.security.Identity identity,
+                             Session session,
+                             SessionProvider sessionProvider,
+                             Node source,
+                             Workspace workspace) {
+  }
+
+  /**
+   * @param destination the node at /dest
+   * @return a move of the user's test.docx, at /src, to /dest
+   */
+  private MoveFixture moveFixture(Node destination) throws Exception {
+    org.exoplatform.services.security.Identity identity = new org.exoplatform.services.security.Identity("user");
+    ManageableRepository repository = mock(ManageableRepository.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity)).thenReturn(sessionProvider);
+    Session session = mock(Session.class);
+    when(sessionProvider.getSession("collaboration", repository)).thenReturn(session);
+    Node source = mock(Node.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "123")).thenReturn(source);
+    when(source.canAddMixin(NodeTypeConstants.EXO_MODIFY)).thenReturn(true);
+    when(source.getPath()).thenReturn("/src/test.docx");
+    when(source.getName()).thenReturn("test.docx");
+    withPrimaryType(source, NodeTypeConstants.NT_FILE);
+    when(source.getSession()).thenReturn(session);
+    Workspace workspace = mock(Workspace.class);
+    when(session.getWorkspace()).thenReturn(workspace);
+    when(session.getItem("/dest")).thenReturn(destination);
+    return new MoveFixture(identity, session, sessionProvider, source, workspace);
+  }
+
+  private static void assertNothingMoved(MoveFixture move) throws Exception {
+    verify(move.source(), never()).addMixin(anyString());
+    verify(move.source(), never()).setProperty(anyString(), nullable(Calendar.class));
+    verify(move.source(), never()).setProperty(anyString(), nullable(String.class));
+    verify(move.source(), never()).save();
+    verify(move.session(), never()).save();
+    verify(move.workspace(), never()).move(anyString(), anyString());
+  }
+
+  private record ShortcutFixture(ExtendedNode source,
+                                 ExtendedNode link,
+                                 SessionProvider writeProvider,
+                                 ExtendedSession writeSession,
+                                 ExtendedNode systemLink,
+                                 SessionProvider removeProvider,
+                                 ExtendedSession removeSession,
+                                 ExtendedNode removedLink) {
+  }
+
+  /**
+   * @param destination the node at /dest
+   * @return a shortcut of the source report.docx, readable by mary and the
+   *         space x, to /dest, the link's list written then removed through two
+   *         system providers
+   */
+  private ShortcutFixture shortcutFixture(Node destination) throws Exception {
+    org.exoplatform.services.security.Identity identity = new org.exoplatform.services.security.Identity("user");
+    when(identityRegistry.getIdentity("user")).thenReturn(identity);
+    ManageableRepository repository = mock(ManageableRepository.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    SessionProvider userProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity)).thenReturn(userProvider);
+    Session userSession = mock(Session.class);
+    when(userProvider.getSession("collaboration", repository)).thenReturn(userSession);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(any())).thenCallRealMethod();
+
+    ExtendedNode source = mock(ExtendedNode.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "sourceId")).thenReturn(source);
+    when(userSession.getItem("/dest")).thenReturn(destination);
+    when(source.getName()).thenReturn("report.docx");
+    when(source.getIdentifier()).thenReturn("sourceId");
+    when(source.canAddMixin(NodeTypeConstants.MIX_REFERENCEABLE)).thenReturn(true);
+    withPrimaryType(source, NodeTypeConstants.NT_FILE);
+    when(source.getACL()).thenReturn(new AccessControlList("mary",
+                                                           List.of(new AccessControlEntry("mary", PermissionType.READ),
+                                                                   new AccessControlEntry("mary", PermissionType.SET_PROPERTY),
+                                                                   new AccessControlEntry("*:/spaces/x", PermissionType.READ))));
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getMimeType(source)).thenReturn("application/pdf");
+    ExtendedNode link = mock(ExtendedNode.class);
+    when(destination.addNode("report.docx", NodeTypeConstants.EXO_SYMLINK)).thenReturn(link);
+    when(link.getIdentifier()).thenReturn("linkId");
+
+    SessionProvider writeProvider = mock(SessionProvider.class);
+    ExtendedSession writeSession = mock(ExtendedSession.class);
+    ExtendedNode systemLink = mock(ExtendedNode.class);
+    when(writeProvider.getSession("collaboration", repository)).thenReturn(writeSession);
+    when(writeSession.getNodeByIdentifier("linkId")).thenReturn(systemLink);
+    when(systemLink.getSession()).thenReturn(writeSession);
+    when(systemLink.canAddMixin(NodeTypeConstants.EXO_PRIVILEGEABLE)).thenReturn(true);
+    SessionProvider removeProvider = mock(SessionProvider.class);
+    ExtendedSession removeSession = mock(ExtendedSession.class);
+    ExtendedNode removedLink = mock(ExtendedNode.class);
+    when(removeProvider.getSession("collaboration", repository)).thenReturn(removeSession);
+    when(removeSession.getNodeByIdentifier("linkId")).thenReturn(removedLink);
+    when(removedLink.getSession()).thenReturn(removeSession);
+    SESSION_PROVIDER.clearInvocations();
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(writeProvider, removeProvider);
+    return new ShortcutFixture(source, link, writeProvider, writeSession, systemLink, removeProvider, removeSession, removedLink);
+  }
+
+  /**
+   * @param userId the user the entries name
+   * @return the four destinations that are not a folder, each giving the user
+   *         add_node and set_property: a file, a file carrying exo:document, a
+   *         file shortcut and a folder shortcut
+   */
+  private static Map<String, ExtendedNode> nonFolderDestinations(String userId) throws Exception {
+    Map<String, ExtendedNode> destinations = new LinkedHashMap<>();
+    destinations.put("file", nodeGranting(NodeTypeConstants.NT_FILE, userId, PermissionType.ADD_NODE, PermissionType.SET_PROPERTY));
+    ExtendedNode document = nodeGranting(NodeTypeConstants.NT_FILE, userId, PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    when(document.isNodeType("exo:document")).thenReturn(true);
+    destinations.put("document", document);
+    destinations.put("fileShortcut", shortcutGranting(NodeTypeConstants.NT_FILE, userId));
+    destinations.put("folderShortcut", shortcutGranting(NodeTypeConstants.NT_FOLDER, userId));
+    return destinations;
+  }
+
+  private static ExtendedNode shortcutGranting(String targetType, String userId) throws Exception {
+    ExtendedNode shortcut = nodeGranting(NodeTypeConstants.EXO_SYMLINK, userId, PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    Property targetTypeProperty = mock(Property.class);
+    when(targetTypeProperty.getString()).thenReturn(targetType);
+    when(shortcut.getProperty(NodeTypeConstants.EXO_PRIMARY_TYPE)).thenReturn(targetTypeProperty);
+    return shortcut;
+  }
+
+  /**
+   * @param primaryType the node's primary type
+   * @param entries its list
+   * @return a node of that type carrying those entries, the real folder test
+   *         stubbed
+   */
+  private static ExtendedNode nodeGrantingEntries(String primaryType, AccessControlEntry... entries) throws Exception {
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(node.getACL()).thenReturn(new AccessControlList("root", new ArrayList<>(List.of(entries))));
+    withPrimaryType(node, primaryType);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(any())).thenCallRealMethod();
+    return node;
+  }
+
+  /**
+   * @return a node of the given owner in the workspace's real access
+   *         manager's session, its only entry naming mary
+   */
+  private static NodeImpl ownedNode(String path, String owner, String primaryType) throws Exception {
+    SessionImpl session = mock(SessionImpl.class);
+    when(session.getAccessManager()).thenReturn(new AccessManager(null, null) {
+    });
+    NodeImpl node = mock(NodeImpl.class);
+    when(node.getSession()).thenReturn(session);
+    when(node.getPath()).thenReturn(path);
+    when(node.getACL()).thenReturn(new AccessControlList(owner,
+                                                         new ArrayList<>(List.of(new AccessControlEntry("mary",
+                                                                                                        PermissionType.READ)))));
+    withPrimaryType(node, primaryType);
+    return node;
+  }
+
+  /**
+   * @return a user holding the membership member of each group
+   */
+  private static org.exoplatform.services.security.Identity memberOf(String userId, String... groups) {
+    return new org.exoplatform.services.security.Identity(userId,
+                                                          Arrays.stream(groups)
+                                                                .map(group -> new MembershipEntry(group, "member"))
+                                                                .toList());
+  }
+
+  /**
+   * @param aclIdentity the user
+   * @return the user's session, a docx template installed and every title
+   *         valid
+   */
+  private Session templateSession(org.exoplatform.services.security.Identity aclIdentity) throws Exception {
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, aclIdentity))
+                      .thenReturn(sessionProvider);
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    Session session = mock(Session.class);
+    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isValidDocumentTitle(anyString())).thenReturn(true);
+    NewDocumentTemplate template = mock(NewDocumentTemplate.class);
+    when(template.getExtension()).thenReturn(".docx");
+    NewDocumentTemplateProvider provider = mock(NewDocumentTemplateProvider.class);
+    when(provider.getTemplates()).thenReturn(List.of(template));
+    when(documentService.getNewDocumentTemplateProviders()).thenReturn(List.of(provider));
+    when(documentService.createDocumentFromTemplate(any(), anyString(), any())).thenReturn(mock(Node.class));
+    return session;
+  }
+
+
+  /**
+   * Runs a call the pin expects to be allowed, a refusal failing the pin's
+   * assertion rather than erroring the test.
+   */
+  private static <T> T allowed(java.util.concurrent.Callable<T> call) {
+    try {
+      return call.call();
+    } catch (Exception e) {
+      throw new AssertionError("refused: " + e, e);
+    }
+  }
+
+  private static void allowed(org.junit.function.ThrowingRunnable call) {
+    try {
+      call.run();
+    } catch (Throwable e) {
+      throw new AssertionError("refused: " + e, e);
+    }
   }
 }

@@ -323,7 +323,11 @@ public interface DocumentFileService {
    * @param authenticatedUserId of the user accessing files
    * @param conflictAction conflict action
    * @throws IllegalAccessException when the user isn't allowed to access
-   *           documents of the designated parentFolderId
+   *           documents of the designated parentFolderId, or may not add to
+   *           the destination (D-37, its canAdd false: a folder whose entries
+   *           do not give the user add_node and set_property and that the user
+   *           does not own in their own personal folder, or a node that is not
+   *           a folder); nothing is written then
    * @throws ObjectNotFoundException when folderId doesn't exist
    * @throws ObjectAlreadyExistsException when file with same name already exists
    *           in the target path
@@ -936,6 +940,10 @@ public interface DocumentFileService {
    * @param conflictAction conflictAction
    * @throws IllegalAccessException
    * @throws ObjectAlreadyExistsException
+   * @throws IllegalArgumentException with the message code
+   *           {@code destination_is_not_a_folder} when the destination is
+   *           not a folder, such as a file, whatever its mixins, or a folder
+   *           shortcut: nothing is written then
    */
   void createShortcut(String documentId, String destPath, String aclIdentity, String conflictAction) throws IllegalAccessException, ObjectAlreadyExistsException;
 
