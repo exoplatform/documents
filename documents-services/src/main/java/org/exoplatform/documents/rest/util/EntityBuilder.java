@@ -354,14 +354,17 @@ public class EntityBuilder {
     // Whether each role of a collaborator grants edit, by collaborator
     Map<String, Map<String, Boolean>> rolesByCollaborator = new HashMap<>();
     List<PermissionEntry> permissions = nodePermission.getPermissions();
-    // JCRDocumentFileStorage#updatePermissions writes the owner (exo:owner, the creator) with
-    // PermissionType.ALL on every save, which the JCR stores as one entry per permission type
-    // (read, add_node, set_property, remove). A creator entry granting edit is that default
-    // and is hidden; a creator holding only "read" was saved as a read collaborator, and is listed.
+    // In its creator's own personal drive, JCRDocumentFileStorage#updatePermissions writes the
+    // creator (exo:owner) with PermissionType.ALL on every save, which the JCR stores as one entry
+    // per permission type (read, add_node, set_property, remove). There, a creator entry granting
+    // edit is that default and is hidden; a creator holding only "read" was saved as a read
+    // collaborator, and is listed. Elsewhere no save writes the creator's entry by default: an
+    // entry naming the creator is an explicit share, listed so that a save keeps it.
     String creatorId = String.valueOf(node.getCreatorId());
-    boolean creatorCanEdit = permissions.stream()
-                                        .anyMatch(permissionEntry -> permissionEntry.getIdentity().getId().equals(creatorId)
-                                            && isEditPermission(permissionEntry.getPermission()));
+    boolean creatorCanEdit = nodePermission.isInCreatorPersonalDrive()
+        && permissions.stream()
+                      .anyMatch(permissionEntry -> permissionEntry.getIdentity().getId().equals(creatorId)
+                          && isEditPermission(permissionEntry.getPermission()));
     for(PermissionEntry permissionEntry : permissions){
       if (creatorCanEdit && permissionEntry.getIdentity().getId().equals(creatorId)) {
         continue;
