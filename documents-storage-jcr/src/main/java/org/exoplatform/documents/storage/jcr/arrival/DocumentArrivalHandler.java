@@ -149,7 +149,11 @@ public class DocumentArrivalHandler {
    * one its verdict was decided from, and decided again when it changed. The
    * nodes are selected once, by the Listing's statement scoped to the restored
    * path, or by a walk when it fails; when that fails too, the restored node
-   * alone is recorded, with the folder the restore landed in.
+   * alone is recorded, with the folder the restore landed in. Two windows
+   * remain, as for any arrival: a change committed between a node's read by
+   * the helper and its write, and a node moved elsewhere in the drive between
+   * the selection and its turn, which is skipped and keeps its creator's
+   * entry, unrecorded.
    */
   void restore(String workspace, String restoredPath, String drive) {
     String restoredId = null;
@@ -393,15 +397,27 @@ public class DocumentArrivalHandler {
   }
 
   List<RestoredNode> select(ExtendedSession session, String restoredPath) throws RepositoryException {
-    String statement = "SELECT * FROM nt:base WHERE jcr:path LIKE '" + restoredPath.replace("'", "''")
-        + "/%' AND jcr:mixinTypes = '" + EXO_PRIVILEGEABLE + "'";
-    NodeIterator iterator = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL).execute().getNodes();
+    NodeIterator iterator = session.getWorkspace()
+                                   .getQueryManager()
+                                   .createQuery(getSelectionStatement(restoredPath), Query.SQL)
+                                   .execute()
+                                   .getNodes();
     List<RestoredNode> nodes = new ArrayList<>();
     while (iterator.hasNext()) {
       ExtendedNode node = (ExtendedNode) iterator.nextNode();
       nodes.add(new RestoredNode(node.getIdentifier(), node.getPath()));
     }
     return nodes;
+  }
+
+  /**
+   * @param restoredPath the restored node's path
+   * @return the Listing's statement selecting the nodes below it that carry
+   *         their own list, each quote of the path doubled
+   */
+  static String getSelectionStatement(String restoredPath) {
+    return "SELECT * FROM nt:base WHERE jcr:path LIKE '" + restoredPath.replace("'", "''") + "/%' AND jcr:mixinTypes = '"
+        + EXO_PRIVILEGEABLE + "'";
   }
 
   private void walk(Node node, List<RestoredNode> nodes) throws RepositoryException {

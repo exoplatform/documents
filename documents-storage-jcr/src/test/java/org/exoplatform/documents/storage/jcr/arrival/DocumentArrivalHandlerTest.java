@@ -57,6 +57,15 @@ import org.exoplatform.services.jcr.config.RepositoryEntry;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.jcr.impl.core.LocationFactory;
+import org.exoplatform.services.jcr.impl.core.NamespaceRegistryImpl;
+import org.exoplatform.services.jcr.impl.core.query.DefaultQueryNodeFactory;
+import org.exoplatform.services.jcr.impl.core.query.LocationStepQueryNode;
+import org.exoplatform.services.jcr.impl.core.query.QueryConstants;
+import org.exoplatform.services.jcr.impl.core.query.QueryRootNode;
+import org.exoplatform.services.jcr.impl.core.query.RelationQueryNode;
+import org.exoplatform.services.jcr.impl.core.query.TraversingQueryNodeVisitor;
+import org.exoplatform.services.jcr.impl.core.query.sql.JCRSQLQueryBuilder;
 import org.exoplatform.social.core.space.model.Space;
 
 /**
@@ -320,12 +329,22 @@ class DocumentArrivalHandlerTest {
    * the entries of its nearest ancestor the space keeps, an arriving ancestor
    * in between passed over, and one with no kept ancestor the landing
    * folder's; a node a wildcard segment selects outside the restored path is
-   * left out. The restored folder carries no list: it is not handled.
+   * left out. The restored folder carries no list: it is not handled. Each
+   * node's list is served as the writes before it left it: an arriving node,
+   * once merged, reads as the space's, so a node below it that took its
+   * ancestors' verdicts from their lists read again would take its entries.
    * Mutants: no sort (a child before its folder), the nearest kept ancestor
-   * replaced by the landing folder, the path filter dropped.
+   * replaced by the landing folder, the path filter dropped, the ancestors'
+   * verdicts decided again at a descendant's turn.
    */
   @Test
   void aRestoreHandlesItsNodesTopDownFromTheirKeptAncestor() throws Exception {
+    outcomes = request -> {
+      if (request.steps().get(0).folderId() != null) {
+        listsById.put(request.nodeId(), KEPT_LIST);
+      }
+      return NodeArrivalOutcome.of(NodeArrivalStatus.WRITTEN, request.expectedList());
+    };
     restoredFolder(false, null);
     restored("kept", RESTORED + "/kept", KEPT_LIST);
     restored("arriving", RESTORED + "/kept/arriving", PERSONAL_LIST);
@@ -563,6 +582,43 @@ class DocumentArrivalHandlerTest {
     assertEquals(List.of(ArrivalFailureRecord.restore("folder", WORKSPACE, DRIVE, null, "landing", null),
                          ArrivalFailureRecord.restore("child", WORKSPACE, DRIVE, null, "landing", "folder")),
                  records);
+  }
+
+  /**
+   * The selection runs under the repository's own JCR-SQL grammar for a path
+   * holding a quote, the quote doubled, the path's segments read as its
+   * steps, the mixin compared by (multi-valued) equality; index usage on a real repository is
+   * not covered here. Mutant: the quote not doubled (the statement does not
+   * parse).
+   */
+  @Test
+  void theSelectionStatementParsesForAPathHoldingAQuote() throws Exception {
+    String statement = DocumentArrivalHandler.getSelectionStatement(DRIVE + "/Documents/it's mine");
+    QueryRootNode root = JCRSQLQueryBuilder.createQuery(statement,
+                                                        new LocationFactory(new NamespaceRegistryImpl()),
+                                                        new DefaultQueryNodeFactory());
+    List<String> steps = new ArrayList<>();
+    List<String> mixins = new ArrayList<>();
+    root.accept(new TraversingQueryNodeVisitor() {
+      @Override
+      public Object visit(LocationStepQueryNode node, Object data) throws RepositoryException {
+        if (node.getNameTest() != null) {
+          steps.add(node.getNameTest().getName());
+        }
+        return super.visit(node, data);
+      }
+
+      @Override
+      public Object visit(RelationQueryNode node, Object data) {
+        if ("mixinTypes".equals(node.getRelativePath().getName().getName())) {
+          assertEquals(QueryConstants.OPERATION_EQ_GENERAL, node.getOperation());
+          mixins.add(node.getStringValue());
+        }
+        return data;
+      }
+    }, null);
+    assertTrue(steps.contains("it's mine"), steps.toString());
+    assertEquals(List.of("exo:privilegeable"), mixins);
   }
 
   // ---------------------------------------------------------------- helpers

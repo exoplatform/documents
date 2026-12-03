@@ -27,15 +27,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
-import java.io.File;
-import java.io.IOException;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.Collections;
-import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -48,10 +42,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import org.exoplatform.container.StandaloneContainer;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
 import org.exoplatform.documents.storage.TrashStorage;
+import org.exoplatform.documents.storage.jcr.JcrAclRepository;
 import org.exoplatform.documents.storage.jcr.TrashStorageImpl;
 import org.exoplatform.documents.storage.jcr.arrival.DocumentArrivalHandler;
 import org.exoplatform.services.cms.BasePath;
@@ -65,7 +59,6 @@ import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ManageableRepository;
-import org.exoplatform.services.jcr.core.nodetype.ExtendedNodeTypeManager;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
@@ -98,18 +91,6 @@ class DocumentMoveRepositoryTest {
 
   private static final String           TRASH_HOME        = "/Trash";
 
-  private static final String           RESTORE_LOCATION  = "<nodeTypes xmlns:nt=\"http://www.jcp.org/jcr/nt/1.0\" "
-      + "xmlns:mix=\"http://www.jcp.org/jcr/mix/1.0\" xmlns:jcr=\"http://www.jcp.org/jcr/1.0\">"
-      + "<nodeType name=\"exo:restoreLocation\" isMixin=\"true\" hasOrderableChildNodes=\"false\" primaryItemName=\"\">"
-      + "<propertyDefinitions>"
-      + "<propertyDefinition name=\"exo:restorePath\" requiredType=\"String\" autoCreated=\"false\" mandatory=\"false\" "
-      + "onParentVersion=\"COPY\" protected=\"false\" multiple=\"false\"><valueConstraints/></propertyDefinition>"
-      + "<propertyDefinition name=\"exo:restoreWorkspace\" requiredType=\"String\" autoCreated=\"false\" mandatory=\"false\" "
-      + "onParentVersion=\"COPY\" protected=\"false\" multiple=\"false\"><valueConstraints/></propertyDefinition>"
-      + "<propertyDefinition name=\"exo:trashId\" requiredType=\"String\" autoCreated=\"false\" mandatory=\"false\" "
-      + "onParentVersion=\"COPY\" protected=\"false\" multiple=\"false\"><valueConstraints/></propertyDefinition>"
-      + "</propertyDefinitions></nodeType></nodeTypes>";
-
   /** The creator of the moved documents, a member of the space */
   private static final Identity         JOHN              = new Identity("john",
                                                                          List.of(new MembershipEntry("/spaces/team", "member")));
@@ -139,14 +120,10 @@ class DocumentMoveRepositoryTest {
 
   @BeforeAll
   static void setUpRepository() throws Exception {
-    repositoryService = startContainer().getComponentInstanceOfType(RepositoryService.class);
-    repository = repositoryService.getDefaultRepository();
-    repositoryService.setCurrentRepositoryName(repository.getConfiguration().getName());
+    repository = JcrAclRepository.start();
+    repositoryService = JcrAclRepository.repositoryService();
     Session session = repository.getSystemSession(WORKSPACE);
     try {
-      ((ExtendedNodeTypeManager) session.getWorkspace().getNodeTypeManager()).registerNodeTypes(new ByteArrayInputStream(RESTORE_LOCATION.getBytes(StandardCharsets.UTF_8)),
-                                                                                              ExtendedNodeTypeManager.IGNORE_IF_EXISTS,
-                                                                                              "text/xml");
       if (!session.itemExists(TRASH_HOME)) {
         session.getRootNode().addNode(TRASH_HOME.substring(1), "nt:folder");
         session.save();
@@ -440,40 +417,6 @@ class DocumentMoveRepositoryTest {
       params.addParameter(valueParam);
     }
     return params;
-  }
-
-  private static StandaloneContainer startContainer() throws Exception {
-    StandaloneContainer.addConfigurationURL(DocumentMoveRepositoryTest.class.getResource("/jcr-acl/configuration.xml").toString());
-    if (System.getProperty("java.security.auth.login.config") == null) {
-      File login = File.createTempFile("login", ".conf");
-      login.deleteOnExit();
-      Files.writeString(login.toPath(), "exo-domain { org.exoplatform.services.security.jaas.DefaultLoginModule required; };");
-      System.setProperty("java.security.auth.login.config", login.getAbsolutePath());
-    }
-    // Only the kernel's and the JCR's own configurations: the test classpath
-    // carries other modules' ones, which need services this test does not start
-    ClassLoader parent = Thread.currentThread().getContextClassLoader();
-    ClassLoader filtering = new ClassLoader(parent) {
-      @Override
-      public Enumeration<URL> getResources(String name) throws IOException {
-        if ("conf/configuration.xml".equals(name) || "conf/portal/configuration.xml".equals(name)) {
-          List<URL> kept = new ArrayList<>();
-          for (URL url : Collections.list(super.getResources(name))) {
-            if (url.toString().contains("exo.kernel.component.common") || url.toString().contains("exo.jcr.component.core")) {
-              kept.add(url);
-            }
-          }
-          return Collections.enumeration(kept);
-        }
-        return super.getResources(name);
-      }
-    };
-    Thread.currentThread().setContextClassLoader(filtering);
-    try {
-      return StandaloneContainer.getInstance();
-    } finally {
-      Thread.currentThread().setContextClassLoader(parent);
-    }
   }
 
 }

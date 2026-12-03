@@ -1337,6 +1337,27 @@ public class WebdavWriteCommandHandlerTest {
   }
 
   /**
+   * A COPY compares the path the repository reports for its source with the
+   * destination's drive, never the resolved one, which may still carry a
+   * '..' segment: a source reached through the drive that climbs out of it
+   * arrives. Mutant: the resolved path compared (no arrival).
+   */
+  @Test
+  @SneakyThrows
+  public void testCopyFromAPathClimbingOutOfTheDriveArrives() {
+    givenCopySource();
+    String climbing = COPY_DRIVE + "/../jcr/folder/source";
+    when(pathCommandHandler.resolveToJcrPath(session, WEBDAV_SOURCE_PATH)).thenReturn(climbing);
+    when(session.getItem(climbing)).thenReturn(sourceNode);
+    when(pathCommandHandler.resolveToJcrPath(session, WEBDAV_FILE_PATH)).thenThrow(new WebDavException(404, "missing"));
+    Space space = givenCopyIntoSpace(true);
+
+    handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false);
+
+    verify(copyArrival).arrive("collaboration", "copyId", space);
+  }
+
+  /**
    * A copy whose folder belongs to no space by its resolution runs no arrival
    * and succeeds. Mutant: the null test dropped.
    */

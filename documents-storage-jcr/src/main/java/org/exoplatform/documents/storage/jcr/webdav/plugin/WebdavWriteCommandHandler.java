@@ -379,7 +379,9 @@ public class WebdavWriteCommandHandler {
     } finally {
       systemProvider.close();
     }
-    if (!handleCopyArrival(workspace.getName(), sourceJcrPath, targetJcrPath, copyId, !replaced, namesWritten)) {
+    // the path the repository reports: the resolved one may still carry segments it normalises, such as '..'
+    String sourcePath = ((Node) session.getItem(sourceJcrPath)).getPath();
+    if (!handleCopyArrival(workspace.getName(), sourcePath, targetJcrPath, copyId, !replaced, namesWritten)) {
       throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_ARRIVAL_FAILED);
     }
   }
