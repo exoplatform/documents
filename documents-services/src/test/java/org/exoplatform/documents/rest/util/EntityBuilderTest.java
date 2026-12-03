@@ -210,21 +210,25 @@ public class EntityBuilderTest {
         node.setCreatorId(42);
         when(publicDocumentAccessService.hasDocumentPublicAccess("fileId")).thenReturn(false);
 
-        // Creator explicitly added as a read-only collaborator: the default owner grant is
-        // always full access, so a read-only entry can only come from an explicit choice
-        // and must show up in the collaborators list.
+        // Creator explicitly added as a read-only collaborator in their own personal drive: the
+        // default owner grant there is always full access, so a read-only entry can only come
+        // from an explicit choice and must show up in the collaborators list.
         PermissionEntry readEntry = new PermissionEntry(creatorIdentity, "read", PermissionRole.ALL.name());
 
         // An editor, whoever they are, gets the row: it is the one the Manage access drawer
         // shows and posts back.
-        node.setAcl(new NodePermission(true, true, false, false, List.of(readEntry), null, null, null));
+        NodePermission readOnly = new NodePermission(true, true, false, false, List.of(readEntry), null, null, null);
+        readOnly.setInCreatorPersonalDrive(true);
+        node.setAcl(readOnly);
         NodePermissionEntity readResult = invokeToNodePermissionEntity(node);
         assertEquals(1, readResult.getCollaborators().size());
         assertEquals("wilhelmine", readResult.getCollaborators().get(0).getIdentity().getRemoteId());
         assertEquals("read", readResult.getCollaborators().get(0).getPermission());
 
         // The creator, who cannot edit, keeps their own row.
-        node.setAcl(new NodePermission(true, false, false, false, List.of(readEntry), null, null, null));
+        NodePermission creatorReadOnly = new NodePermission(true, false, false, false, List.of(readEntry), null, null, null);
+        creatorReadOnly.setInCreatorPersonalDrive(true);
+        node.setAcl(creatorReadOnly);
         NodePermissionEntity creatorResult = invokeToNodePermissionEntity(node,
                                                                           new org.exoplatform.services.security.Identity("wilhelmine"));
         assertEquals(1, creatorResult.getCollaborators().size());
@@ -233,12 +237,14 @@ public class EntityBuilderTest {
     }
 
     /**
-     * The creator's default full access is stored by the JCR as one entry per permission type
-     * ({@code NodeImpl#setPermissions}), {@code read} included: none of these entries may list
-     * the creator as a collaborator, while another user holding the same entries stays listed.
+     * In its creator's own personal drive, the creator's default full access is stored by the
+     * JCR as one entry per permission type ({@code NodeImpl#setPermissions}), {@code read}
+     * included: none of these entries may list the creator as a collaborator, while another user
+     * holding the same entries stays listed. Elsewhere no save writes that default: the same
+     * entries are an explicit share, and the creator is listed with edit, so that a save keeps it.
      */
     @Test
-    public void toNodePermissionEntityHidesCreatorDefaultFullAccessStoredAsOneEntryPerPermission() throws Exception {
+    public void toNodePermissionEntityHidesCreatorFullAccessOnlyInTheCreatorsPersonalDrive() throws Exception {
         Space space = new Space();
         space.setPrettyName("testspace");
         when(spaceService.getSpaceByGroupId("/spaces/testspace")).thenReturn(space);
@@ -263,12 +269,22 @@ public class EntityBuilderTest {
             entries.add(new PermissionEntry(userIdentity, permissionType, PermissionRole.ALL.name()));
           }
         }
-        node.setAcl(new NodePermission(true, true, false, false, entries, null, null, null));
+        NodePermission inCreatorPersonalDrive = new NodePermission(true, true, false, false, entries, null, null, null);
+        inCreatorPersonalDrive.setInCreatorPersonalDrive(true);
+        node.setAcl(inCreatorPersonalDrive);
 
         NodePermissionEntity result = invokeToNodePermissionEntity(node);
         assertEquals(1, result.getCollaborators().size());
         assertEquals("raul", result.getCollaborators().get(0).getIdentity().getRemoteId());
         assertEquals("edit", result.getCollaborators().get(0).getPermission());
+
+        node.setAcl(new NodePermission(true, true, false, false, entries, null, null, null));
+
+        result = invokeToNodePermissionEntity(node);
+        assertEquals(List.of("edit", "edit"),
+                     result.getCollaborators().stream().map(PermissionEntryEntity::getPermission).toList());
+        assertEquals(Set.of("wilhelmine", "raul"),
+                     result.getCollaborators().stream().map(row -> row.getIdentity().getRemoteId()).collect(Collectors.toSet()));
     }
 
     /**

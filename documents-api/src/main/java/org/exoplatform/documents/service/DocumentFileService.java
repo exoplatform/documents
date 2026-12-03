@@ -380,9 +380,11 @@ public interface DocumentFileService {
 
   /**
    * Writes the document's access list and shares it with the identities of
-   * {@code NodePermission#toShare}. The space of the document decides the
-   * whole request before anything is written, for a user who may edit the
-   * document: "Limit Access Management" as {@link #checkCanManageAccess}, then
+   * {@code NodePermission#toShare}, except the user saving it, whom the access
+   * drawer posts back when they are one of its collaborators. The space of the
+   * document decides the whole request before anything is written, for a user
+   * who may edit the document: "Limit Access Management" as
+   * {@link #checkCanManageAccess}, then
    * "Keep documents inside the space", which refuses an identity outside the
    * space, everyone included, that the request adds to the document's stored
    * access list or shares it with. A membership of a group the stored list
