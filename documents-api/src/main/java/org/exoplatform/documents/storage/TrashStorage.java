@@ -32,6 +32,12 @@ public interface TrashStorage {
   public static String FILE_REMOVE_ACTIVITY          = "FileActivityNotify.event.FileRemoved";
 
   /**
+   * The root under which dlp quarantines a document, setting its restore path
+   * as the trash does
+   */
+  public static String QUARANTINE_ROOT               = "/Quarantine";
+
+  /**
    * Move node to trash location
    * @param node Node will be moved to trash
    * @param sessionProvider User session provider which will be used to get session
@@ -106,6 +112,11 @@ public interface TrashStorage {
   public Node getTrashHomeNode();
 
   /**
+   * @return the path of the trash home, as configured: no node is read
+   */
+  String getTrashHomePath();
+
+  /**
    * Get <code>Node</code> in trash folder by trashId
    * @param trashId ID of node will return
    * @return <code>Node</code> in trash folder with thrashId, <code>null</code> if thrashId doesn't exist in trash folder
@@ -139,15 +150,20 @@ public interface TrashStorage {
 
 
   /**
-   * Updates the restore paths of nodes in the trash workspace when a parent folder has been renamed.
+   * Updates the restore paths of the trashed and quarantined nodes that were
+   * taken from below a folder, once that folder has been moved or renamed.
    * <p>
-   * This method searches for all nodes whose {@code exo:restoreWorkspace} property starts with the given
-   * {@code oldPath}, and replaces that prefix with {@code newPath}. This ensures that nodes in the trash
-   * can be restored correctly even after the original folder has been moved or renamed.
+   * This method selects the nodes under the trash home and under
+   * {@link #QUARANTINE_ROOT} whose {@code exo:restorePath} lies below
+   * {@code oldPath}, and replaces that prefix with {@code newPath}, as a
+   * literal: a restore path equal to {@code oldPath} is another node's, and a
+   * sibling folder whose name starts with the moved folder's is not below it.
+   * Through a system session of its own, so that it may run while another
+   * session is saving.
    * </p>
    *
-   * @param oldPath the old path prefix to look for in the {@code exo:restoreWorkspace} property
-   * @param newPath the new path prefix to replace the old path with
+   * @param oldPath the moved folder's old path
+   * @param newPath the moved folder's new path
    * @throws RepositoryException if an error occurs while accessing or updating nodes in the repository
    */
   void updateRestorePath(String oldPath, String newPath) throws RepositoryException;

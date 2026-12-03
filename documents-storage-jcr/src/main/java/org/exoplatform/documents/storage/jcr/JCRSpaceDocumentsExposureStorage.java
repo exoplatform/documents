@@ -71,7 +71,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
                                                               "SELECT * FROM nt:base WHERE jcr:path LIKE '%s/%%' AND jcr:mixinTypes = 'exo:privilegeable'";
 
   /** The root of the documents the DLP quarantines */
-  public static final String         QUARANTINE_ROOT           = "/Quarantine";
+  public static final String         QUARANTINE_ROOT           = TrashStorage.QUARANTINE_ROOT;
 
   private static final Log           LOG                       = ExoLogger.getLogger(JCRSpaceDocumentsExposureStorage.class);
 
