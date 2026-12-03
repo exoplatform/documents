@@ -2400,7 +2400,7 @@ public class DocumentMcpToolTest {
     when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(node);
     when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
 
-    documentMcpTool.shareDocument(DOCUMENT_ID, null, SPACE_ID, false);
+    documentMcpTool.shareDocument(DOCUMENT_ID, null, SPACE_ID, null, false);
 
     verify(documentFileService).updatePermissions(eq(DOCUMENT_ID),
                                                   argThat((NodePermission np) -> np.getPermissions()
@@ -2475,7 +2475,7 @@ public class DocumentMcpToolTest {
 
     try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
       DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
-                                                             () -> documentMcpTool.shareDocument(DOCUMENT_ID, "bob", null, null));
+                                                             () -> documentMcpTool.shareDocument(DOCUMENT_ID, "bob", null, null, null));
 
       assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, refusal.getMessage());
       audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
