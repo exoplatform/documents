@@ -455,8 +455,18 @@ public interface DocumentFileStorage {
   }
 
   /**
-   * Writes the document's access list the request describes.
+   * Writes the document's access list the request describes: each requested
+   * entry; outside a personal drive, the platform administrators with every
+   * right; the document's owner with every right only when the document lies
+   * in the owner's own personal drive, a stored owner entry the request does
+   * not carry being removed elsewhere like any collaborator's; and, in a
+   * space's drive, the saving user with every right when they are a member of
+   * the space, neither its manager, redactor nor publisher, and no entry of the
+   * list matches them.
    *
+   * @param aclIdentity the user who saves, whose memberships decide whether
+   *          the save keeps them among the document's collaborators; the list
+   *          is written in a session acting as the current thread's user
    * @param storedForms requested group memberships, such as
    *          {@code *:/spaces/team}, each mapped to the stored memberships
    *          written in its place, such as {@code member:/spaces/team}, at the
@@ -491,12 +501,14 @@ public interface DocumentFileStorage {
   void shareDocument(String documentId, long destId, Identity aclIdentity, boolean broadcast) throws IllegalAccessException;
 
   /**
-   * Stops the share of a document with given user or space. The call carries no
-   * user, so a document in the trash, or a shortcut to one, is answered as a
-   * missing one, whoever asked: use
-   * {@link #unShareDocument(String, long, Identity)} for a user's action.
+   * Removes the link to the document from the Shared folder of the given user
+   * or space: the link of the document's name that points to it. A link of
+   * that name to another document stays. The call carries no user, so a
+   * document in the trash, or a shortcut to one, is answered as a missing one,
+   * whoever asked: use {@link #unShareDocument(String, long, Identity)} for a
+   * user's action.
    *
-   * @param documentId document id
+   * @param documentId document id, a shortcut's being its target's
    * @param destId target user or space identity id
    */
   void unShareDocument(String documentId, long destId) throws RepositoryException;
@@ -532,19 +544,24 @@ public interface DocumentFileStorage {
   /**
    * Reads, through a system session, what a change of a space document's
    * access is decided on: the access list the document reads, the identities a
-   * save of the requested permissions would write on it, its owner, and the
-   * access list of the space's drive root. It reads whatever the caller's
-   * rights: the caller has checked that the user may edit the document first.
+   * save of the requested permissions by this user would write on it, as
+   * {@link #updatePermissions(String, NodePermission, Identity, Map)} writes
+   * them before the stored forms the caller derives from this read, which can
+   * only add the saving member, and the access list of the space's drive root.
+   * It reads whatever the caller's rights: the caller has checked that the user
+   * may edit the document first.
    *
    * @param documentId the identifier of the document whose access changes; a
    *          symlink's own access list is the one read and written
    * @param space the space the document belongs to
    * @param permissions the permissions a save would write, null when none
+   * @param aclIdentity the user who saves them, whose memberships decide
+   *          whether the save keeps them among the document's collaborators
    * @return the document's stored and requested access
    * @throws IllegalStateException when the document or the drive root cannot
    *           be read: the caller fails closed
    */
-  DocumentAccessChange getAccessChange(String documentId, Space space, NodePermission permissions);
+  DocumentAccessChange getAccessChange(String documentId, Space space, NodePermission permissions, Identity aclIdentity);
 
   default void updateDocumentDescription(long ownerId,
                                          String documentID,
