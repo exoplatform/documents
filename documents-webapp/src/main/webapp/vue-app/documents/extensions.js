@@ -243,7 +243,8 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
   rank: 64,
   parent: 'copyMoveGroup',
   enabled: (file) => {
-    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator);
+    // The duplicate is written in the document's folder: offered only where the user may add to it
+    return file && !file.cloudDriveFolder && file.acl.canEdit && file.acl.parentCanAdd !== false && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator);
   },
   enabledForMultiSelection: () => false,
   componentOptions: {
@@ -627,7 +628,8 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
   rank: 63,
   parent: 'copyMoveGroup',
   enabled: (file) => {
-    return file && file.folder && !file.cloudDriveFolder && file.acl.canEdit;
+    // The copy lands in this folder: its add right decides, canEdit alone on a server that does not send it
+    return file && file.folder && !file.cloudDriveFolder && file.acl.canEdit && file.acl.canAdd !== false;
   },
   enabledForMultiSelection: () => false,
   componentOptions: {

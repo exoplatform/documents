@@ -71,6 +71,19 @@ public class NodePermission {
    */
   private boolean inCreatorPersonalDrive;
 
+  /**
+   * Whether the user may add to the node (D-37): a folder whose entries
+   * matching the user grant add_node and set_property, or one the user owns in
+   * their own personal folder. False on a file and on a folder shortcut.
+   */
+  private boolean canAdd;
+
+  /**
+   * Whether the user may add to the node's parent folder, where a duplicate of
+   * the node is written: false when the user may not read that folder.
+   */
+  private boolean parentCanAdd;
+
   public NodePermission(boolean canAccess,
                         boolean canEdit,
                         boolean canDelete,
@@ -79,7 +92,7 @@ public class NodePermission {
                         Map<Long, String> toShare,
                         Map<Long, String> toNotify,
                         Map<Long, String> toUnShare) {
-    this(canAccess, canEdit, canDelete, isPublic, permissions, toShare, toNotify, toUnShare, true, false, null, false);
+    this(canAccess, canEdit, canDelete, isPublic, permissions, toShare, toNotify, toUnShare, true, false, null, false, false, false);
   }
 
 }

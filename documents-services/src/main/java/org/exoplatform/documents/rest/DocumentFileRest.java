@@ -835,6 +835,10 @@ public class DocumentFileRest implements ResourceContainer {
                                                  .build();
     } catch (ObjectNotFoundException e) {
       return Response.status(HTTPStatus.NOT_FOUND).build();
+    } catch (IllegalAccessException e) {
+      // The destination refuses the add (D-37): the body is the refusal's message code
+      LOG.debug("Document {} cannot be moved to {}", documentID, destPath, e);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessage()).build();
     } catch (Exception ex) {
       LOG.warn("Failed to move Document", ex);
       return Response.status(HTTPStatus.INTERNAL_ERROR).build();
@@ -1267,6 +1271,10 @@ public class DocumentFileRest implements ResourceContainer {
     } catch (ObjectAlreadyExistsException e) {
       LOG.warn("Document with same name already exists", e);
       return Response.status(HTTPStatus.CONFLICT).build();
+    } catch (IllegalArgumentException e) {
+      // A destination that is not a folder: the body is the refusal's message code
+      LOG.debug("Document {} cannot get a shortcut under {}", documentID, destPath, e);
+      return Response.status(Status.BAD_REQUEST).entity(e.getMessage()).build();
     } catch (Exception ex) {
       LOG.warn("Failed to create document shortcut", ex);
       return Response.status(HTTPStatus.INTERNAL_ERROR).build();
