@@ -100,13 +100,27 @@
           class="btn ml-2">
           {{ $t('documents.move.drawer.button.cancel') }}
         </v-btn>
-        <v-btn
-          :disabled="disableButton"
-          @click="changeLocationDocument()"
-          :loading="isLoading"
-          class="btn btn-primary ml-2">
-          {{ submitButton }}
-        </v-btn>
+        <v-tooltip
+          :disabled="destinationCanAdd"
+          content-class="cannotAddToFolderTooltip"
+          top>
+          <template #activator="{ on, attrs }">
+            <div
+              v-bind="attrs"
+              v-on="on"
+              class="d-inline-block">
+              <v-btn
+                id="documentsTreeSelectorSubmit"
+                :disabled="disableButton"
+                @click="changeLocationDocument()"
+                :loading="isLoading"
+                class="btn btn-primary ml-2">
+                {{ submitButton }}
+              </v-btn>
+            </div>
+          </template>
+          <span>{{ $t('documents.tooltip.cannotAddToFolder') }}</span>
+        </v-tooltip>
       </div>
     </template>
   </exo-drawer>
@@ -127,6 +141,8 @@ export default {
     documentsBreadcrumbSource: [],
     destinationFolderPath: '',
     destinationFolderId: null,
+    destinationAccessList: null,
+    destinationIsShortcut: false,
     folder: null,
     currentFolderPath: '',
     spaceDisplayName: eXo.env.portal.spaceDisplayName,
@@ -145,7 +161,12 @@ export default {
       return this.items && this.items.length && [this.items[0].name] || [];
     },
     disableButton() {
-      return !this.space || this.space.displayName === this.spaceDisplayName && this.destinationFolderPath && this.destinationFolderPath === this.currentFolderPath;
+      return !this.space || !this.destinationCanAdd || this.space.displayName === this.spaceDisplayName && this.destinationFolderPath && this.destinationFolderPath === this.currentFolderPath;
+    },
+    // The move and the shortcut write in the destination folder: refused where the user may not add
+    destinationCanAdd() {
+      // a move or a shortcut goes to the destination's path: a folder shortcut's is the link's, which holds no child
+      return this.destinationAccessList?.canAdd !== false && !this.destinationIsShortcut;
     },
     drawerTitle() {
       return this.actionType === 'move' ? this.$t('documents.move.drawer.title', {0: this.file?.name}) : this.$t('documents.shortcut.drawer.title');
@@ -160,10 +181,13 @@ export default {
       this.items = [];
       this.space = data;
       this.groupId = data.groupId;
+      this.destinationAccessList = null;
+      this.destinationIsShortcut = false;
       this.documentsBreadcrumbDestination = [{
         name: 'Documents'
       }];
-      this.retrieveDocumentTree(ownerId);
+      this.retrieveDocumentTree(ownerId)
+        .then(() => this.readRootAccessList(ownerId));
     });
     this.$root.$on('open-document-tree-selector-drawer', (file, actionType, isMultiSelection, showCurrentLocation) => {
       this.actionType = actionType;
@@ -203,6 +227,9 @@ export default {
     },
     open(file) {
       this.file = file;
+      // the destination's add right is read again for this opening
+      this.destinationAccessList = null;
+      this.destinationIsShortcut = false;
       this.retrieveDocumentTree();
       this.space = {
         displayName: this.spaceDisplayName ? this.spaceDisplayName : this.userName,
@@ -233,11 +260,20 @@ export default {
           this.documentsBreadcrumbDestination = breadCrumbs;
           this.destinationFolderId = this.documentsBreadcrumbDestination[this.documentsBreadcrumbDestination.length - 1].id;
           this.destinationFolderPath = this.documentsBreadcrumbDestination[this.documentsBreadcrumbDestination.length - 1].path;
+          const destination = this.documentsBreadcrumbDestination[this.documentsBreadcrumbDestination.length - 1];
+          this.destinationAccessList = destination.accessList;
+          this.destinationIsShortcut = !!destination.symlink;
           return breadCrumbs;
+        })
+        .catch(() => {
+          // an unknown destination right allows: the server still refuses the move
+          this.destinationAccessList = null;
+          this.destinationIsShortcut = false;
+          return [];
         });
     },
     retrieveDocumentTree(ownerId) {
-      this.$documentFileService
+      return this.$documentFileService
         .getFullTreeData(ownerId ? ownerId : this.$root.ownerId).then(data => {
           if (data) {
             this.items = [];
@@ -247,6 +283,20 @@ export default {
             }
           }
         });
+    },
+    // Another space's drive root is the destination until a folder is clicked: its add right is read from its breadcrumb
+    readRootAccessList(ownerId) {
+      const root = this.folder;
+      if (!root?.id) {
+        return;
+      }
+      return this.$documentFileService.getBreadCrumbs(root.id, ownerId)
+        .then(breadCrumbs => {
+          if (this.folder === root && breadCrumbs?.length) {
+            this.destinationAccessList = breadCrumbs[breadCrumbs.length - 1].accessList;
+          }
+        })
+        .catch(() => this.destinationAccessList = null);
     },
     changeLocationDocument() {
       this.isLoading = true;

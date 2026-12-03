@@ -31,6 +31,7 @@ import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
+import org.exoplatform.services.jcr.access.AccessManager;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
@@ -335,6 +336,78 @@ public class JCRDeleteFileStorageTest {
     jcrDeleteFileStorage.deleteDocument(path, "1", false, true, 0, userID, currentOwnerId);
 
     verify(trashStorage, times(1)).moveToTrash(node, sessionProvider);
+  }
+
+  /**
+   * A node under another user's folder, in a folder named after the user
+   * holding a Private folder, is not in the user's private space: a list
+   * giving the user no remove keeps it from them (#28). The private space is
+   * tested by the real isInUserPrivateSpace and isInOwnPersonalDrive, on the
+   * workspace's real access manager. Mutant: isInUserPrivateSpace reading
+   * the private space from the path, its owner taken from the segment before
+   * the first Private segment, so that /Users/a/Public/c/Private/doc is c's.
+   */
+  @Test
+  public void testDeleteDocumentDeniedUnderAFolderNamedAfterTheUserInAnotherUsersDrive() throws Exception {
+    String path = "/Users/a/Public/c/Private/doc";
+    org.exoplatform.services.security.Identity c = new org.exoplatform.services.security.Identity("c");
+    NodeImpl node = nodeRefusingRemoveInARealPrivateSpace(path, c);
+
+    assertThrows(IllegalAccessException.class, () -> jcrDeleteFileStorage.deleteDocument(path, "1", false, true, 0, c, 2));
+
+    verify(trashStorage, never()).moveToTrash(any(), any());
+    verify(node, never()).remove();
+  }
+
+  /**
+   * The counterpart: the user's own private drive, in the access manager's
+   * form, lets them delete a node whose list gives them no remove.
+   */
+  @Test
+  public void testDeleteDocumentAllowedInTheUsersOwnPrivateDriveOfTheAccessManager() throws Exception {
+    String path = "/Users/c/Private/doc";
+    org.exoplatform.services.security.Identity c = new org.exoplatform.services.security.Identity("c");
+    NodeImpl node = nodeRefusingRemoveInARealPrivateSpace(path, c);
+    when(trashStorage.moveToTrash(node, sessionProvider)).thenReturn("999");
+    when(trashStorage.getNodeByTrashId("999")).thenReturn(node);
+    NodeType nodeType = mock(NodeType.class);
+    when(nodeType.getName()).thenReturn(NodeTypeConstants.NT_FILE);
+    when(node.getPrimaryNodeType()).thenReturn(nodeType);
+
+    allowed(() -> jcrDeleteFileStorage.deleteDocument(path, "1", false, true, 0, c, 2));
+
+    verify(trashStorage).moveToTrash(node, sessionProvider);
+  }
+
+  /**
+   * @return the node at the path, in the user's session carrying a real
+   *         access manager, its list giving the user no remove, the private
+   *         space tested by the real rules
+   */
+  private NodeImpl nodeRefusingRemoveInARealPrivateSpace(String path,
+                                                         org.exoplatform.services.security.Identity user) throws Exception {
+    when(sessionProviderService.getSystemSessionProvider(any())).thenReturn(sessionProvider);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    when(repository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryEntry.getDefaultWorkspaceName()).thenReturn("collaboration");
+    ExtendedSession userSession = mock(ExtendedSession.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, user)).thenReturn(sessionProvider);
+    when(sessionProvider.getSession(Mockito.any(), Mockito.any())).thenReturn(userSession);
+    NodeImpl node = mock(NodeImpl.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByPath(userSession, path)).thenReturn(node);
+    when(node.getPath()).thenReturn(path);
+    when(node.isCheckedOut()).thenReturn(true);
+    SessionImpl nodeSession = mock(SessionImpl.class);
+    when(node.getSession()).thenReturn(nodeSession);
+    when(nodeSession.getUserID()).thenReturn(user.getUserId());
+    when(nodeSession.getAccessManager()).thenReturn(new AccessManager(null, null) {
+    });
+    doThrow(new AccessControlException("denied")).when((ExtendedNode) node).checkPermission(anyString());
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isInUserPrivateSpace(node, user.getUserId())).thenCallRealMethod();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isInOwnPersonalDrive(node, user.getUserId())).thenCallRealMethod();
+    // the users home, for a rule reading the path to find it as the platform configures it
+    JCR_DOCUMENTS_UTIL.when(JCRDocumentsUtil::getUsersPath).thenReturn("/Users");
+    return node;
   }
 
   @Test
@@ -728,5 +801,25 @@ public class JCRDeleteFileStorageTest {
 
     verify(jcrDeleteFileStorage, never()).openDeletionSession(any());
     verify(sessionProvider).close();
+  }
+
+  /**
+   * Runs a call the pin expects to be allowed, a refusal failing the pin's
+   * assertion rather than erroring the test.
+   */
+  private static <T> T allowed(java.util.concurrent.Callable<T> call) {
+    try {
+      return call.call();
+    } catch (Exception e) {
+      throw new AssertionError("refused: " + e, e);
+    }
+  }
+
+  private static void allowed(org.junit.function.ThrowingRunnable call) {
+    try {
+      call.run();
+    } catch (Throwable e) {
+      throw new AssertionError("refused: " + e, e);
+    }
   }
 }

@@ -71,6 +71,7 @@
             :data-fileId="folder.id"
             data-isFolder="true"
             :data-canEdit="canEditFile(folder)? 'true': 'false'"
+            :data-canAdd="canAddToFile(folder)? 'true': 'false'"
             class="card-item flex-shrink-0 mb-3 me-3 pa-0"
             role="listitem">
             <documents-folder-card
@@ -95,6 +96,7 @@
             :data-fileId="file.id"
             data-isFolder="false"
             :data-canEdit="canEditFile(file)? 'true': 'false'"
+            :data-canAdd="canAddToFile(file)? 'true': 'false'"
             draggable="true"
             class="card-item flex-shrink-0 mb-3 me-3 pa-0"
             role="listitem">
@@ -248,6 +250,9 @@ export default {
     },
     canEditFile(item) {
       return item?.acl?.canEdit;
+    },
+    canAddToFile(item) {
+      return item?.acl?.canAdd !== false;
     },
   }
 };
