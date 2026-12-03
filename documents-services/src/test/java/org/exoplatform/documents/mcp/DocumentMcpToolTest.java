@@ -2400,7 +2400,7 @@ public class DocumentMcpToolTest {
     when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(node);
     when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
 
-    documentMcpTool.shareDocument(DOCUMENT_ID, null, SPACE_ID, false);
+    documentMcpTool.shareDocument(DOCUMENT_ID, null, SPACE_ID, null, false);
 
     verify(documentFileService).updatePermissions(eq(DOCUMENT_ID),
                                                   argThat((NodePermission np) -> np.getPermissions()
@@ -2426,6 +2426,18 @@ public class DocumentMcpToolTest {
     assertThrows(IllegalArgumentException.class, () -> documentMcpTool.shareDocument(DOCUMENT_ID, null, null, null, null));
     // both recipients
     assertThrows(IllegalArgumentException.class, () -> documentMcpTool.shareDocument(DOCUMENT_ID, "bob", SPACE_ID, null, null));
+    // the user calling the tool, whose name resolves to their own identity whatever its case: a
+    // save never shares with them; one who may only read the document is refused as any reader
+    org.exoplatform.social.core.identity.model.Identity caller =
+                                                                new org.exoplatform.social.core.identity.model.Identity(String.valueOf(USER_IDENTITY_ID));
+    when(identityManager.getOrCreateUserIdentity(USERNAME)).thenReturn(caller);
+    when(identityManager.getOrCreateUserIdentity(USERNAME.toUpperCase())).thenReturn(caller);
+    assertThrows(IllegalAccessException.class, () -> documentMcpTool.shareDocument(DOCUMENT_ID, USERNAME, null, null, null));
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+    assertThrows(IllegalArgumentException.class, () -> documentMcpTool.shareDocument(DOCUMENT_ID, USERNAME, null, null, null));
+    assertThrows(IllegalArgumentException.class,
+                 () -> documentMcpTool.shareDocument(DOCUMENT_ID, USERNAME.toUpperCase(), null, null, null));
+    verify(documentFileService, never()).updatePermissions(anyString(), any(), anyLong());
   }
 
   @Test
@@ -2475,7 +2487,7 @@ public class DocumentMcpToolTest {
 
     try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
       DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
-                                                             () -> documentMcpTool.shareDocument(DOCUMENT_ID, "bob", null, null));
+                                                             () -> documentMcpTool.shareDocument(DOCUMENT_ID, "bob", null, null, null));
 
       assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, refusal.getMessage());
       audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
