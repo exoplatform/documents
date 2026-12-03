@@ -44,7 +44,7 @@
           </p>
           <div class="d-flex flex-row align-center mt-2">
             <v-label>
-              <span class="text-body mr-2">{{ $t('documents.label.owner.display') }}:</span>
+              <span class="text-body mr-2">{{ $t('documents.label.createdBy.display') }}:</span>
             </v-label>
             <exo-user-avatar
               :identity="ownerIdentity"

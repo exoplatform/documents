@@ -198,13 +198,33 @@ class JCRSpaceDocumentsExposureStorageTest {
     queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.ACCESS_LISTS_QUERY, JCRSpaceDocumentsExposureStorage.QUARANTINE_ROOT),
                      List.of(quarantined));
 
-    List<ExposedDocument> documents = storage.getSharedOutsideDocuments(space, Set.of("mary", "root")::contains, Set.of());
+    // the documents' creator is a member of the space
+    List<ExposedDocument> documents = storage.getSharedOutsideDocuments(space, Set.of("mary", "root", "owner")::contains, Set.of());
 
     assertEquals(List.of("shared", "folder", "trashed", "quarantined"), documents.stream().map(ExposedDocument::id).toList());
     assertTrue(documents.get(1).folder());
     assertNull(documents.get(1).mimeType());
     assertFalse(documents.get(0).folder());
     assertEquals("owner", documents.get(0).owner());
+  }
+
+  /**
+   * The document's creator is no entry of its own: an entry naming a creator
+   * who has left the space is outside, one naming a creator who is a member is
+   * inside as a member.
+   */
+  @Test
+  void sharedOutsideListsADocumentWhoseEntryNamesItsCreatorWhoLeftTheSpace() throws Exception {
+    driveRoot("*:/spaces/team");
+    ExtendedNode createdByAFormerMember = node("created", DRIVE_ROOT + "/created.pdf", "nt:file", "owner");
+    accessList(createdByAFormerMember, "manager:/spaces/team", "owner");
+    queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.ACCESS_LISTS_QUERY, DRIVE_ROOT), List.of(createdByAFormerMember));
+    trashHome();
+
+    assertEquals(List.of("created"),
+                 storage.getSharedOutsideDocuments(space, Set.of("mary")::contains, Set.of()).stream().map(ExposedDocument::id).toList());
+    assertEquals(List.of(),
+                 storage.getSharedOutsideDocuments(space, Set.of("mary", "owner")::contains, Set.of()));
   }
 
   @Test
@@ -261,7 +281,7 @@ class JCRSpaceDocumentsExposureStorageTest {
                      List.of(quarantinedEveryoneOnlyGiven));
 
     List<ExposedDocument> documents = storage.getSharedOutsideDocuments(space,
-                                                                        Set.of("mary", "root")::contains,
+                                                                        Set.of("mary", "root", "owner")::contains,
                                                                         Set.of("everyoneOnlyGiven",
                                                                                "everyoneAndPaulGiven",
                                                                                "everyoneFolderGiven",
