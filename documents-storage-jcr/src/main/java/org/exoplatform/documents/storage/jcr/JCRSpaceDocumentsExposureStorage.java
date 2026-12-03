@@ -213,7 +213,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
       if (everyoneIgnored.contains(documentId)) {
         identities = identities.stream().filter(identity -> !IdentityConstants.ANY.equals(identity)).toList();
       }
-      if (classifier.hasOutsideEntry(identities, getOwner(node))) {
+      if (classifier.hasOutsideEntry(identities)) {
         documents.add(toExposedDocument(node, documentId));
       }
     }

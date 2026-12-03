@@ -113,6 +113,9 @@ public class JCRDocumentsUtil {
 
   public static final String                            DOCUMENTS_NODE                = "Documents";
 
+  /** The parent group of every space's group, under which the groups home holds their drives */
+  public static final String                            SPACES_GROUP_PATH             = "/spaces";
+
   private static final String                           JCR_DATASOURCE_NAME           = "jcr";
 
   public static final String                           USER_PRIVATE_ROOT_NODE           = "Private";
@@ -846,6 +849,8 @@ public class JCRDocumentsUtil {
     // isInUserPrivateSpace.
     canDelete = canDelete || isInUserPrivateSpace(node, userId);
     NodePermission nodePermission = new NodePermission(true, canEdit, canDelete, isPublic, permissions, null, null, null);
+    nodePermission.setInCreatorPersonalDrive(node.hasProperty(NodeTypeConstants.EXO_OWNER)
+        && isInOwnPersonalDrive(node, node.getProperty(NodeTypeConstants.EXO_OWNER).getString()));
     setAccessManagementFlags(node, nodePermission, canEdit, userId);
     documentNode.setAcl(nodePermission);
   }
@@ -974,6 +979,57 @@ public class JCRDocumentsUtil {
     }
     String userHomePath = path.substring(0, index);
     return userHomePath.substring(userHomePath.lastIndexOf('/') + 1);
+  }
+
+  /**
+   * Whether the node is the user's own personal drive, the {@code Private}
+   * folder of the user's own personal folder, or lies below it, comparing path
+   * segments, never a string prefix. The personal folder is built by the
+   * access manager of the node's workspace, in the one form it is configured
+   * with, as the repository's owner rule builds it
+   * ({@code AccessManager#getPersonalFolderPath}). Reads only the node's path.
+   *
+   * @param node the node to test
+   * @param userId the user, compared case-sensitively
+   * @return false when the user id is blank, when the node's session exposes
+   *         no access manager, or when the access manager cannot build the
+   *         user's personal folder
+   * @throws RepositoryException when the node's path cannot be read
+   */
+  public static boolean isInOwnPersonalDrive(Node node, String userId) throws RepositoryException {
+    if (node == null || StringUtils.isBlank(userId) || !(node.getSession() instanceof SessionImpl session)) {
+      return false;
+    }
+    String personalFolderPath = session.getAccessManager().getPersonalFolderPath(userId);
+    if (personalFolderPath == null) {
+      return false;
+    }
+    String personalDrivePath = personalFolderPath + "/" + USER_PRIVATE_ROOT_NODE;
+    String path = node.getPath();
+    return path.equals(personalDrivePath) || path.startsWith(personalDrivePath + "/");
+  }
+
+  /**
+   * The group of the space whose drive holds the path, read from the path
+   * alone.
+   *
+   * @param nodeHierarchyCreator the service resolving the groups home
+   * @param path a node's path
+   * @return the space's group, such as {@code /spaces/team}, when the path is a
+   *         space's drive root ({@code <groups home>/spaces/team/Documents}) or
+   *         lies below it; null otherwise
+   */
+  public static String getSpaceDriveGroupId(NodeHierarchyCreator nodeHierarchyCreator, String path) {
+    String spacesPath = getGroupsPath(nodeHierarchyCreator) + SPACES_GROUP_PATH + "/";
+    if (path == null || !path.startsWith(spacesPath)) {
+      return null;
+    }
+    String groupName = StringUtils.substringBefore(path.substring(spacesPath.length()), "/");
+    if (StringUtils.isBlank(groupName)) {
+      return null;
+    }
+    String driveRootPath = spacesPath + groupName + "/" + DOCUMENTS_NODE;
+    return path.equals(driveRootPath) || path.startsWith(driveRootPath + "/") ? SPACES_GROUP_PATH + "/" + groupName : null;
   }
 
   public static Node getIdentityRootNode(SpaceService spaceService,

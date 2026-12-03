@@ -500,10 +500,15 @@ public class DocumentFileServiceTest {
     verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
   }
 
+  /**
+   * The save shares the document with each user it posts, but never with the
+   * user saving it, whom the access drawer lists when they are one of its
+   * collaborators.
+   */
   @Test
   public void testUpdatePermissionsAllowedWhenTheSpaceLetsTheUserManageAccess() throws Exception {
     NodePermission nodePermission = new NodePermission();
-    nodePermission.setToShare(Map.of(1L, "read"));
+    nodePermission.setToShare(Map.of(1L, "edit", 5L, "read"));
     limitAccessManagement("username", true);
     org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("username");
     when(identityRegistry.getIdentity("username")).thenReturn(aclIdentity);
@@ -511,7 +516,8 @@ public class DocumentFileServiceTest {
     documentFileService.updatePermissions("123", nodePermission, 1L);
 
     verify(documentFileStorage).updatePermissions("123", nodePermission, aclIdentity, Map.of());
-    verify(documentFileStorage).shareDocument("123", 1L, aclIdentity, false);
+    verify(documentFileStorage).shareDocument("123", 5L, aclIdentity, false);
+    verify(documentFileStorage, never()).shareDocument(eq("123"), eq(1L), any(), anyBoolean());
   }
 
   @Test
@@ -591,7 +597,7 @@ public class DocumentFileServiceTest {
   public void testUpdatePermissions() throws IllegalAccessException {
     NodePermission nodePermission = new NodePermission();
     Map<Long, String> toShare = new HashMap<>();
-    toShare.put(1L, "read");
+    toShare.put(2L, "read");
     nodePermission.setToShare(toShare);
     org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
     Identity socialIdentity = mock(Identity.class);
@@ -600,14 +606,14 @@ public class DocumentFileServiceTest {
     when(identityManager.getIdentity(1)).thenReturn(socialIdentity);
     documentFileService.updatePermissions("123", nodePermission, 1L);
     verify(documentFileStorage, times(1)).updatePermissions("123", nodePermission, identity, Map.of());
-    verify(documentFileStorage, times(1)).shareDocument("123", 1L, identity, false);
+    verify(documentFileStorage, times(1)).shareDocument("123", 2L, identity, false);
     //
     Map<Long, String> toNotify = new HashMap<>();
-    toNotify.put(1L, "read");
+    toNotify.put(2L, "read");
     nodePermission.setToNotify(toNotify);
     documentFileService.updatePermissions("123", nodePermission, 1L);
     verify(documentFileStorage, atLeast(1)).updatePermissions("123", nodePermission, identity, Map.of());
-    verify(documentFileStorage, atLeast(1)).shareDocument("123", 1L, identity, true);
+    verify(documentFileStorage, atLeast(1)).shareDocument("123", 2L, identity, true);
 
   }
 
@@ -1297,6 +1303,18 @@ public class DocumentFileServiceTest {
   }
 
   /**
+   * The document's creator is inside only as a member: an entry giving the
+   * document back to its creator once they have left the space is a share
+   * outside it.
+   */
+  @Test
+  public void testUpdatePermissionsRefusedWhenItSharesWithTheFormerMemberWhoCreatedTheDocument() throws Exception {
+    SpaceSecurityService spaceSecurityService = assertSharingRefused(Set.of(ADMINISTRATORS, TEAM_MEMBERS),
+                                                                     Set.of(ADMINISTRATORS, TEAM_MEMBERS, OWNER));
+    verify(spaceSecurityService).getCommittedMembers(7L, Set.of(OWNER));
+  }
+
+  /**
    * Nobody is exempt: the space's manager, who is also a platform
    * administrator, is refused as any member is.
    */
@@ -1405,7 +1423,7 @@ public class DocumentFileServiceTest {
     NodePermission nodePermission = request();
     documentFileService.updatePermissions("123", nodePermission, 1L);
 
-    verify(documentFileStorage, never()).getAccessChange(anyString(), any(), any());
+    verify(documentFileStorage, never()).getAccessChange(anyString(), any(), any(), any());
     verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), any());
   }
 
@@ -1424,7 +1442,7 @@ public class DocumentFileServiceTest {
   @Test
   public void testUpdatePermissionsWritesNothingWhenTheStoredAccessCannotBeRead() throws Exception {
     keepDocumentsInside(Set.of(OWNER), Set.of(OWNER));
-    when(documentFileStorage.getAccessChange(anyString(), any(), any())).thenThrow(new IllegalStateException("unreadable"));
+    when(documentFileStorage.getAccessChange(anyString(), any(), any(), any())).thenThrow(new IllegalStateException("unreadable"));
 
     assertThrows(IllegalStateException.class, () -> documentFileService.updatePermissions("123", request(), 1L));
 
@@ -1441,7 +1459,7 @@ public class DocumentFileServiceTest {
 
     assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, refusal.getMessageCode());
     assertEquals(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION, refusal.getAction());
-    verify(documentFileStorage).getAccessChange(eq("123"), any(), isNull());
+    verify(documentFileStorage).getAccessChange(eq("123"), any(), isNull(), isNull());
     verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
   }
 
@@ -1571,7 +1589,7 @@ public class DocumentFileServiceTest {
     assertThrows(IllegalAccessException.class, () -> documentFileService.shareDocument("123", 5L, 1L, false));
     assertThrows(IllegalAccessException.class, () -> documentFileService.shareDocument("123", 404L, 1L, false));
 
-    verify(documentFileStorage, never()).getAccessChange(anyString(), any(), any());
+    verify(documentFileStorage, never()).getAccessChange(anyString(), any(), any(), any());
     verify(documentFileStorage, never()).getDocumentSpace(anyString());
     verify(spaceSecurityService, never()).getSettings(anyLong());
     verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
@@ -1854,7 +1872,7 @@ public class DocumentFileServiceTest {
     assertEquals(7L, refusal.getSpaceId());
     assertEquals("123", refusal.getDocumentId());
     assertEquals(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION, refusal.getAction());
-    verify(documentFileStorage).getAccessChange("123", space, nodePermission);
+    verify(documentFileStorage).getAccessChange(eq("123"), eq(space), eq(nodePermission), argThat(saver -> "username".equals(saver.getUserId())));
     verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
     verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
     return spaceSecurityService;
@@ -1864,7 +1882,7 @@ public class DocumentFileServiceTest {
    * Document 123 lies in space 7 (group /spaces/team), whose committed
    * settings keep its documents inside and let the user manage access. Its
    * stored access list is the given one, a save of the request writes the
-   * given identities, its owner is "owner", its space's drive root holds the
+   * given identities, its space's drive root holds the
    * space's members and the platform administrators, and "member" is the one
    * enabled member among the users asked for.
    */
@@ -1888,11 +1906,10 @@ public class DocumentFileServiceTest {
       Collection<String> usernames = invocation.getArgument(1);
       return usernames.contains("member") ? Set.of("member") : Set.of();
     });
-    when(documentFileStorage.getAccessChange(eq("123"), eq(space), any())).thenReturn(new DocumentAccessChange(storedIdentities,
-                                                                                                              requestedIdentities,
-                                                                                                              OWNER,
-                                                                                                              Set.of(TEAM_MEMBERS,
-                                                                                                                     ADMINISTRATORS)));
+    when(documentFileStorage.getAccessChange(eq("123"), eq(space), any(), any())).thenReturn(new DocumentAccessChange(storedIdentities,
+                                                                                                                     requestedIdentities,
+                                                                                                                     Set.of(TEAM_MEMBERS,
+                                                                                                                            ADMINISTRATORS)));
     documentFileService = spy(documentFileService);
     doReturn(spaceSecurityService).when(documentFileService).getSpaceSecurityService();
     return spaceSecurityService;
