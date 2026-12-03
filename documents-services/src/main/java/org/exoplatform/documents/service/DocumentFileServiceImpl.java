@@ -557,18 +557,24 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     Collection<Long> destinationIds = nodePermissionEntity.getToShare() == null ? List.of()
                                                                                 : nodePermissionEntity.getToShare().keySet();
     Map<String, Set<String>> storedForms = new HashMap<>();
+    org.exoplatform.services.security.Identity aclIdentity = getAclUserIdentity(authenticatedUserId);
     checkCanChangeAccess(documentId,
                          authenticatedUserId,
                          DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
                          (space, settings) -> refuseOutsideShare(documentId,
                                                                  nodePermissionEntity,
+                                                                 aclIdentity,
                                                                  destinationIds,
                                                                  space,
                                                                  settings,
                                                                  storedForms));
-    org.exoplatform.services.security.Identity aclIdentity = getAclUserIdentity(authenticatedUserId);
     documentFileStorage.updatePermissions(documentId, nodePermissionEntity, aclIdentity, storedForms);
     nodePermissionEntity.getToShare().keySet().forEach(destId-> {
+      if (destId == authenticatedUserId) {
+        // A save never shares the document with the user saving it: the access drawer
+        // posts back every user it lists, the saver kept as a collaborator included
+        return;
+      }
       try {
         boolean notifyMember = nodePermissionEntity.getToNotify() != null && nodePermissionEntity.getToNotify().containsKey(destId);
         documentFileStorage.shareDocument(documentId, destId, aclIdentity, notifyMember);
@@ -593,7 +599,7 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     checkCanChangeAccess(documentId,
                          authenticatedUserId,
                          DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
-                         (space, settings) -> refuseOutsideShare(documentId, null, List.of(destId), space, settings, new HashMap<>()));
+                         (space, settings) -> refuseOutsideShare(documentId, null, null, List.of(destId), space, settings, new HashMap<>()));
     documentFileStorage.shareDocument(documentId, destId, getAclUserIdentity(authenticatedUserId), notifyMember );
   }
 
@@ -720,12 +726,15 @@ public class DocumentFileServiceImpl implements DocumentFileService {
    * is unchanged, and is written back in its stored form; a role it does not
    * give that group adds its memberships.
    *
+   * @param aclIdentity the user who saves the requested permissions, null when
+   *          none are requested
    * @param storedForms filled with the stored form of each requested membership
    *          of an unchanged role, which the save writes in its place
    * @return the refusal's code, null when the change adds nothing outside
    */
   private String refuseOutsideShare(String documentId,
                                     NodePermission permissions,
+                                    org.exoplatform.services.security.Identity aclIdentity,
                                     Collection<Long> destinationIds,
                                     Space space,
                                     SpaceSecuritySettings settings,
@@ -734,7 +743,7 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     if (!securityService.isDocumentsKeptInside(settings)) {
       return null;
     }
-    DocumentAccessChange accessChange = documentFileStorage.getAccessChange(documentId, space, permissions);
+    DocumentAccessChange accessChange = documentFileStorage.getAccessChange(documentId, space, permissions, aclIdentity);
     Set<String> storedIdentities = accessChange.storedIdentities();
     Set<String> addedIdentities = new HashSet<>(accessChange.requestedIdentities());
     addedIdentities.removeAll(storedIdentities);
@@ -759,7 +768,6 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     SpaceAccessClassifier classifier = new SpaceAccessClassifier(space.getGroupId(),
                                                                  members::contains,
                                                                  accessChange.driveRootIdentities());
-    String owner = accessChange.owner();
     requestedMembershipsByGroup.forEach((group, requestedMemberships) -> {
       Set<String> storedMemberships = getStoredMemberships(storedIdentities, group);
       if (storedMemberships.contains(SPACE_GROUP_MEMBERSHIP_PREFIX + group)) {
@@ -773,13 +781,13 @@ public class DocumentFileServiceImpl implements DocumentFileService {
         Set<String> storedPart = storedByRole.get(role);
         if (storedPart != null
             && requestedPart.stream().anyMatch(membership -> addedIdentities.contains(membership)
-                && classifier.isOutside(membership, owner))) {
+                && classifier.isOutside(membership))) {
           addedIdentities.removeAll(requestedPart);
           requestedPart.forEach(membership -> storedForms.put(membership, storedPart));
         }
       });
     });
-    return classifier.hasOutsideEntry(addedIdentities, owner) ? DocumentSharingRefusedException.KEPT_INSIDE_SHARE : null;
+    return classifier.hasOutsideEntry(addedIdentities) ? DocumentSharingRefusedException.KEPT_INSIDE_SHARE : null;
   }
 
   /**

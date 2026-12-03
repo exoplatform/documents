@@ -63,6 +63,14 @@ public class NodePermission {
    */
   private String spacePrettyName;
 
+  /**
+   * Whether the document lies in its creator's own personal drive, the one
+   * place where a save of its access writes the creator's entry with every
+   * right: the access drawer hides that entry there and lists it elsewhere, so
+   * that an explicit share to the creator is seen and kept by a save.
+   */
+  private boolean inCreatorPersonalDrive;
+
   public NodePermission(boolean canAccess,
                         boolean canEdit,
                         boolean canDelete,
@@ -71,7 +79,7 @@ public class NodePermission {
                         Map<Long, String> toShare,
                         Map<Long, String> toNotify,
                         Map<Long, String> toUnShare) {
-    this(canAccess, canEdit, canDelete, isPublic, permissions, toShare, toNotify, toUnShare, true, false, null);
+    this(canAccess, canEdit, canDelete, isPublic, permissions, toShare, toNotify, toUnShare, true, false, null, false);
   }
 
 }
