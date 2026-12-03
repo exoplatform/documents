@@ -253,7 +253,8 @@ public class EntityBuilder {
               breadCrumbItem.getTechnicalName(),
               breadCrumbItem.getPath(),
               breadCrumbItem.isSymlink(),
-              breadCrumbItem.getAccessList());
+              breadCrumbItem.getAccessList(),
+              breadCrumbItem.getSourceID());
 
       brList.add(breadCrumbItemEntity);
       if(breadCrumbItem.isSymlink()) {
@@ -461,7 +462,9 @@ public class EntityBuilder {
                                     new ArrayList<>(map.values()),
                                     nodePermission.isCanManageAccess(),
                                     nodePermission.isKeptInsideSpace(),
-                                    nodePermission.getSpacePrettyName());
+                                    nodePermission.getSpacePrettyName(),
+                                    nodePermission.isCanAdd(),
+                                    nodePermission.isParentCanAdd());
   }
 
   /**

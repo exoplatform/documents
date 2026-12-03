@@ -216,7 +216,9 @@
             document.dispatchEvent(new CustomEvent('open-folder-on-hover', {
                 detail: {breadcrumb: true}
             }));
-            const allowed = getBreadCrumbListElement().dataset.canedit === 'true';
+            // the breadcrumb carries the open folder's rights, where the drop lands
+            const allowed = getBreadCrumbListElement().dataset.canedit === 'true'
+                && getBreadCrumbListElement().dataset.canadd !== 'false';
             dragTooltipElement.style.cursor = allowed ? 'default' : 'not-allowed';
             if (onDrop && allowed) {
                 if (getRootFolder().dataset.fileid === parentDragElement.dataset.fileid) {
@@ -275,7 +277,10 @@
                 const destinationId = rowElem.dataset.fileid;
                 const isFolder = rowElem.dataset.isfolder === 'true';
                 const canEdit = rowElem.dataset.canedit === 'true';
-                const allowed = !sourceIds.includes(destinationId) && (isFolder && canEdit) || canDropOnListFiles();
+                const canAdd = rowElem.dataset.canadd !== 'false';
+                // A drop on a folder lands in that folder, a drop on a file in the open folder
+                // (DocumentsMain#handleMoveDroppedDocuments): that folder's rights decide it
+                const allowed = isFolder ? !sourceIds.includes(destinationId) && canEdit && canAdd : canDropOnListFiles();
                 if (Math.abs(currStartY - rowStartY) < rowSize.height / 2) {
                     rowElem.classList.add('is-dragover', 'grey', 'lighten-3');
                     dragTooltipElement.style.cursor = allowed ? 'default' : 'not-allowed';
@@ -334,8 +339,13 @@
     }
 
     function canDropOnListFiles() {
+        // the open folder is a listed folder (acl) or a breadcrumb item (accessList); a missing canAdd allows
+        const canAdd = currentOpenedFolder?.acl ? currentOpenedFolder.acl.canAdd : currentOpenedFolder?.accessList?.canAdd;
         return currentOpenedFolder && currentOpenedFolder?.id !== parentDragElement.dataset.fileid
-            && (currentOpenedFolder?.acl?.canEdit || currentOpenedFolder?.accessList?.canEdit);
+            && (currentOpenedFolder?.acl?.canEdit || currentOpenedFolder?.accessList?.canEdit)
+            && canAdd !== false
+            // a move goes to the open folder's path: a folder shortcut's is the link's, which holds no child
+            && !currentOpenedFolder?.symlink;
     }
 
     function getBreadCrumbListElement() {

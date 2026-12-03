@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -63,6 +64,7 @@ import org.exoplatform.documents.storage.jcr.FakeJcr.Item;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.AccessManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ManageableRepository;
@@ -148,6 +150,10 @@ class TrashStorageMoveToTrashTest {
     jcr.commit();
     systemSession = jcr.session("__system");
     johnSession = jcr.session("john");
+    // Where a user's personal folder lies is the repository's answer.
+    AccessManager accessManager = mock(AccessManager.class);
+    when(accessManager.getPersonalFolderPath("john")).thenReturn(JOHN_HOME);
+    doReturn(accessManager).when(johnSession).getAccessManager();
 
     ManageableRepository repository = mock(ManageableRepository.class);
     RepositoryService repositoryService = mock(RepositoryService.class);

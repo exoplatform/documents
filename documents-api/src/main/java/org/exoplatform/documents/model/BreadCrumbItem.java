@@ -31,4 +31,19 @@ public class BreadCrumbItem {
   private String                                path;
   private boolean                               isSymlink;
   private Map<String, Boolean>                  accessList;
+
+  /**
+   * For a folder shortcut, the id of its target, where the Documents app adds
+   * to the open shortcut, as it does from a listed shortcut; null otherwise.
+   */
+  private String                                sourceID;
+
+  public BreadCrumbItem(String id,
+                        String name,
+                        String technicalName,
+                        String path,
+                        boolean isSymlink,
+                        Map<String, Boolean> accessList) {
+    this(id, name, technicalName, path, isSymlink, accessList, null);
+  }
 }

@@ -23,10 +23,21 @@
           <p> <strong>{{ spaceDisplayName }}</strong></p>
         </div>
 
-        <a
+        <v-tooltip
           v-if="canAdd"
-          @click="openDrawer"
-          class="text-decoration-underline">{{ $t('documents.label.addNewFile') }}</a>
+          :disabled="canAddToFolder"
+          content-class="cannotAddToFolderTooltip"
+          bottom>
+          <template #activator="{ on, attrs }">
+            <a
+              v-bind="attrs"
+              v-on="on"
+              :class="!canAddToFolder && 'text-disabled-color'"
+              class="text-decoration-underline"
+              @click="canAddToFolder && openDrawer()">{{ $t('documents.label.addNewFile') }}</a>
+          </template>
+          <span>{{ $t('documents.tooltip.cannotAddToFolder') }}</span>
+        </v-tooltip>
       </div>
     </div>
   </div>
@@ -46,7 +57,11 @@ export default {
     canAdd: {
       type: Boolean,
       default: false,
-    }
+    },
+    canAddToFolder: {
+      type: Boolean,
+      default: true,
+    },
   },
   data: () => ({
     emptyDocs: '/documents-portlet/images/docs.png',

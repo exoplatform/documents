@@ -565,7 +565,8 @@ export default {
       ])
         .then(([rootCrumb, rootItems]) => {
           this.rootFolderId = rootCrumb && rootCrumb.id || null;
-          this.canCreateTemplatesFolder = !!(rootCrumb && rootCrumb.accessList && rootCrumb.accessList.canEdit);
+          // The folder is created through the new-folder path, which refuses a folder the user may not add to
+          this.canCreateTemplatesFolder = !!(rootCrumb && rootCrumb.accessList && rootCrumb.accessList.canEdit && rootCrumb.accessList.canAdd !== false);
           const templatesFolder = (rootItems || []).find(item => item.folder && item.name === this.TEMPLATES_FOLDER_NAME);
           this.templatesFolderExists = !!templatesFolder;
           if (!templatesFolder) {
