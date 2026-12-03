@@ -2405,8 +2405,9 @@ public class DocumentMcpTool implements McpToolPlugin {
   /**
    * Shares a document with another user or with a space: the recipient is GRANTED
    * read access to the file and gets it in their "Shared" folder. Provide exactly
-   * one of <code>username</code>, <code>spaceId</code> or <code>spaceName</code>.
-   * Requires edit permission on the document.
+   * one of <code>username</code>, <code>spaceId</code> or <code>spaceName</code>;
+   * the user may not be the one calling the tool. Requires edit permission on the
+   * document.
    *
    * @param documentId the id of the file to share (get it from the read tools)
    * @param username the username to share the document with (mutually exclusive
@@ -2453,11 +2454,16 @@ public class DocumentMcpTool implements McpToolPlugin {
       destIdentity = identityManager.getOrCreateSpaceIdentity(space.getPrettyName());
     }
     long destId = destIdentity.getIdentityId();
+    if (destId == getCurrentUserIdentityId()) {
+      // A save never shares a document with the user saving it, whatever the case of the name given
+      throw new IllegalArgumentException("You can already edit this document: share it with another user or with a space.");
+    }
     // Route through updatePermissions like the REST does: shareDocument alone only
     // copies the recipient's EXISTING permissions onto the symlink, so a recipient
     // without prior access still can't open the file. updatePermissions GRANTS the
     // recipient read access on the node (permissions + toShare) and then shares
-    // (creates the symlink). The current collaborators are preserved so they are
+    // (creates the symlink), never with the user calling the tool, who can already
+    // edit the document. The current collaborators are preserved so they are
     // not unshared by the storage's replace-then-unshare logic.
     List<PermissionEntry> permissions = preserveExistingCollaborators(node.getAcl());
     // Only grant the recipient "read" if it is not already a collaborator with an

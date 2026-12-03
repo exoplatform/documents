@@ -48,6 +48,7 @@ import org.exoplatform.services.cms.documents.impl.DocumentServiceImpl;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.AccessControlList;
+import org.exoplatform.services.jcr.access.AccessManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -68,6 +69,7 @@ import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.IdentityRegistry;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.model.Profile;
@@ -1754,8 +1756,9 @@ public class JCRDocumentFileStorageTest {
    * The access a change is decided on is read through a system session: the
    * access list the document reads, one identity per entry whatever its
    * permission types; what a save of the request writes, as
-   * {@code updatePermissions} writes it; the owner; and the identities of the
-   * space's drive root.
+   * {@code updatePermissions} writes it, with no entry for the owner outside
+   * the owner's own personal drive; and the identities of the space's drive
+   * root.
    */
   @Test
   public void getAccessChange() throws RepositoryException {
@@ -1803,11 +1806,12 @@ public class JCRDocumentFileStorageTest {
                                           new PermissionEntry(new Identity("group", "/platform/users"), "edit", null),
                                           new PermissionEntry(new Identity("organization", "john"), "read", null)));
 
-    DocumentAccessChange accessChange = jcrDocumentFileStorage.getAccessChange("123", space, nodePermission);
+    ownerRuleOnTheRealPath();
+
+    DocumentAccessChange accessChange = jcrDocumentFileStorage.getAccessChange("123", space, nodePermission, null);
 
     assertEquals(Set.of("*:/spaces/team", "*:/spaces/other"), accessChange.storedIdentities());
-    assertEquals(Set.of("owner",
-                        "*:/platform/administrators",
+    assertEquals(Set.of("*:/platform/administrators",
                         "any",
                         "manager:/spaces/other",
                         "redactor:/spaces/other",
@@ -1815,24 +1819,28 @@ public class JCRDocumentFileStorageTest {
                         "*:/platform/users",
                         "john"),
                  accessChange.requestedIdentities());
-    assertEquals("owner", accessChange.owner());
     assertEquals(Set.of("*:/spaces/team", "*:/platform/administrators"), accessChange.driveRootIdentities());
     verify(systemSessionProvider).close();
 
+    // a member of the space who leaves themselves out of a limited list is written as a collaborator
+    nodePermission.setPublic(false);
+    accessChange = jcrDocumentFileStorage.getAccessChange("123", space, nodePermission, member("mary", "member"));
+    assertTrue(accessChange.requestedIdentities().contains("mary"));
+
     // no request: nothing requested; a drive root with no access list of its own adds no identity
     when(guard.getAccessList(driveRoot)).thenReturn(null);
-    accessChange = jcrDocumentFileStorage.getAccessChange("123", space, null);
+    accessChange = jcrDocumentFileStorage.getAccessChange("123", space, null, member("mary", "member"));
     assertEquals(Set.of(), accessChange.requestedIdentities());
     assertEquals(Set.of(), accessChange.driveRootIdentities());
 
     // a document the repository cannot read is no empty access list: the caller fails closed
     when(systemSession.getNodeByIdentifier("unreadable")).thenThrow(new RepositoryException("unreadable"));
-    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.getAccessChange("unreadable", space, null));
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.getAccessChange("unreadable", space, null, null));
   }
 
   /**
    * In a personal drive, a save writes no entry for the platform
-   * administrators.
+   * administrators, and writes its owner's in the owner's own one.
    */
   @Test
   public void getAccessChangeOfAPersonalDocument() throws RepositoryException {
@@ -1855,10 +1863,219 @@ public class JCRDocumentFileStorageTest {
     NodePermission nodePermission = new NodePermission();
     nodePermission.setPermissions(List.of());
 
-    DocumentAccessChange accessChange = jcrDocumentFileStorage.getAccessChange("123", space, nodePermission);
+    DocumentAccessChange accessChange = jcrDocumentFileStorage.getAccessChange("123", space, nodePermission, null);
 
     assertEquals(Set.of(), accessChange.requestedIdentities());
-    assertNull(accessChange.owner());
+
+    ownerRuleOnTheRealPath();
+    owned(node, "john");
+    when(systemSession.getAccessManager()).thenReturn(new AccessManager(null, null) {
+    });
+    when(node.getSession()).thenReturn(systemSession);
+    accessChange = jcrDocumentFileStorage.getAccessChange("123", space, nodePermission, member("mary", "member"));
+    assertEquals(Set.of("john"), accessChange.requestedIdentities());
+  }
+
+  /**
+   * A save of a document's permissions writes its owner's entry only in the
+   * owner's own personal drive, as the repository's owner rule reads it:
+   * nowhere else, in another user's drive, under a folder named after the
+   * owner included. Elsewhere, an entry naming the owner is written only when
+   * the request carries it, as an explicit share, and a stored one the request
+   * does not carry is removed and unshared like any collaborator's.
+   */
+  @Test
+  public void updatePermissionsWritesTheOwnersEntryOnlyInTheOwnersOwnPersonalDrive() throws RepositoryException {
+    org.exoplatform.services.security.Identity saver = member("mary", "manager");
+    ExtendedNode node = nodeToSave(saver);
+    owned(node, "bob");
+    ownerRuleOnTheRealPath();
+    NodePermission nodePermission = new NodePermission();
+    nodePermission.setPermissions(List.of(new PermissionEntry(new Identity("organization", "john"), "edit", null)));
+    String bobFolder = "/Users/b___/bo___/bob";
+
+    for (String path : List.of(bobFolder + "/Private", bobFolder + "/Private/Documents/a.pdf", bobFolder + "/Private/Public/a.pdf")) {
+      when(node.getPath()).thenReturn(path);
+      jcrDocumentFileStorage.updatePermissions("123", nodePermission, saver);
+      verify(node).setPermissions(argThat((Map<String, String[]> map) -> Arrays.equals(map.get("bob"), PermissionType.ALL)));
+      clearInvocations(node);
+    }
+    for (String path : List.of(bobFolder + "/PrivateX/a.pdf",
+                               bobFolder + "/Public/a.pdf",
+                               "/Groups/spaces/team/Documents/a.pdf",
+                               "/Users/a___/al___/ali___/alice/Private/Shared/a.pdf",
+                               "/Users/a___/al___/ali___/alice/Private/Public/bob/Private/a.pdf",
+                               "/Users/b___/bo___/bob___/bobby/Private/a.pdf")) {
+      when(node.getPath()).thenReturn(path);
+      jcrDocumentFileStorage.updatePermissions("123", nodePermission, saver);
+      verify(node).setPermissions(argThat((Map<String, String[]> map) -> !map.containsKey("bob") && map.containsKey("john")));
+      clearInvocations(node);
+    }
+
+    // in a space's drive, a stored entry naming the owner is a collaborator's: kept when the request carries it...
+    when(node.getPath()).thenReturn("/Groups/spaces/team/Documents/a.pdf");
+    AccessControlList storedAccessList = new AccessControlList("bob", new ArrayList<>());
+    storedAccessList.addPermissions("bob", PermissionType.ALL);
+    when(node.getACL()).thenReturn(storedAccessList);
+    Identity bobIdentity = new Identity("organization", "bob");
+    bobIdentity.setId("8");
+    when(identityManager.getOrCreateUserIdentity("bob")).thenReturn(bobIdentity);
+    NodePermission keepingTheOwner = new NodePermission();
+    keepingTheOwner.setPermissions(List.of(new PermissionEntry(bobIdentity, "edit", null)));
+    jcrDocumentFileStorage.updatePermissions("123", keepingTheOwner, saver);
+    verify(node).setPermissions(argThat((Map<String, String[]> map) -> Arrays.equals(map.get("bob"), PermissionType.ALL)));
+    assertTrue(keepingTheOwner.getToUnShare().isEmpty());
+
+    // ...removed and unshared when it does not
+    jcrDocumentFileStorage.updatePermissions("123", nodePermission, saver);
+    verify(node).setPermissions(argThat((Map<String, String[]> map) -> !map.containsKey("bob")));
+    assertTrue(nodePermission.getToUnShare().containsKey(8L));
+  }
+
+  /**
+   * A member of a space who limits a document of its drive to specific
+   * collaborators without naming themselves stays one of them, with every
+   * right, whether the request comes from the access drawer or from the
+   * assistant's share, which sends the document's collaborators and its
+   * recipient; a later save keeps that entry. Nobody else is added: the
+   * space's managers, redactors and publishers, a member an entry already
+   * matches (by name, by a membership they hold, or as everyone) in the list
+   * as written, each requested membership in its stored form, a user who is
+   * not a member, and a save outside a space's drive.
+   */
+  @Test
+  public void updatePermissionsKeepsTheSavingMemberAmongTheCollaborators() throws RepositoryException {
+    org.exoplatform.services.security.Identity mary = member("mary", "member");
+    ExtendedNode node = nodeToSave(mary);
+    when(node.getPath()).thenReturn("/Groups/spaces/team/Documents/a.pdf");
+    owned(node, "carol");
+    ownerRuleOnTheRealPath();
+    Space team = new Space();
+    team.setGroupId("/spaces/team");
+    when(spaceService.getSpaceByPrettyName("team")).thenReturn(team);
+    Identity teamIdentity = new Identity("space", "team");
+    PermissionEntry managersEdit = new PermissionEntry(teamIdentity, "edit", PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name());
+    PermissionEntry johnEdit = new PermissionEntry(new Identity("organization", "john"), "edit", null);
+    PermissionEntry paulRead = new PermissionEntry(new Identity("organization", "paul"), "read", null);
+
+    assertSaved(node, mary, List.of(managersEdit, johnEdit, paulRead), false, map -> Arrays.equals(map.get("mary"), PermissionType.ALL));
+    // the drawer lists the entry, and a later save sends it back
+    assertSaved(node,
+                mary,
+                List.of(managersEdit, johnEdit, new PermissionEntry(new Identity("organization", "mary"), "edit", null)),
+                false,
+                map -> Arrays.equals(map.get("mary"), PermissionType.ALL));
+
+    // an entry naming the member is kept as it is
+    assertSaved(node,
+                mary,
+                List.of(managersEdit, new PermissionEntry(new Identity("organization", "mary"), "read", null)),
+                false,
+                map -> Arrays.equals(map.get("mary"), new String[] { PermissionType.READ }));
+    // a membership the member holds
+    assertSaved(node,
+                mary,
+                List.of(managersEdit, new PermissionEntry(teamIdentity, "read", PermissionRole.ALL.name())),
+                false,
+                map -> !map.containsKey("mary"));
+    // everyone
+    assertSaved(node, mary, List.of(managersEdit, johnEdit), true, map -> !map.containsKey("mary"));
+    // the space's managers, redactors and publishers, on a list none of whose entries matches them
+    for (String writerType : List.of("manager", "redactor", "publisher")) {
+      assertSaved(node, member("mary", "member", writerType), List.of(johnEdit), false, map -> !map.containsKey("mary"));
+    }
+    // the list as written, each requested membership in its stored form: a manager of a group the
+    // request gives whole, whose stored form is its members, is left out of it
+    org.exoplatform.services.security.Identity groupManager =
+                                                          new org.exoplatform.services.security.Identity("mary",
+                                                                                                         List.of(new MembershipEntry("/spaces/team", "member"),
+                                                                                                                 new MembershipEntry("/platform/users", "manager")));
+    PermissionEntry usersRead = new PermissionEntry(new Identity("group", "/platform/users"), "read", null);
+    assertSaved(node, groupManager, List.of(managersEdit, usersRead), false, map -> !map.containsKey("mary"));
+    assertSaved(node,
+                groupManager,
+                List.of(managersEdit, usersRead),
+                false,
+                Map.of("*:/platform/users", Set.of("member:/platform/users")),
+                map -> Arrays.equals(map.get("mary"), PermissionType.ALL) && map.containsKey("member:/platform/users"));
+    // a user who is not a member of the space
+    assertSaved(node,
+                new org.exoplatform.services.security.Identity("mary", List.of(new MembershipEntry("/spaces/other", "member"))),
+                List.of(managersEdit, johnEdit),
+                false,
+                map -> !map.containsKey("mary"));
+    // a document outside a space's drive
+    when(node.getPath()).thenReturn("/Users/c___/ca___/car___/carol/Private/a.pdf");
+    assertSaved(node, mary, List.of(managersEdit, johnEdit), false, map -> !map.containsKey("mary"));
+  }
+
+  private void assertSaved(ExtendedNode node,
+                           org.exoplatform.services.security.Identity saver,
+                           List<PermissionEntry> requested,
+                           boolean isPublic,
+                           java.util.function.Predicate<Map<String, String[]>> written) throws RepositoryException {
+    assertSaved(node, saver, requested, isPublic, Map.of(), written);
+  }
+
+  private void assertSaved(ExtendedNode node,
+                           org.exoplatform.services.security.Identity saver,
+                           List<PermissionEntry> requested,
+                           boolean isPublic,
+                           Map<String, Set<String>> storedForms,
+                           java.util.function.Predicate<Map<String, String[]>> written) throws RepositoryException {
+    ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
+    Session session = node.getSession();
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, saver)).thenReturn(sessionProvider);
+    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
+    NodePermission nodePermission = new NodePermission();
+    nodePermission.setPublic(isPublic);
+    nodePermission.setPermissions(requested);
+    clearInvocations(node);
+    jcrDocumentFileStorage.updatePermissions("123", nodePermission, saver, storedForms);
+    verify(node).setPermissions(argThat(written::test));
+  }
+
+  /**
+   * A node of a session with the default access manager, which
+   * {@code updatePermissions} reads by id through the saver's session.
+   */
+  private ExtendedNode nodeToSave(org.exoplatform.services.security.Identity saver) throws RepositoryException {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl session = mock(SessionImpl.class);
+    when(session.getAccessManager()).thenReturn(new AccessManager(null, null) {
+    });
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, saver)).thenReturn(sessionProvider);
+    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(node.getSession()).thenReturn(session);
+    when(node.getACL()).thenReturn(new AccessControlList("root", new ArrayList<>()));
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "123")).thenReturn(node);
+    return node;
+  }
+
+  private static void owned(Node node, String owner) throws RepositoryException {
+    Property ownerProperty = mock(Property.class);
+    when(ownerProperty.getString()).thenReturn(owner);
+    when(node.hasProperty(NodeTypeConstants.EXO_OWNER)).thenReturn(true);
+    when(node.getProperty(NodeTypeConstants.EXO_OWNER)).thenReturn(ownerProperty);
+  }
+
+  /** The owner rule and the space's drive read from the node's real path */
+  private void ownerRuleOnTheRealPath() {
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isInOwnPersonalDrive(any(), any())).thenCallRealMethod();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getSpaceDriveGroupId(any(), any())).thenCallRealMethod();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getGroupsPath(any())).thenReturn("/Groups");
+  }
+
+  /** A user holding these memberships of the group /spaces/team */
+  private static org.exoplatform.services.security.Identity member(String userId, String... membershipTypes) {
+    return new org.exoplatform.services.security.Identity(userId,
+                                                          Arrays.stream(membershipTypes)
+                                                                .map(type -> new MembershipEntry("/spaces/team", type))
+                                                                .toList());
   }
 
   private DocumentSpaceGuard mockDocumentSpaceGuard() {
@@ -3560,12 +3777,25 @@ public class JCRDocumentFileStorageTest {
 
     when(rootNode.hasNode("Shared")).thenReturn(true);
     when(rootNode.getNode("Shared")).thenReturn(sharedNode);
-    when(sharedNode.hasNode(currentNode.getName())).thenReturn(true);
-    when(sharedNode.getNode(currentNode.getName())).thenReturn(linkNode);
+    when(currentNode.getName()).thenReturn("report.pdf");
+    when(((ExtendedNode) currentNode).getIdentifier()).thenReturn("1");
+    when(sharedNode.hasNode("report.pdf")).thenReturn(true);
+    when(sharedNode.getNode("report.pdf")).thenReturn(linkNode);
+    Property linkTarget = mock(Property.class);
+    when(linkNode.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(true);
+    when(linkNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(linkTarget);
 
+    // the link of that name points to another document of the same name: it stays
+    when(linkTarget.getString()).thenReturn("2");
+    jcrDocumentFileStorage.unShareDocument("1", 1L);
+    verify(linkNode, never()).remove();
+
+    // the link of that name points to the document: it goes
+    when(linkTarget.getString()).thenReturn("1");
     jcrDocumentFileStorage.unShareDocument("1", 1L);
 
     verify(linkNode, times(1)).remove();
+    verify(systemSession, times(1)).save();
     verify(sessionProvider, atLeast(1)).close();
   }
 

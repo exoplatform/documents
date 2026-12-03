@@ -90,9 +90,11 @@ import org.exoplatform.documents.storage.jcr.search.DocumentFileSearchResult;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.AccessControlList;
+import org.exoplatform.services.jcr.access.AccessManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.jcr.impl.core.NodeImpl;
 import org.exoplatform.services.jcr.impl.core.SessionImpl;
 import org.exoplatform.services.jcr.impl.core.value.StringValue;
@@ -817,6 +819,123 @@ public class JCRDocumentsUtilTest {
     assertTrue(result.isFolder()); // Assuming isFolder returns true
     assertEquals("text/plain", result.getMimeType());
     assertEquals(1234L, result.getSize());
+  }
+
+  /**
+   * A node is in the user's own personal drive when its path is the Private
+   * folder of the user's personal folder, in the form the workspace's access
+   * manager builds, or lies below it, segment by segment.
+   */
+  @Test
+  public void testIsInOwnPersonalDrive() throws RepositoryException {
+    NodeImpl node = nodeInSession(new AccessManager(null, null) {
+    });
+
+    String bobFolder = "/Users/b___/bo___/bob";
+    for (String path : List.of(bobFolder + "/Private", bobFolder + "/Private/Documents/a.pdf", bobFolder + "/Private/Public/a.pdf")) {
+      when(node.getPath()).thenReturn(path);
+      assertTrue(path, JCRDocumentsUtil.isInOwnPersonalDrive(node, "bob"));
+    }
+    for (String path : List.of(bobFolder,
+                               bobFolder + "/PrivateX/a.pdf",
+                               bobFolder + "/Public/a.pdf",
+                               "/Users/b___/bo___/bob___/bobby/Private/a.pdf",
+                               "/Users/bob/Private/a.pdf",
+                               "/Groups/spaces/team/Documents/a.pdf",
+                               "/Users/a___/al___/ali___/alice/Private/Shared/a.pdf",
+                               "/Users/a___/al___/ali___/alice/Private/Public/bob/Private/a.pdf")) {
+      when(node.getPath()).thenReturn(path);
+      assertFalse(path, JCRDocumentsUtil.isInOwnPersonalDrive(node, "bob"));
+    }
+    when(node.getPath()).thenReturn("/Users/a___/al___/ali___/alice/Private/Public/bob/Private/a.pdf");
+    assertTrue(JCRDocumentsUtil.isInOwnPersonalDrive(node, "alice"));
+    assertFalse(JCRDocumentsUtil.isInOwnPersonalDrive(node, " "));
+    assertFalse(JCRDocumentsUtil.isInOwnPersonalDrive(null, "alice"));
+  }
+
+  /**
+   * The personal folder is the one the workspace's access manager builds, in
+   * the form it is configured with, and none when it cannot build one.
+   */
+  @Test
+  public void testIsInOwnPersonalDriveTakesTheAccessManagersForm() throws RepositoryException {
+    AccessManager accessManager = mock(AccessManager.class);
+    when(accessManager.getPersonalFolderPath("bob")).thenReturn("/Users/bob");
+    NodeImpl node = nodeInSession(accessManager);
+
+    when(node.getPath()).thenReturn("/Users/bob/Private/a.pdf");
+    assertTrue(JCRDocumentsUtil.isInOwnPersonalDrive(node, "bob"));
+    when(node.getPath()).thenReturn("/Users/b___/bo___/bob/Private/a.pdf");
+    assertFalse(JCRDocumentsUtil.isInOwnPersonalDrive(node, "bob"));
+
+    when(accessManager.getPersonalFolderPath("bob")).thenReturn(null);
+    assertFalse(JCRDocumentsUtil.isInOwnPersonalDrive(node, "bob"));
+
+    // a session that exposes no access manager grants nothing
+    Node outsideASession = mock(Node.class);
+    when(outsideASession.getPath()).thenReturn("/Users/b___/bo___/bob/Private/a.pdf");
+    when(outsideASession.getSession()).thenReturn(mock(Session.class));
+    assertFalse(JCRDocumentsUtil.isInOwnPersonalDrive(outsideASession, "bob"));
+  }
+
+  @Test
+  public void testGetSpaceDriveGroupId() {
+    NodeHierarchyCreator nodeHierarchyCreator = mock(NodeHierarchyCreator.class);
+    when(nodeHierarchyCreator.getJcrPath(JCRDocumentsUtil.GROUPS_PATH_ALIAS)).thenReturn("/Groups");
+
+    assertEquals("/spaces/team", JCRDocumentsUtil.getSpaceDriveGroupId(nodeHierarchyCreator, "/Groups/spaces/team/Documents"));
+    assertEquals("/spaces/team", JCRDocumentsUtil.getSpaceDriveGroupId(nodeHierarchyCreator, "/Groups/spaces/team/Documents/a/b.pdf"));
+    for (String path : Arrays.asList("/Groups/spaces/team",
+                                     "/Groups/spaces/team/ApplicationData/a",
+                                     "/Groups/spaces/team/DocumentsX/a.pdf",
+                                     "/Groups/spaces//Documents/a.pdf",
+                                     "/Groups/platform/users/Documents/a.pdf",
+                                     "/Users/b___/bo___/bob/Private/a.pdf",
+                                     null)) {
+      assertNull(path, JCRDocumentsUtil.getSpaceDriveGroupId(nodeHierarchyCreator, path));
+    }
+  }
+
+  /**
+   * The access drawer hides the creator's entry only where a save writes it:
+   * in the creator's own personal drive.
+   */
+  @Test
+  public void testComputeDocumentAclTellsWhetherTheNodeIsInItsCreatorsPersonalDrive() throws Exception {
+    NodeImpl node = nodeInSession(new AccessManager(null, null) {
+    });
+    when(node.getACL()).thenReturn(new AccessControlList("bob", List.of(new AccessControlEntry("bob", PermissionType.READ))));
+    Property owner = mock(Property.class);
+    when(owner.getString()).thenReturn("bob");
+    when(node.hasProperty(NodeTypeConstants.EXO_OWNER)).thenReturn(true);
+    when(node.getProperty(NodeTypeConstants.EXO_OWNER)).thenReturn(owner);
+    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
+
+    try (MockedStatic<DocumentSpaceGuard> guards = mockStatic(DocumentSpaceGuard.class)) {
+      guards.when(DocumentSpaceGuard::getInstance).thenReturn(guard);
+      FileNode document = new FileNode();
+
+      when(node.getPath()).thenReturn("/Users/b___/bo___/bob/Private/a.pdf");
+      JCRDocumentsUtil.computeDocumentAcl(node, document, new Identity("mary"), mock(IdentityManager.class), mock(SpaceService.class));
+      assertTrue(document.getAcl().isInCreatorPersonalDrive());
+
+      when(node.getPath()).thenReturn("/Groups/spaces/team/Documents/a.pdf");
+      JCRDocumentsUtil.computeDocumentAcl(node, document, new Identity("mary"), mock(IdentityManager.class), mock(SpaceService.class));
+      assertFalse(document.getAcl().isInCreatorPersonalDrive());
+
+      when(node.getPath()).thenReturn("/Users/b___/bo___/bob/Private/a.pdf");
+      when(node.hasProperty(NodeTypeConstants.EXO_OWNER)).thenReturn(false);
+      JCRDocumentsUtil.computeDocumentAcl(node, document, new Identity("mary"), mock(IdentityManager.class), mock(SpaceService.class));
+      assertFalse(document.getAcl().isInCreatorPersonalDrive());
+    }
+  }
+
+  private static NodeImpl nodeInSession(AccessManager accessManager) throws RepositoryException {
+    SessionImpl session = mock(SessionImpl.class);
+    when(session.getAccessManager()).thenReturn(accessManager);
+    NodeImpl node = mock(NodeImpl.class);
+    when(node.getSession()).thenReturn(session);
+    return node;
   }
 
   @Test

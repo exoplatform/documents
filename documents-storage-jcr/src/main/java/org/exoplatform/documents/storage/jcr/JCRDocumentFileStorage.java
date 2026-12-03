@@ -302,6 +302,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
   private static final String                       GROUP_ADMINISTRATORS        = "*:/platform/administrators";
 
+  /** The memberships of a space's group whose holders write its drive in every mode */
+  private static final List<String>                 SPACE_WRITER_MEMBERSHIP_TYPES = List.of("manager", "redactor", "publisher");
+
   private static final String                       SPACE_PROVIDER_ID           = "space";
 
   private static final String                       SHARED_FOLDER_NAME          = "Shared";
@@ -2790,7 +2793,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
       Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
       Node node = getNodeByIdentifier(session, documentID);
-      Map<String, String[]> permissions = writeStoredForms(toAccessList(node, nodePermissionEntity), storedForms);
+      Map<String, String[]> permissions = toAccessList(node, nodePermissionEntity, storedForms, aclIdentity);
       if (node.canAddMixin(NodeTypeConstants.EXO_PRIVILEGEABLE)) {
         node.addMixin(NodeTypeConstants.EXO_PRIVILEGEABLE);
       }
@@ -2831,7 +2834,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   @Override
-  public DocumentAccessChange getAccessChange(String documentId, Space space, NodePermission permissions) {
+  public DocumentAccessChange getAccessChange(String documentId,
+                                              Space space,
+                                              NodePermission permissions,
+                                              Identity aclIdentity) {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       ManageableRepository repository = repositoryService.getCurrentRepository();
@@ -2841,9 +2847,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       for (AccessControlEntry entry : ((ExtendedNode) node).getACL().getPermissionEntries()) {
         storedIdentities.add(entry.getIdentity());
       }
-      Set<String> requestedIdentities = permissions == null ? Set.of() : toAccessList(node, permissions).keySet();
-      String owner = node.hasProperty(NodeTypeConstants.EXO_OWNER) ? node.getProperty(NodeTypeConstants.EXO_OWNER).getString()
-                                                                    : null;
+      Set<String> requestedIdentities = permissions == null ? Set.of()
+                                                            : toAccessList(node, permissions, Map.of(), aclIdentity).keySet();
       Set<String> driveRootIdentities = new HashSet<>();
       String driveRootPath = JCRDocumentsUtil.getSpaceDriveRootPath(nodeHierarchyCreator, space);
       if (systemSession.itemExists(driveRootPath)) {
@@ -2852,7 +2857,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
           driveRootIdentities.addAll(driveRootAccessList.keySet());
         }
       }
-      return new DocumentAccessChange(storedIdentities, Set.copyOf(requestedIdentities), owner, driveRootIdentities);
+      return new DocumentAccessChange(storedIdentities, Set.copyOf(requestedIdentities), driveRootIdentities);
     } catch (RepositoryException e) {
       throw new IllegalStateException("The access of document " + documentId + " could not be read", e);
     } finally {
@@ -4987,8 +4992,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         String sourceNodeId = currentNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
         currentNode = getNodeByIdentifier(systemSession, sourceNodeId);
       }
-      if (shared.hasNode(currentNode.getName())
-          && shared.getNode(currentNode.getName()).isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
+      if (shared.hasNode(currentNode.getName()) && isLinkTo(shared.getNode(currentNode.getName()), currentNode)) {
         Node link = shared.getNode(currentNode.getName());
         if (!isShortcutOf(link, currentNode)) {
           LOG.debug("A shortcut of another document holds the name of the unshared one in the Shared folder, it is left as it is");
@@ -5004,6 +5008,17 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         sessionProvider.close();
       }
     }
+  }
+
+  /**
+   * Whether the node is a link to the target: a symlink whose target
+   * identifier is the target's. A Shared folder holds one link per name, which
+   * may point to another document of that name.
+   */
+  private static boolean isLinkTo(Node link, Node target) throws RepositoryException {
+    return link.isNodeType(NodeTypeConstants.EXO_SYMLINK) && link.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)
+        && StringUtils.equals(link.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString(),
+                              ((ExtendedNode) target).getIdentifier());
   }
 
   @Override
@@ -5108,17 +5123,71 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   /**
-   * The access list a save of these permissions writes on the node, identity
-   * by identity: its owner and, outside a personal drive, the platform
-   * administrators with every right; everyone when the permissions are public;
-   * then each requested entry.
+   * The access list a save of these permissions by this user writes on the
+   * node, identity by identity: the requested list, each requested membership
+   * that has a stored form written as that form; then, in a space's drive, the
+   * saving user with every right when the list leaves a member of the space
+   * out (see {@link #isSavingMemberLeftOut}).
    */
-  private Map<String, String[]> toAccessList(Node node, NodePermission nodePermission) throws RepositoryException {
+  private Map<String, String[]> toAccessList(Node node,
+                                             NodePermission nodePermission,
+                                             Map<String, Set<String>> storedForms,
+                                             Identity savingIdentity) throws RepositoryException {
+    Map<String, String[]> permissions = writeStoredForms(toRequestedAccessList(node, nodePermission), storedForms);
+    if (isSavingMemberLeftOut(node, permissions, savingIdentity)) {
+      permissions.put(savingIdentity.getUserId(), PermissionType.ALL);
+    }
+    return permissions;
+  }
+
+  /**
+   * Whether a save leaves out a member of the space who limits a document of
+   * its drive to specific collaborators without naming themselves, and who
+   * stays one of them: the saving user is a member of the space whose drive
+   * holds the node, neither its manager, redactor nor publisher, and no entry
+   * of the list matches them, as the repository matches an entry: one naming
+   * them, a membership they hold, or everyone. Reads nothing: the space is read
+   * from the node's path, the memberships from the identity.
+   */
+  private boolean isSavingMemberLeftOut(Node node,
+                                        Map<String, String[]> permissions,
+                                        Identity savingIdentity) throws RepositoryException {
+    if (savingIdentity == null || StringUtils.isBlank(savingIdentity.getUserId())) {
+      return false;
+    }
+    String spaceGroupId = JCRDocumentsUtil.getSpaceDriveGroupId(nodeHierarchyCreator, node.getPath());
+    if (spaceGroupId == null || !savingIdentity.isMemberOf(spaceGroupId)
+        || SPACE_WRITER_MEMBERSHIP_TYPES.stream().anyMatch(type -> savingIdentity.isMemberOf(spaceGroupId, type))) {
+      return false;
+    }
+    return permissions.keySet().stream().noneMatch(entryIdentity -> matchesEntry(entryIdentity, savingIdentity));
+  }
+
+  private static boolean matchesEntry(String entryIdentity, Identity identity) {
+    if (IdentityConstants.ANY.equals(entryIdentity)) {
+      return true;
+    }
+    MembershipEntry membershipEntry = MembershipEntry.parse(entryIdentity);
+    return membershipEntry == null ? entryIdentity.equals(identity.getUserId()) : identity.isMemberOf(membershipEntry);
+  }
+
+  /**
+   * The access list the requested permissions describe, identity by identity:
+   * the node's owner with every right, only when the node lies in the owner's
+   * own personal drive; outside a personal drive, the platform administrators
+   * with every right; everyone when the permissions are public; then each
+   * requested entry. Elsewhere than in the owner's own personal drive, a
+   * stored entry naming the owner that the request does not carry is not
+   * written, like any collaborator's.
+   */
+  private Map<String, String[]> toRequestedAccessList(Node node, NodePermission nodePermission) throws RepositoryException {
     Map<String, String[]> permissions = new HashMap<>();
     List<PermissionEntry> permissionsList = nodePermission.getPermissions();
     if (node.hasProperty(NodeTypeConstants.EXO_OWNER)) {
       String owner = node.getProperty(NodeTypeConstants.EXO_OWNER).getString();
-      permissions.put(owner, PermissionType.ALL);
+      if (JCRDocumentsUtil.isInOwnPersonalDrive(node, owner)) {
+        permissions.put(owner, PermissionType.ALL);
+      }
     }
     if (!isPersonalDrive(node)) {
       permissions.put(GROUP_ADMINISTRATORS, PermissionType.ALL);
