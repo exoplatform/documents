@@ -58,13 +58,25 @@ public class NodePermissionEntity {
    */
   private String spacePrettyName;
 
+  /**
+   * Whether the user may add to the node: the UI disables its add controls,
+   * drop targets and destination pickers on a folder where it is false.
+   */
+  private boolean canAdd;
+
+  /**
+   * Whether the user may add to the node's parent folder: the UI offers
+   * Duplicate only when it is true.
+   */
+  private boolean parentCanAdd;
+
   public NodePermissionEntity(boolean canAccess,
                               boolean canEdit,
                               boolean canDelete,
                               boolean allMembersCanEdit,
                               String visibilityChoice,
                               List<PermissionEntryEntity> collaborators) {
-    this(canAccess, canEdit, canDelete, allMembersCanEdit, visibilityChoice, collaborators, true, false, null);
+    this(canAccess, canEdit, canDelete, allMembersCanEdit, visibilityChoice, collaborators, true, false, null, false, false);
   }
 
 }

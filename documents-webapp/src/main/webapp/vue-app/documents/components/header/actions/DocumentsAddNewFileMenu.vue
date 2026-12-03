@@ -25,7 +25,7 @@
       offset-y
       down>
       <template #activator="{ on, attrs }">
-        <v-tooltip bottom>
+        <v-tooltip content-class="addItemMenuTooltip" bottom>
           <template #activator="{ on: tooltipOn }">
             <span v-on="disableButton ? tooltipOn : {}">
               <v-btn
@@ -48,7 +48,7 @@
               </v-btn>
             </span>
           </template>
-          <span>{{ disableButton ? $t('documents.tooltip.selectDrive') : '' }}</span>
+          <span>{{ disableButtonTooltip }}</span>
         </v-tooltip>
       </template>
       <v-list
@@ -167,7 +167,13 @@ export default {
       return this.selectedView === 'folder';
     },
     disableButton(){
-      return  this.$root.driveView || (this.currentFolder && this.currentFolder.accessList && this.currentFolder.accessList.canEdit === false) ;
+      return  this.$root.driveView || this.currentFolder?.accessList?.canEdit === false || this.currentFolder?.accessList?.canAdd === false;
+    },
+    disableButtonTooltip() {
+      if (!this.disableButton) {
+        return '';
+      }
+      return this.$root.driveView ? this.$t('documents.tooltip.selectDrive') : this.$t('documents.tooltip.cannotAddToFolder');
     },
   },
   created() {

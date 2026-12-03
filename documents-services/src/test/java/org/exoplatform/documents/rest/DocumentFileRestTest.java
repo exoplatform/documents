@@ -1675,6 +1675,59 @@ public class DocumentFileRestTest {
     assertEquals(Response.Status.CONFLICT.getStatusCode(), response.getStatus());
   }
 
+  /**
+   * A move the storage refuses because the user may not add to its
+   * destination answers 403 with the refusal's code as its body, for the UI
+   * to tell it (D-37). Mutant: the IllegalAccessException catch removed, the
+   * refusal answering 500.
+   */
+  @Test
+  public void moveIntoADestinationTheUserMayNotAddToAnswers403WithItsCode() throws Exception {
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(2L);
+    DocumentFileService documentFileService1 = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = new DocumentFileRest(documentFileService1,
+                                                              spaceService,
+                                                              identityManager,
+                                                              metadataService,
+                                                              settingService,
+                                                              publicDocumentAccessService,
+                                                              externalDownloadService,
+                                                              documentWebDavService);
+    doThrow(new IllegalAccessException("cannot_add_to_folder")).when(documentFileService1)
+                                                               .moveDocument(1L, "123", "/dest", 2L, "keepBoth");
+
+    Response response = documentFileRest1.moveDocument("123", 1L, "/dest", "keepBoth");
+
+    assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+    assertEquals("cannot_add_to_folder", response.getEntity());
+  }
+
+  /**
+   * A shortcut whose destination is not a folder answers 400 with the
+   * refusal's code as its body. Mutant: the IllegalArgumentException catch
+   * removed, the refusal answering 500.
+   */
+  @Test
+  public void shortcutIntoADestinationThatIsNotAFolderAnswers400WithItsCode() throws Exception {
+    mockRestUtils().when(() -> RestUtils.getCurrentUser()).thenReturn("user");
+    DocumentFileService documentFileService1 = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = new DocumentFileRest(documentFileService1,
+                                                              spaceService,
+                                                              identityManager,
+                                                              metadataService,
+                                                              settingService,
+                                                              publicDocumentAccessService,
+                                                              externalDownloadService,
+                                                              documentWebDavService);
+    doThrow(new IllegalArgumentException("destination_is_not_a_folder")).when(documentFileService1)
+                                                                        .createShortcut("123", "/dest/file.docx", "user", null);
+
+    Response response = documentFileRest1.createShortcut("123", "/dest/file.docx", null);
+
+    assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+    assertEquals("destination_is_not_a_folder", response.getEntity());
+  }
+
   private MockedStatic<RestUtils> mockRestUtils() {
     if (REST_UTILS == null) {
       REST_UTILS = mockStatic(RestUtils.class);
