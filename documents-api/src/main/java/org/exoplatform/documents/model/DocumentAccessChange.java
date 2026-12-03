@@ -29,13 +29,10 @@ import java.util.Set;
  * @param requestedIdentities the identities a save of the requested
  *          permissions writes on the document's access list, empty when no
  *          permissions are requested
- * @param owner the document's owner as stored (exo:owner), null when it has
- *          none
  * @param driveRootIdentities the identities of the access list of the space's
  *          drive root
  */
 public record DocumentAccessChange(Set<String> storedIdentities,
                                    Set<String> requestedIdentities,
-                                   String owner,
                                    Set<String> driveRootIdentities) {
 }
