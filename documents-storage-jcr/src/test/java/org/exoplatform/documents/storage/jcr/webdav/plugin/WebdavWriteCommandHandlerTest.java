@@ -1347,6 +1347,9 @@ public class WebdavWriteCommandHandlerTest {
     when(pathCommandHandler.resolveToJcrPath(session, WEBDAV_FILE_PATH)).thenThrow(new WebDavException(404, "missing"));
     givenCopyIntoSpace(true);
     when(copyArrival.getArrivalSpace(SOURCE_JCR_PATH, parentNode)).thenReturn(null);
+    ArrivalOutcome complete = mock(ArrivalOutcome.class);
+    when(complete.isComplete()).thenReturn(true);
+    when(copyArrival.arrive(any(), any(), org.mockito.ArgumentMatchers.isNull())).thenReturn(complete);
 
     handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false);
 

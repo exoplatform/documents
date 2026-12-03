@@ -226,17 +226,18 @@ class DocumentArrivalHandlerTest {
 
   /**
    * A move between two spaces arrives in the destination's: the drives are
-   * compared by segment, not by prefix. Mutant: a prefix test (the sibling
-   * space team2 reads as team's drive).
+   * compared by segment, not by prefix, whichever space's name starts the
+   * other's. Mutant: a prefix test (a source in team2 reads as lying in
+   * team's drive).
    */
   @Test
   void aMoveFromASpaceWhoseNameStartsTheSameArrives() throws Exception {
-    ExtendedNode folder = node("folder", "/Groups/spaces/team2/Documents", null);
-    ExtendedNode moved = node("moved", "/Groups/spaces/team2/Documents/a.docx", folder);
+    ExtendedNode folder = node("folder", DRIVE + "/Documents", null);
+    ExtendedNode moved = node("moved", DRIVE + "/Documents/a.docx", folder);
     when(session.getItem(moved.getPath())).thenReturn(moved);
-    when(arrival.getArrivalSpace(DRIVE + "/Documents/a.docx", folder)).thenReturn(space);
+    when(arrival.getArrivalSpace("/Groups/spaces/team2/Documents/a.docx", folder)).thenReturn(space);
 
-    handler.handleMove(WORKSPACE, DRIVE + "/Documents/a.docx", moved.getPath());
+    handler.handleMove(WORKSPACE, "/Groups/spaces/team2/Documents/a.docx", moved.getPath());
 
     verify(arrival).arrive(WORKSPACE, "moved", space);
   }
