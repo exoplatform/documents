@@ -59,4 +59,10 @@ public abstract class DocumentNodeFilter {
 
   private List<Long>        excludedCategoryIds;
 
+  /**
+   * True to search the folder searched only, without the files and folders
+   * the shortcuts under it point to, which may lie in another drive.
+   */
+  private boolean           excludeShortcutTargets;
+
 }

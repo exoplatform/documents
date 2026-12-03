@@ -612,9 +612,11 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   /**
-   * Searches the files under the given folder and those the shortcuts under it
-   * point to, as the session reads them. A shared document is such a shortcut
-   * in its recipient's drive, while the document stays in its owner's drive.
+   * Searches the files under the given folder and, unless the filter
+   * excludes them ({@link DocumentNodeFilter#isExcludeShortcutTargets}), those
+   * the shortcuts under it point to, as the session reads them. A shared
+   * document is such a shortcut in its recipient's drive, while the document
+   * stays in its owner's drive.
    */
   private Collection<DocumentFileSearchResult> searchUnderFolder(Session session, // NOSONAR
                                                                  Identity aclIdentity,
@@ -628,9 +630,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     List<String> folderPaths = new ArrayList<>();
     folderPaths.add(folderPath);
     List<String> filePaths = new ArrayList<>();
-    if (!ROOT_PATH.equals(folderPath)) {
+    if (!ROOT_PATH.equals(folderPath) && !filter.isExcludeShortcutTargets()) {
       // every shortcut target lies under the repository root, which the scope
-      // already covers whole
+      // already covers whole; a filter may also keep the search to the folder
       addSymlinkTargetPaths(session, folderPath, folderPaths, filePaths);
     }
     return documentSearchServiceConnector.search(aclIdentity,
@@ -4372,6 +4374,59 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   /**
+   * {@inheritDoc}
+   */
+  @Override
+  public String getTrashedDocumentSpaceGroupId(String documentId) {
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    try {
+      ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
+      Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
+      Node node = getNodeByIdentifier(session, documentId);
+      if (node == null || node.isNodeType(NodeTypeConstants.EXO_SYMLINK) || node.isNodeType(NodeTypeConstants.TAXONOMY_LINK)
+          || !node.hasProperty(NodeTypeConstants.RESTORE_PATH)) {
+        // only a node moved to the trash carries its original location, and a
+        // restore removes it (TrashStorageImpl#removeMixinRestoreLocation)
+        return null;
+      }
+      return spaceGroupIdOfDrivePath(node.getProperty(NodeTypeConstants.RESTORE_PATH).getString());
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.debug("The space document '{}' was deleted from couldn't be read", documentId, e);
+      return null;
+    } finally {
+      sessionProvider.close();
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public String getVersionDocumentId(String versionId) {
+    if (StringUtils.isBlank(versionId)) {
+      return null;
+    }
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    try {
+      ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
+      Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
+      // looked up as restoreVersion looks it up
+      Node node = session.getNodeByUUID(versionId);
+      // only a version (nt:version) holds the frozen copy of its file
+      if (node == null || !node.hasNode(NodeTypeConstants.JCR_FROZEN_NODE)) {
+        return null;
+      }
+      return StringUtils.trimToNull(Utils.getStringProperty(node.getNode(NodeTypeConstants.JCR_FROZEN_NODE),
+                                                            NodeTypeConstants.JCR_FROZEN_UUID));
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.debug("The file of version '{}' couldn't be read", versionId, e);
+      return null;
+    } finally {
+      sessionProvider.close();
+    }
+  }
+
+  /**
    * @param path a node path
    * @return the group id ({@code /spaces/<name>}) of the space whose
    *         {@code Documents} drive the path is, or lies in, null for any
@@ -4703,6 +4758,31 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                                  identityId);
     } catch (RepositoryException e) {
       LOG.error("Error execute move", e);
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public boolean hasEditPermissionsAsIdentity(String nodeId, Identity aclIdentity) {
+    if (aclIdentity == null) {
+      return false;
+    }
+    Session userSession = null;
+    try {
+      // Not a getUserSessionProvider session, which acts as the thread's user:
+      // the right asked is aclIdentity's, on behalf of another person
+      userSession = JCRDocumentsUtil.openUserSession(repositoryService, aclIdentity);
+      Node node = getNodeByIdentifier(userSession, nodeId);
+      return node != null && JCRDocumentsUtil.hasEditPermission(userSession, node);
+    } catch (Exception e) {
+      LOG.debug("Whether {} may edit document {} couldn't be told", aclIdentity.getUserId(), nodeId, e);
+      return false;
+    } finally {
+      if (userSession != null) {
+        userSession.logout();
+      }
     }
   }
 

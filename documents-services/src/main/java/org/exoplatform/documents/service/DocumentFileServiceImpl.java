@@ -1079,6 +1079,14 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     return documentFileStorage.hasEditPermissions(nodeId, aclIdentity);
   }
 
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public boolean hasEditPermissionOnDocumentAsIdentity(String nodeId, org.exoplatform.services.security.Identity aclIdentity) {
+    return documentFileStorage.hasEditPermissionsAsIdentity(nodeId, aclIdentity);
+  }
+
   @Override
   public void importFiles(String ownerId,
                           String folderId,
@@ -1246,6 +1254,22 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   @Override
   public String getDocumentSpaceGroupId(String documentId) {
     return documentFileStorage.getDocumentSpaceGroupId(documentId);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public String getTrashedDocumentSpaceGroupId(String documentId) {
+    return documentFileStorage.getTrashedDocumentSpaceGroupId(documentId);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public String getVersionDocumentId(String versionId) {
+    return documentFileStorage.getVersionDocumentId(versionId);
   }
 
   @Override

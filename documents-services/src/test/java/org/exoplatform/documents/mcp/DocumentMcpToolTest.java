@@ -80,6 +80,7 @@ import org.exoplatform.documents.model.DocumentNameLookupHit;
 import org.exoplatform.documents.model.DocumentNameLookupRequest;
 import org.exoplatform.documents.model.FolderNode;
 import org.exoplatform.documents.service.DocumentNameLookupPlugin;
+import org.exoplatform.documents.model.DocumentTimelineFilter;
 import org.exoplatform.documents.model.FullTreeItem;
 import org.exoplatform.documents.model.NodePermission;
 import org.exoplatform.documents.model.PermissionEntry;
@@ -2617,7 +2618,7 @@ public class DocumentMcpToolTest {
   }
 
   @Test
-  public void restoreDocumentVersion() {
+  public void restoreDocumentVersion() throws Exception {
     when(documentFileService.restoreVersion("version-1", USERNAME)).thenReturn(fileVersion());
 
     DocumentVersionModel model = documentMcpTool.restoreDocumentVersion("version-1");
@@ -5116,6 +5117,311 @@ public class DocumentMcpToolTest {
 
     documentMcpTool.addDocumentVersion(DOCUMENT_ID, null, null, null, null, null, null, "up-1");
     verify(documentFileService).createNewVersion(eq(DOCUMENT_ID), eq(USERNAME), any());
+  }
+
+  /**
+   * In a call limited to a space, a search covers that space only, whatever
+   * the call names: no space or the scope's own id search the space's drive,
+   * another space's id, any space name and a parent folder outside the space
+   * are refused before the index is read, a parent folder of the space is
+   * searched, a search by name reads the space's drive only, and a search
+   * whose space can't be read is refused. A call that isn't limited searches
+   * every drive when it names no space (EXO-95282).
+   * Mutants: the scope not forced, another space's id let through, a space
+   * name let through, the parent folder unchecked or checked inverted, the
+   * name search left unscoped, an unreadable scope taken as unlimited.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void aSearchLimitedToASpaceSearchesThatSpaceOnly() throws Exception {
+    Space legal = new Space();
+    legal.setId("12");
+    legal.setPrettyName("legal");
+    Space other = new Space();
+    other.setId("13");
+    when(spaceService.getSpaceById("12")).thenReturn(legal);
+    when(spaceService.canViewSpace(legal, USERNAME)).thenReturn(true);
+    org.exoplatform.social.core.identity.model.Identity legalIdentity = new org.exoplatform.social.core.identity.model.Identity("512");
+    when(identityManager.getOrCreateSpaceIdentity("legal")).thenReturn(legalIdentity);
+    String legalFolder = "ae0688cd7f00010134384ab7e1b15a49";
+    String otherFolder = "fe0688cd7f00010134384ab7e1b15a52";
+    when(documentFileService.getDocumentSpaceGroupId(legalFolder)).thenReturn("/spaces/legal");
+    when(documentFileService.getDocumentSpaceGroupId(otherFolder)).thenReturn("/spaces/other");
+    when(spaceService.getSpaceByGroupId("/spaces/legal")).thenReturn(legal);
+    when(spaceService.getSpaceByGroupId("/spaces/other")).thenReturn(other);
+    when(documentFileService.search(any(DocumentTimelineFilter.class), any(), anyInt(), anyInt())).thenReturn(List.of());
+    ArgumentCaptor<DocumentTimelineFilter> filters = ArgumentCaptor.forClass(DocumentTimelineFilter.class);
+
+    scopeSpaceId = 12L;
+    documentMcpTool.searchDocuments("budget", null, null, null, null, null, null, null, null);
+    documentMcpTool.searchDocuments("budget", null, 12L, null, null, null, null, null, null);
+    documentMcpTool.searchDocuments("budget", null, null, null, legalFolder, null, null, null, null);
+    verify(documentFileService, times(3)).search(filters.capture(), any(), anyInt(), anyInt());
+    assertEquals(Long.valueOf(512L), filters.getAllValues().get(0).getOwnerId());
+    assertEquals(Long.valueOf(512L), filters.getAllValues().get(1).getOwnerId());
+    assertEquals(legalFolder, filters.getAllValues().get(2).getParentFolderId());
+
+    Mockito.clearInvocations(documentFileService);
+    assertTrue(assertThrows(IllegalAccessException.class,
+                            () -> documentMcpTool.searchDocuments("budget", null, 13L, null, null, null, null, null, null))
+                                                                                                                           .getMessage()
+                                                                                                                           .contains("limited to the space with id 12"));
+    assertThrows(IllegalAccessException.class,
+                 () -> documentMcpTool.searchDocuments("budget", null, null, "Legal", null, null, null, null, null));
+    assertThrows(IllegalAccessException.class,
+                 () -> documentMcpTool.searchDocuments("budget", null, null, null, otherFolder, null, null, null, null));
+    assertThrows(IllegalAccessException.class,
+                 () -> documentMcpTool.searchDocuments(null, "budget.pdf", 13L, null, null, null, null, null, null));
+    verify(documentFileService, never()).search(any(DocumentTimelineFilter.class), any(), anyInt(), anyInt());
+    verify(documentFileService, never()).findDocumentsByName(any(), any(), anyLong(), anyInt());
+
+    documentMcpTool.searchDocuments(null, "budget.pdf", null, null, null, null, null, null, null);
+    verify(documentFileService).findDocumentsByName(eq("budget.pdf"), eq(512L), eq(USER_IDENTITY_ID), anyInt());
+
+    scopeSpaceId = null;
+    scopeUnreadable = true;
+    Mockito.clearInvocations(documentFileService);
+    assertThrows(IllegalAccessException.class,
+                 () -> documentMcpTool.searchDocuments("budget", null, null, null, null, null, null, null, null));
+    verify(documentFileService, never()).search(any(DocumentTimelineFilter.class), any(), anyInt(), anyInt());
+
+    scopeUnreadable = false;
+    documentMcpTool.searchDocuments("budget", null, null, null, null, null, null, null, null);
+    verify(documentFileService).search(filters.capture(), any(), anyInt(), anyInt());
+    assertNull(filters.getValue().getOwnerId());
+  }
+
+  /**
+   * In a call limited to a space, a search names the files of that space only:
+   * a search by query, or by a name found as text, asks the storage not to
+   * follow the drive's shortcuts, whose targets may lie in another drive, and
+   * a name match the lookup answers through such a shortcut is dropped when
+   * its file lies in another space; a call that isn't limited follows every
+   * shortcut and keeps every match (EXO-95282).
+   * Mutants: the query search left to follow shortcuts, the name's text
+   * search left to, an unlimited call kept from them, a name match of
+   * another space kept, every name match dropped.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void aSearchLimitedToASpaceNamesNoFileOutsideIt() throws Exception {
+    Space legal = new Space();
+    legal.setId("12");
+    legal.setPrettyName("legal");
+    when(spaceService.getSpaceById("12")).thenReturn(legal);
+    when(spaceService.canViewSpace(legal, USERNAME)).thenReturn(true);
+    when(identityManager.getOrCreateSpaceIdentity("legal")).thenReturn(new org.exoplatform.social.core.identity.model.Identity("512"));
+    when(documentFileService.search(any(DocumentTimelineFilter.class), any(), anyInt(), anyInt())).thenReturn(List.of());
+    ArgumentCaptor<DocumentTimelineFilter> filters = ArgumentCaptor.forClass(DocumentTimelineFilter.class);
+
+    scopeSpaceId = 12L;
+    documentMcpTool.searchDocuments("budget", null, null, null, null, null, null, null, null);
+    documentMcpTool.searchDocuments(null, "budget.pdf", null, null, null, null, null, null, null);
+    scopeSpaceId = null;
+    documentMcpTool.searchDocuments("budget", null, null, null, null, null, null, null, null);
+    verify(documentFileService, times(3)).search(filters.capture(), any(), anyInt(), anyInt());
+    assertEquals(List.of(true, true, false),
+                 filters.getAllValues().stream().map(DocumentTimelineFilter::isExcludeShortcutTargets).toList());
+
+    String inSpace = "ae0688cd7f00010134384ab7e1b15a61";
+    String elsewhere = "ae0688cd7f00010134384ab7e1b15a62";
+    when(documentFileService.getDocumentSpaceGroupId(inSpace)).thenReturn("/spaces/legal");
+    when(documentFileService.getDocumentSpaceGroupId(elsewhere)).thenReturn("/spaces/other");
+    when(spaceService.getSpaceByGroupId("/spaces/legal")).thenReturn(legal);
+    Space other = new Space();
+    other.setId("13");
+    when(spaceService.getSpaceByGroupId("/spaces/other")).thenReturn(other);
+    when(documentFileService.findDocumentsByName(eq("budget.pdf"), any(), anyLong(), anyInt()))
+        .thenReturn(List.of(new DocumentNameMatch(fileNode(inSpace, "application/pdf"), 512L, "/contracts"),
+                            new DocumentNameMatch(fileNode(elsewhere, "application/pdf"), 512L, "/links")));
+
+    scopeSpaceId = 12L;
+    assertEquals(List.of(inSpace),
+                 documentMcpTool.searchDocuments(null, "budget.pdf", null, null, null, null, null, null, null)
+                                .stream()
+                                .map(DocumentModel::getId)
+                                .toList());
+    scopeSpaceId = null;
+    assertEquals(2, documentMcpTool.searchDocuments(null, "budget.pdf", null, null, null, null, null, null, null).size());
+  }
+
+  /**
+   * In a call limited to a space, the folder tree keeps the folders of that
+   * space's drive only: a folder a shortcut stands for in another drive is
+   * left out with the folders under it, and so is a drive whose path only
+   * starts like the space's. A call that isn't limited keeps the whole tree
+   * and reads no root folder; one whose space can't be read is refused
+   * (EXO-95282).
+   * Mutants: the pruning removed, applied to the top level only, a path
+   * prefix taken without its separator, an unreadable scope taken as
+   * unlimited.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void aFolderTreeLimitedToASpaceKeepsThatSpacesFolders() throws Exception {
+    String drive = "/Groups/spaces/legal/Documents";
+    when(documentFileService.getRootFolderOwnerId(FOLDER_ID)).thenReturn(OWNER_ID);
+    FolderNode root = folderNode("root-1");
+    root.setPath(drive);
+    lenient().when(documentFileService.getSpaceRootFolder(eq(12L), eq(currentIdentity))).thenReturn(root);
+    FullTreeItem elsewhere = new FullTreeItem("private-1", "Private", "/Users/m___/mary/Private/Plans", null, false, "1");
+    FullTreeItem sub = new FullTreeItem("sub-1", "Sub", drive + "/Projects/Sub", List.of(elsewhere), false, "1");
+    FullTreeItem otherSpace = new FullTreeItem("other-1",
+                                               "Other",
+                                               "/Groups/spaces/other/Documents/Plans",
+                                               List.of(new FullTreeItem("other-2", "Deep", "/Groups/spaces/other/Documents/Plans/Deep", null, false, "1")),
+                                               false,
+                                               "1");
+    FullTreeItem lookAlike = new FullTreeItem("alike-1", "Alike", drive + "2/Plans", null, false, "1");
+    FullTreeItem projects = new FullTreeItem(FOLDER_ID, "Projects", drive + "/Projects", List.of(sub, otherSpace, lookAlike), false, "1");
+    when(documentFileService.getFullTreeData(eq(OWNER_ID), eq(FOLDER_ID), any(), eq(USER_IDENTITY_ID), anyBoolean(), anyBoolean()))
+                                                                                                                                 .thenReturn(List.of(projects));
+
+    scopeSpaceId = 12L;
+    List<DocumentTreeItemModel> tree = documentMcpTool.getFolderTree(FOLDER_ID, true);
+    assertEquals(1, tree.size());
+    assertEquals(List.of("sub-1"), tree.get(0).children().stream().map(DocumentTreeItemModel::id).toList());
+    assertTrue(tree.get(0).children().get(0).children().isEmpty());
+
+    scopeSpaceId = null;
+    scopeUnreadable = true;
+    assertThrows(IllegalAccessException.class, () -> documentMcpTool.getFolderTree(FOLDER_ID, true));
+
+    scopeUnreadable = false;
+    Mockito.clearInvocations(documentFileService);
+    tree = documentMcpTool.getFolderTree(FOLDER_ID, true);
+    assertEquals(List.of("sub-1", "other-1", "alike-1"), tree.get(0).children().stream().map(DocumentTreeItemModel::id).toList());
+    assertEquals(1, tree.get(0).children().get(0).children().size());
+    verify(documentFileService, never()).getSpaceRootFolder(anyLong(), any());
+  }
+
+  /**
+   * In a call limited to a space, a node the platform created for the space
+   * (creator {@code __system}) is neither trashed, shared nor publicly
+   * linked, as the Documents application keeps those actions from a space
+   * member; a call whose space can't be read is refused; a call that isn't
+   * limited keeps the storage's own rules (EXO-95280).
+   * Mutants: the creator check removed from one of the three tools, an
+   * unreadable scope taken as unlimited, an unlimited call checked.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void aCallLimitedToASpaceNeitherTrashesNorSharesNorLinksThePlatformsNodes() throws Exception {
+    FileNode systemFile = fileNode(DOCUMENT_ID, "application/pdf");
+    systemFile.setCreatorUserName("__system");
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(systemFile);
+    lenient().when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+    Space legal = new Space();
+    legal.setId("12");
+    lenient().when(spaceService.getSpaceById("12")).thenReturn(legal);
+    lenient().when(spaceService.isMember(legal, "mary")).thenReturn(true);
+
+    for (boolean unreadable : List.of(false, true)) {
+      scopeSpaceId = unreadable ? null : 12L;
+      scopeUnreadable = unreadable;
+      assertThrows(IllegalAccessException.class, () -> documentMcpTool.deleteDocument(DOCUMENT_ID));
+      assertThrows(IllegalAccessException.class, () -> documentMcpTool.shareDocument(DOCUMENT_ID, "mary", null, null, null));
+      assertThrows(IllegalAccessException.class, () -> documentMcpTool.createPublicLink(DOCUMENT_ID, null, null));
+    }
+    verify(documentFileService, never()).deleteDocument(any(), any(), anyBoolean(), anyLong(), anyLong());
+    verify(documentFileService, never()).updatePermissions(any(), any(), anyLong());
+    verify(publicDocumentAccessService, never()).createPublicDocumentAccess(anyLong(), any(), any(), anyLong(), anyBoolean());
+
+    scopeSpaceId = null;
+    scopeUnreadable = false;
+    documentMcpTool.deleteDocument(DOCUMENT_ID);
+    verify(documentFileService).deleteDocument(eq("/documents/report.pdf"), eq(DOCUMENT_ID), eq(true), eq(0L), eq(USER_IDENTITY_ID));
+  }
+
+  /**
+   * In a call limited to a space, a document is shared with a member of that
+   * space, or a super manager of spaces, and never with a user outside it
+   * nor with a space, the scope's own included; a call that isn't limited
+   * shares with anyone the storage lets it (EXO-95280).
+   * Mutants: the membership check removed or inverted, the super manager
+   * refused, a space recipient let through.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void aShareLimitedToASpaceGoesToItsMembersOnly() throws Exception {
+    FileNode file = fileNode(DOCUMENT_ID, "application/pdf");
+    file.setCreatorUserName(USERNAME);
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(file);
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+    Space legal = new Space();
+    legal.setId("12");
+    legal.setPrettyName("legal");
+    when(spaceService.getSpaceById("12")).thenReturn(legal);
+    when(spaceService.isMember(legal, "mary")).thenReturn(true);
+    when(spaceService.isMember(legal, "john")).thenReturn(false);
+    when(spaceService.isMember(legal, "root")).thenReturn(false);
+    when(spaceService.isSuperManager(legal, "root")).thenReturn(true);
+    when(identityManager.getOrCreateUserIdentity("mary")).thenReturn(new org.exoplatform.social.core.identity.model.Identity("201"));
+    when(identityManager.getOrCreateUserIdentity("root")).thenReturn(new org.exoplatform.social.core.identity.model.Identity("202"));
+    lenient().when(identityManager.getOrCreateUserIdentity("john")).thenReturn(new org.exoplatform.social.core.identity.model.Identity("203"));
+
+    scopeSpaceId = 12L;
+    assertTrue(assertThrows(IllegalAccessException.class,
+                            () -> documentMcpTool.shareDocument(DOCUMENT_ID, "john", null, null, null)).getMessage()
+                                                                                                       .contains("'john' isn't one"));
+    assertThrows(IllegalAccessException.class, () -> documentMcpTool.shareDocument(DOCUMENT_ID, null, 12L, null, null));
+    assertThrows(IllegalAccessException.class, () -> documentMcpTool.shareDocument(DOCUMENT_ID, null, null, "Legal", null));
+    verify(documentFileService, never()).updatePermissions(any(), any(), anyLong());
+
+    documentMcpTool.shareDocument(DOCUMENT_ID, "mary", null, null, false);
+    documentMcpTool.shareDocument(DOCUMENT_ID, "root", null, null, false);
+    verify(documentFileService).updatePermissions(eq(DOCUMENT_ID), argThat((NodePermission np) -> np.getToShare().containsKey(201L)), eq(USER_IDENTITY_ID));
+    verify(documentFileService).updatePermissions(eq(DOCUMENT_ID), argThat((NodePermission np) -> np.getToShare().containsKey(202L)), eq(USER_IDENTITY_ID));
+
+    scopeSpaceId = null;
+    documentMcpTool.shareDocument(DOCUMENT_ID, "john", null, null, false);
+    verify(documentFileService).updatePermissions(eq(DOCUMENT_ID), argThat((NodePermission np) -> np.getToShare().containsKey(203L)), eq(USER_IDENTITY_ID));
+  }
+
+  /**
+   * In a call limited to a space, a version is restored only once its file
+   * is known, read by the user and not one the platform created for the
+   * space; a version of no file is not found; a call whose space can't be
+   * read is refused; a call that isn't limited doesn't look the file up.
+   * Mutants: the version's file not read, the creator check removed, an
+   * unreadable scope taken as unlimited, an unlimited call checked.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void aVersionRestoreLimitedToASpaceNeedsItsFile() throws Exception {
+    String systemFileId = "ce0688cd7f00010134384ab7e1b15a50";
+    FileNode file = fileNode(DOCUMENT_ID, "application/pdf");
+    file.setCreatorUserName(USERNAME);
+    FileNode systemFile = fileNode(systemFileId, "application/pdf");
+    systemFile.setCreatorUserName("__system");
+    when(documentFileService.getVersionDocumentId("version-1")).thenReturn(DOCUMENT_ID);
+    when(documentFileService.getVersionDocumentId("version-2")).thenReturn(systemFileId);
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(file);
+    when(documentFileService.getDocumentById(systemFileId, USERNAME)).thenReturn(systemFile);
+    when(documentFileService.restoreVersion(anyString(), eq(USERNAME))).thenReturn(fileVersion());
+
+    scopeSpaceId = 12L;
+    assertThrows(IllegalAccessException.class, () -> documentMcpTool.restoreDocumentVersion("version-2"));
+    assertThrows(ObjectNotFoundException.class, () -> documentMcpTool.restoreDocumentVersion("version-3"));
+    scopeSpaceId = null;
+    scopeUnreadable = true;
+    assertThrows(IllegalAccessException.class, () -> documentMcpTool.restoreDocumentVersion("version-1"));
+    verify(documentFileService, never()).restoreVersion(any(), any());
+
+    scopeUnreadable = false;
+    Mockito.clearInvocations(documentFileService);
+    documentMcpTool.restoreDocumentVersion("version-2");
+    verify(documentFileService, never()).getVersionDocumentId(any());
+
+    scopeSpaceId = 12L;
+    assertEquals("version-1", documentMcpTool.restoreDocumentVersion("version-1").id());
+    verify(documentFileService).restoreVersion("version-1", USERNAME);
   }
 
 }

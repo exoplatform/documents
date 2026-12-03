@@ -939,6 +939,35 @@ public interface DocumentFileStorage {
   String getDocumentSpaceGroupId(String documentId);
 
   /**
+   * Tells which space drive a node of the trash was deleted from, read as the
+   * system: the drive its original location ({@code exo:restorePath}) lies
+   * in. Only a node moved to the trash itself carries that location; a node
+   * under a trashed folder, a shortcut or a share link, and a node outside
+   * the trash belong to no space here.
+   *
+   * @param documentId the node id
+   * @return the group id ({@code /spaces/<name>}) of the space whose
+   *         {@code Documents} drive the node was deleted from, or null when
+   *         the node is missing, isn't a node moved to the trash, is a
+   *         shortcut or a share link, was deleted from anywhere else, or
+   *         can't be read
+   */
+  default String getTrashedDocumentSpaceGroupId(String documentId) {
+    return null;
+  }
+
+  /**
+   * Tells which file a version is a version of, read as the system.
+   *
+   * @param versionId the version's id
+   * @return the id of the file the version belongs to, or null when no
+   *         version has that id, or it can't be read
+   */
+  default String getVersionDocumentId(String versionId) {
+    return null;
+  }
+
+  /**
    * Retrieves a document content By its Id
    *
    * @param documentId  target file node id
@@ -1014,6 +1043,20 @@ public interface DocumentFileStorage {
    * @return true if has edit permission or false
    */
   boolean hasEditPermissions(String nodeId, Identity aclUserIdentity);
+
+  /**
+   * Tells whether the given identity may edit a node, read with that
+   * identity's own rights whoever the current thread's user is, unlike
+   * {@link #hasEditPermissions}, whose session acts as the thread's user.
+   *
+   * @param nodeId the node id
+   * @param aclIdentity the identity whose right is asked
+   * @return true when that identity can read the node and edit it, false
+   *         otherwise, for a missing identity, or when the check fails
+   */
+  default boolean hasEditPermissionsAsIdentity(String nodeId, Identity aclIdentity) {
+    return false;
+  }
 
   /**
    * Gets a download item of a given document
