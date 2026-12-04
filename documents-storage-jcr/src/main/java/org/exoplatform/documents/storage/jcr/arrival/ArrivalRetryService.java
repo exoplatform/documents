@@ -78,8 +78,10 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * cluster ({@link RepositoryRunLock}). Each recorded node is read by its id
  * through a system session at its turn, its records read again then and folded
  * ({@link ArrivalRecordFold}), and handled through ecms' helper
- * ({@link DocumentArrival#handleNode}), source {@code retry}; the keys read at
- * its turn are removed once it is handled, a failure recorded after them staying
+ * ({@link DocumentArrival#handleNode}), or, for a node whose own list a version
+ * restore gave it, by taking that list away through
+ * {@link DocumentSpaceGuard#restoreAccessList}, source {@code retry}; the keys
+ * read at its turn are removed once it is handled, a failure recorded after them staying
  * for the next run. A node that fails again stays recorded, logged at ERROR with
  * its id.
  */
@@ -318,7 +320,7 @@ public class ArrivalRetryService {
     }
     if (turn.mergeDeferred().get()) {
       removeRecords(nodeId, outside);
-      LOG.warn("Node {}: its creator's entry is handled, the entries it takes wait on an ancestor still recorded, below {}: it stays recorded",
+      LOG.warn("Node {}: its creator's entry is handled, the entries it takes wait on an ancestor still recorded, at or below {}: it stays recorded",
                nodeId,
                turn.waitedAncestors());
       return NodeRetryResult.MERGE_DEFERRED;

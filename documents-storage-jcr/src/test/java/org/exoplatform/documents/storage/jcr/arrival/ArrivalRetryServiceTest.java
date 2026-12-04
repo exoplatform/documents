@@ -601,6 +601,83 @@ class ArrivalRetryServiceTest {
     assertEquals(CHANGED, removal.expectedList());
   }
 
+  /**
+   * The current-list test, a last arrival with no list, finds its folder gone:
+   * the creator's entry is removed alone on the current list. Kills a
+   * FOLDER_OUTSIDE that clears the records with nothing written.
+   */
+  @Test
+  void testTheCurrentListTestWhoseFolderLeftTheDriveRemovesTheCreatorsEntryAlone() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", null, "folder"));
+    node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, CHANGED),
+                                               outcome(NodeArrivalStatus.WRITTEN, CHANGED));
+
+    assertTrue(service.retryNode("n1"));
+
+    NodeArrivalRequest removal = requests(2).get(1);
+    assertEquals(List.of(NodeArrivalStep.removal()), removal.steps());
+    assertNull(removal.startingList());
+    assertEquals(CHANGED, removal.expectedList());
+    verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  /**
+   * A removal alone on a list changed since that keeps finding it changed, up
+   * to the limit, keeps the records. Kills a last CHANGED read as done.
+   */
+  @Test
+  void testARemovalAloneWhoseListKeepsChangingKeepsTheRecords() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED),
+                                               outcome(NodeArrivalStatus.CHANGED, CHANGED));
+
+    assertFalse(service.retryNode("n1"));
+
+    verify(arrival, times(2 + DocumentArrivalHandler.MAX_ATTEMPTS)).handleNode(any());
+    verify(recorder, never()).remove(anyString());
+  }
+
+  /**
+   * A removal alone that finds the list changed decides again on the list it
+   * read. Kills the retry disabled.
+   */
+  @Test
+  void testARemovalAloneThatFindsTheListChangedIsDecidedAgainOnTheListRead() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED),
+                                               outcome(NodeArrivalStatus.CHANGED, CHANGED),
+                                               outcome(NodeArrivalStatus.CHANGED, SAVED),
+                                               outcome(NodeArrivalStatus.WRITTEN, SAVED));
+
+    assertTrue(service.retryNode("n1"));
+
+    NodeArrivalRequest last = requests(4).get(3);
+    assertEquals(List.of(NodeArrivalStep.removal()), last.steps());
+    assertEquals(SAVED, last.expectedList());
+    verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  /**
+   * A removal alone that fails after a changed list keeps the records. Kills a
+   * removal failure read as done.
+   */
+  @Test
+  void testARemovalAloneThatFailsAfterAChangedListKeepsTheRecords() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED),
+                                               outcome(NodeArrivalStatus.CHANGED, CHANGED),
+                                               outcome(NodeArrivalStatus.FAILED, CHANGED));
+
+    assertFalse(service.retryNode("n1"));
+
+    verify(arrival, times(3)).handleNode(any());
+    verify(recorder, never()).remove(anyString());
+  }
+
   @Test
   void testAFolderThatLeftTheDriveAndARemovalThatFailsKeepTheRecords() throws Exception {
     record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
