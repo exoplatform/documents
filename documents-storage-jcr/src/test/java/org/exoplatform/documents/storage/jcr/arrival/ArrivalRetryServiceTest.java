@@ -1053,6 +1053,27 @@ class ArrivalRetryServiceTest {
     verify(recorder, never()).remove(anyString());
   }
 
+  /**
+   * Paths are compared by segment: a sibling folder whose path is a prefix of
+   * the node's folder ("f" beside "f2") is no ancestor, and gives no entries.
+   * Kills a prefix comparison.
+   */
+  @Test
+  void testAnUndecidedSiblingWhosePathIsAPrefixIsNoAncestor() throws Exception {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", null));
+    record("f:RESTORE:1", restore("f", null, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("f", DRIVE, SAVED, "/Groups/spaces/team/landing/f");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/landing/f2/a");
+    handleNodeAnswers(Map.of("f", NodeArrivalStatus.WRITTEN, "a", NodeArrivalStatus.WRITTEN));
+
+    service.retry();
+
+    NodeArrivalRequest request = requests(2).stream().filter(sent -> sent.nodeId().equals("a")).findFirst().orElseThrow();
+    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request.steps());
+    verify(recorder).remove("a:RESTORE:1");
+  }
+
   @Test
   void testAnUndecidedAncestorFoundKeptGivesTheNodeBelowItItsEntries() throws Exception {
     restoredUnderUndecidedAncestor(NodeArrivalStatus.WRITTEN, SAVED);
