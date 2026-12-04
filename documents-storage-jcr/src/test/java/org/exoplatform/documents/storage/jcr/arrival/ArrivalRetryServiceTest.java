@@ -708,6 +708,23 @@ class ArrivalRetryServiceTest {
   }
 
   /**
+   * A removal alone whose node lost its own list in between: nothing to
+   * remove, the records cleared. Kills the no-list branch answering false.
+   */
+  @Test
+  void testARemovalAloneOnANodeThatLostItsOwnListIsDone() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED),
+                                               outcome(NodeArrivalStatus.CHANGED, null));
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(arrival, times(2)).handleNode(any());
+    verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  /**
    * A removal alone that fails after a changed list keeps the records. Kills a
    * removal failure read as done.
    */
@@ -871,6 +888,44 @@ class ArrivalRetryServiceTest {
                    never());
     }
 
+    verify(recorder).remove("n1:VERSION_RESTORE:1");
+  }
+
+  /**
+   * A node whose own list a run already took away, its keys left: the drop
+   * finds no list and the current-list test has nothing to retry. Kills the
+   * no-list branch of the current-list test answering false.
+   */
+  @Test
+  void testADropAlreadyDoneBeforeAnArrivalIsClearedWithNoWrite() throws Exception {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    record("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, null, "/Groups/spaces/team/doc");
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(arrival, never()).handleNode(any());
+    verify(guard, never()).restoreAccessList(any(), any());
+    verify(recorder).remove("n1:VERSION_RESTORE:1");
+    verify(recorder).remove("n1:ARRIVAL:2");
+  }
+
+  /**
+   * Version restores only, the own list already taken away: kept as it is,
+   * logged without a creator entry. Kills the null check dropped from the
+   * WARN's guard.
+   */
+  @Test
+  void testADropAlreadyDoneOfVersionRestoresOnlyIsLoggedWithoutACreatorEntry() throws Throwable {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    node("n1", DRIVE, null, "/Groups/spaces/team/doc");
+
+    List<ILoggingEvent> warnings = logged(ArrivalRetryService.class, Level.WARN, () -> assertTrue(service.retryNode("n1")));
+
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).getFormattedMessage().contains("n1"));
+    assertFalse(warnings.get(0).getFormattedMessage().contains("john"));
+    verify(guard, never()).restoreAccessList(any(), any());
     verify(recorder).remove("n1:VERSION_RESTORE:1");
   }
 
