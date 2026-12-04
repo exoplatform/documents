@@ -773,8 +773,8 @@ public class DocumentFileServiceTest {
    * version's list may name the document's creator, or lack the entries the
    * space gave it since. A document outside every space takes its version's
    * list; one whose space cannot be read keeps its current list. Mutants: the
-   * old rule (kept only while the space keeps its documents inside or for a
-   * user who may not manage access), the answer when undecidable inverted.
+   * list kept only while the space keeps its documents inside or for a user
+   * who may not manage access; the answer when undecidable inverted.
    */
   @Test
   public void restoreVersionKeepsTheAccessListOfEveryDocumentOfASpace() throws Exception {
