@@ -21,9 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -803,6 +805,52 @@ class ArrivalRetryServiceTest {
     assertEquals(List.of(NodeArrivalStep.arrival("folder")), request().steps());
     assertEquals(CHANGED, request().expectedList());
     verify(recorder).remove("n1:ARRIVAL:2");
+  }
+
+  /**
+   * A brought-back list that does not name the creator is taken away with no
+   * CREATOR_ACCESS_REMOVED line. Kills the audit logged whatever the list.
+   */
+  @Test
+  void testTakingAwayAListWithoutTheCreatorLogsNoRemoval() throws Exception {
+    Map<String, List<String>> others = Map.of("mary", List.of("read"));
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, others));
+    ExtendedNode node = node("n1", DRIVE, others, "/Groups/spaces/team/doc");
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      assertTrue(service.retryNode("n1"));
+      audit.verify(() -> SpaceSecurityAudit.creatorAccessRemoved(anyLong(),
+                                                                 nullable(String.class),
+                                                                 nullable(String.class),
+                                                                 nullable(String.class)),
+                   never());
+    }
+
+    verify(guard).restoreAccessList(node, null);
+    verify(recorder).remove("n1:VERSION_RESTORE:1");
+  }
+
+  /**
+   * A version restore of a document with no list of its own that brought back
+   * none either (both lists recorded null): nothing to take away, no audit,
+   * the record cleared. Kills the null check dropped, whose exception would
+   * keep the node recorded for good.
+   */
+  @Test
+  void testAVersionRestoreThatLeftNoListOfItsOwnIsClearedWithNoAudit() throws Exception {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, null));
+    node("n1", DRIVE, null, "/Groups/spaces/team/doc");
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      assertTrue(service.retryNode("n1"));
+      audit.verify(() -> SpaceSecurityAudit.creatorAccessRemoved(anyLong(),
+                                                                 nullable(String.class),
+                                                                 nullable(String.class),
+                                                                 nullable(String.class)),
+                   never());
+    }
+
+    verify(recorder).remove("n1:VERSION_RESTORE:1");
   }
 
   @Test
