@@ -779,7 +779,6 @@ public class DocumentFileServiceTest {
   @Test
   public void restoreVersionKeepsTheAccessListOfEveryDocumentOfASpace() throws Exception {
     SpaceSecurityService spaceSecurityService = limitAccessManagement("username", true);
-    when(spaceSecurityService.getSettings(7L)).thenReturn(new SpaceSecuritySettings());
 
     documentFileService.restoreVersion("123", "username");
     verify(documentFileStorage).restoreVersion("123", "username", true);
