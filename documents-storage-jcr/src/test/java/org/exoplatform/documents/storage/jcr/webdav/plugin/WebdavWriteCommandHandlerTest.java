@@ -404,9 +404,14 @@ public class WebdavWriteCommandHandlerTest {
     doReturn(recorder).when(spiedHandler).getArrivalFailureRecorder();
   }
 
+  /**
+   * A document outside every space, restored by a user the guard allows,
+   * takes the version's list: the branch where nothing is put back. Mutant:
+   * the list put back whatever the document's space.
+   */
   @Test
   @SneakyThrows
-  public void testUncheckoutLeavesTheAccessListToAUserTheSpaceAllows() {
+  public void testUncheckoutOutsideEverySpaceRestoresTheVersionsList() {
     DocumentSpaceGuard guard = mockUncheckout(null);
 
     spiedHandler.uncheckout(session, JCR_PATH);
@@ -1125,7 +1130,7 @@ public class WebdavWriteCommandHandlerTest {
    * save: once the move has committed, a node arriving in a space's drive has
    * lost its creator's entry, which would refuse a later write to a mover who
    * created it. The mapping follows the save. Mutant: the save before the
-   * properties, as before US14.
+   * properties are set.
    */
   @Test
   @SneakyThrows
@@ -1174,8 +1179,8 @@ public class WebdavWriteCommandHandlerTest {
 
   /**
    * An arrival that fails on a copy made onto a free name: the copy is
-   * deleted through a system session and the COPY answers 500. Mutant: the
-   * copy kept.
+   * deleted through a system session and the COPY answers 500, saying the
+   * space's access could not be given. Mutant: the copy kept.
    */
   @Test
   @SneakyThrows
@@ -1184,7 +1189,9 @@ public class WebdavWriteCommandHandlerTest {
     when(pathCommandHandler.resolveToJcrPath(session, WEBDAV_FILE_PATH)).thenThrow(new WebDavException(404, "missing"));
     givenCopyIntoSpace(false);
 
-    assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false));
+    WebDavException exception = assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false));
+
+    assertEquals("The document could not be given the access of the space it was added to", exception.getMessage());
 
     verify(copyNode).remove();
     verify(copySystemSession, org.mockito.Mockito.times(2)).save();
@@ -1229,8 +1236,9 @@ public class WebdavWriteCommandHandlerTest {
 
   /**
    * A copy onto a free name whose names cannot be written is deleted, with no
-   * arrival, the failed save's changes discarded; the COPY answers 500.
-   * Mutants: no deletion, the arrival run on it.
+   * arrival, the failed save's changes discarded; the COPY answers 500, saying
+   * the name could not be written, no space's access being involved. Mutants:
+   * no deletion, the arrival run on it, the arrival's phrase answered.
    */
   @Test
   @SneakyThrows
@@ -1240,7 +1248,9 @@ public class WebdavWriteCommandHandlerTest {
     givenCopyIntoSpace(true);
     doThrow(new RepositoryException("refused")).doNothing().when(copySystemSession).save();
 
-    assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false));
+    WebDavException exception = assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false));
+
+    assertEquals("The copy's name could not be written", exception.getMessage());
 
     verify(copySystemSession).refresh(false);
     verify(copyNode).remove();
@@ -1392,8 +1402,8 @@ public class WebdavWriteCommandHandlerTest {
    * to the trash, so that this read cannot fail the COPY after that removal.
    * The copy itself still reads the source by its path: a source moved away
    * between the removal and the copy fails the COPY there, the target in the
-   * trash and no copy made, as before US14 (the copy is a mock here). Mutant:
-   * the source's path read between the removal and the copy.
+   * trash and no copy made (the copy is a mock here). Mutant: the source's
+   * path read between the removal and the copy.
    */
   @Test
   @SneakyThrows
@@ -1416,6 +1426,32 @@ public class WebdavWriteCommandHandlerTest {
     handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, true);
 
     assertTargetReplacedThenCopied();
+  }
+
+  /**
+   * A copy that cannot be read once made has no id: it is neither handled nor
+   * deleted by its path, which may name another node by then (here, a node
+   * another request wrote there, which a second read of the path finds), and
+   * the COPY answers 500, saying the copy could not be read (a known limit).
+   * Mutants: the phrase of another failure answered, the node at the path
+   * deleted.
+   */
+  @Test
+  @SneakyThrows
+  public void testCopyThatCannotBeReadOnceMadeFailsUnhandled() {
+    givenCopySource();
+    when(pathCommandHandler.resolveToJcrPath(session, WEBDAV_FILE_PATH)).thenThrow(new WebDavException(404, "missing"));
+    givenCopyIntoSpace(true);
+    NodeImpl another = mock(NodeImpl.class);
+    when(copySystemSession.getItem(NEW_TARGET_JCR_PATH)).thenThrow(new RepositoryException("down")).thenReturn(another);
+    when(session.getItem(NEW_TARGET_JCR_PATH)).thenReturn(another);
+
+    WebDavException exception = assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false));
+
+    assertEquals("The copy was made but could not be read", exception.getMessage());
+    verify(copyArrival, never()).arrive(any(), any(), any());
+    verify(another, never()).remove();
+    verify(copyNode, never()).remove();
   }
 
   /**

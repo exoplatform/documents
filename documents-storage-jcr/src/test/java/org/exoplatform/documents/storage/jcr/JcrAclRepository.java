@@ -81,7 +81,16 @@ public final class JcrAclRepository {
    * @throws Exception when the container cannot start
    */
   public static RepositoryService repositoryService() throws Exception {
-    return startContainer().getComponentInstanceOfType(RepositoryService.class);
+    return component(RepositoryService.class);
+  }
+
+  /**
+   * @param type a component's type
+   * @return that component of the started container
+   * @throws Exception when the container cannot start
+   */
+  public static <T> T component(Class<T> type) throws Exception {
+    return startContainer().getComponentInstanceOfType(type);
   }
 
   private static String property(String name) {

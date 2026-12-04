@@ -1718,8 +1718,13 @@ public class JCRDocumentFileStorageTest {
     verify(guard, never()).restoreAccessList(any(), any());
   }
 
+  /**
+   * A restore keeping the access list puts it back through a system session
+   * before the checkin, so that the new version carries it too, and records a
+   * put-back that fails. The service decides when the list is kept.
+   */
   @Test
-  public void restoreVersionKeepsTheAccessListOfAUserTheSpaceRefuses() throws RepositoryException {
+  public void restoreVersionPutsTheListBackBeforeTheCheckinAndRecordsAFailure() throws RepositoryException {
     org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
     when(identityRegistry.getIdentity("user")).thenReturn(identity);
     ManageableRepository manageableRepository = mock(ManageableRepository.class);

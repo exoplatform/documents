@@ -112,6 +112,10 @@ public class WebdavWriteCommandHandler {
   private static final String     COPY_ARRIVAL_FAILED            =
                                                       "The document could not be given the access of the space it was added to";
 
+  private static final String     COPY_NOT_NAMED                 = "The copy's name could not be written";
+
+  private static final String     COPY_NOT_READ                  = "The copy was made but could not be read";
+
   private static final String     VERSION_ACCESS_NOT_KEPT        =
                                                           "The version is restored, but the document's access could not be kept";
 
@@ -376,17 +380,20 @@ public class WebdavWriteCommandHandler {
       Session systemSession = systemProvider.getSession(workspace.getName(), repositoryService.getCurrentRepository());
       Node copy = (Node) systemSession.getItem(targetJcrPath);
       copyId = ((ExtendedNode) copy).getIdentifier();
-      namesWritten = writeCopyNames(systemSession, copy, webDavTargetPath, targetVisibleName);
+      namesWritten = writeCopyNames(systemSession, copy, copyId, webDavTargetPath, targetVisibleName);
     } catch (RepositoryException e) {
       // not identified, so never deleted by its path, which may name another node by now: a known limit, as the
       // ecms WebDAV's copy that it cannot identify
       LOG.error("Copy added at {} could not be read: it keeps its source's access lists", targetJcrPath, e);
-      throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_ARRIVAL_FAILED);
+      throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_NOT_READ);
     } finally {
       systemProvider.close();
     }
     if (!handleCopyArrival(workspace.getName(), sourcePath, targetJcrPath, copyId, !replaced, namesWritten)) {
       throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_ARRIVAL_FAILED);
+    }
+    if (!namesWritten) {
+      throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_NOT_NAMED);
     }
   }
 
@@ -400,7 +407,7 @@ public class WebdavWriteCommandHandler {
    *
    * @return true when they are written
    */
-  private boolean writeCopyNames(Session systemSession, Node copy, String webDavTargetPath, String visibleName) {
+  private boolean writeCopyNames(Session systemSession, Node copy, String copyId, String webDavTargetPath, String visibleName) {
     try {
       if (copy.isNodeType(EXO_SORTABLE)) {
         copy.setProperty(EXO_NAME, getNodeName(copy));
@@ -410,7 +417,7 @@ public class WebdavWriteCommandHandler {
       systemSession.save();
       return true;
     } catch (Exception e) {
-      LOG.error("Copy added at {}: its name, title and mapping could not be written", webDavTargetPath, e);
+      LOG.error("Copy {} added at {}: its name, title and mapping could not be written", copyId, webDavTargetPath, e);
       try {
         systemSession.refresh(false);
       } catch (RepositoryException refreshException) {
@@ -433,7 +440,8 @@ public class WebdavWriteCommandHandler {
    * their creator's entry and recorded for the retry, as a copy whose
    * deletion fails is.
    *
-   * @return false when the COPY must fail
+   * @return false when the arrival failed or could not be decided; a copy
+   *         whose names could not be written fails the COPY on its own
    */
   private boolean handleCopyArrival(String workspace,
                                     String sourcePath,
@@ -445,13 +453,13 @@ public class WebdavWriteCommandHandler {
     if (!namesWritten && deletable) {
       if (deleteCopy(workspace, copyId)) {
         LOG.error("Copy {} deleted: its name, title and mapping could not be written", copyId);
-        return false;
+        return true;
       }
       deletableNow = false;
     }
     String drive = getDocumentSpaceGuard().getDriveRootOf(copyPath);
     if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
-      return namesWritten;
+      return true;
     }
     String folderId = null;
     Space space;
@@ -474,11 +482,11 @@ public class WebdavWriteCommandHandler {
       systemProvider.close();
     }
     if (space == null) {
-      return namesWritten;
+      return true;
     }
     ArrivalOutcome outcome = getDocumentArrival().arrive(workspace, copyId, space);
     if (outcome.isComplete()) {
-      return namesWritten;
+      return true;
     }
     if (!deletableNow) {
       LOG.error("Copy {} kept, over the file it replaced, though its arrival failed on nodes {}", copyId, outcome.getFailedNodeIds());
