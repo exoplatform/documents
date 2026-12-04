@@ -51,10 +51,12 @@ final class ArrivalRecordFold {
    * starts from the starting list a later record holds, or, as the node's
    * last record, from the node's current list, by the current-list test. A
    * version restore of a document that read its parent's list recorded no list
-   * from before it: as the first record, the fold starts from no list of its
-   * own, which no later record gives back (an arrival or a restore writes
-   * nothing on a node with none, a version restore keeps the list), so the
-   * node's own list is taken away, while it is the one the last failure left.
+   * from before it: as the first record, unless the last is an arrival or a
+   * restore that recorded none (the current-list test above), the fold starts
+   * from no list of its own, which no later record gives back (an arrival or a
+   * restore writes nothing on a node with none, a version restore keeps the
+   * list), so the node's own list is taken away, while it is the one the last
+   * failure left.
    *
    * @param records one node's records, in their stamps' order, not empty
    * @param keptBySpace D-41's test: whether a list gives the space's managers

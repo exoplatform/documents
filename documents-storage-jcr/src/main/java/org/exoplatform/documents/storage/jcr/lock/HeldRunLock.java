@@ -24,8 +24,9 @@ import org.exoplatform.services.log.Log;
 /**
  * A {@link RepositoryRunLock} held by a run. The lock expires when it is not
  * refreshed for the workspace's lock time-out, and a node start's lock sweep
- * may remove it: the run calls {@link #check} before each write and at least
- * every minute otherwise, and stops at the first check that fails. Only a run
+ * may remove it: the run calls {@link #check} before each node's write (each
+ * node's turn) and at least every minute otherwise, and stops at the first
+ * check that fails. Only a run
  * that completed, its lock still its own, releases it: a run that stopped
  * leaves the lock to its holder or to its expiry.
  */
