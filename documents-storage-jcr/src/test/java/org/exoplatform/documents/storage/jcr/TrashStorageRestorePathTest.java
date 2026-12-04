@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage.jcr;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -36,12 +37,14 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import javax.jcr.RepositoryException;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
@@ -49,6 +52,7 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
 import org.exoplatform.documents.service.RecycleBinService;
+import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.FakeJcr.Item;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ManageableRepository;
@@ -59,6 +63,10 @@ import org.exoplatform.services.jcr.impl.core.LocationFactory;
 import org.exoplatform.services.jcr.impl.core.NamespaceRegistryImpl;
 import org.exoplatform.services.jcr.impl.core.SessionImpl;
 import org.exoplatform.services.jcr.impl.core.query.DefaultQueryNodeFactory;
+import org.exoplatform.services.jcr.impl.core.query.QueryRootNode;
+import org.exoplatform.services.jcr.impl.core.query.RelationQueryNode;
+import org.exoplatform.services.jcr.impl.core.query.TraversingQueryNodeVisitor;
+import org.exoplatform.services.jcr.impl.core.query.lucene.Util;
 import org.exoplatform.services.jcr.impl.core.query.sql.JCRSQLQueryBuilder;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.social.core.identity.model.Identity;
@@ -67,10 +75,11 @@ import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
 /**
- * How the nodes of the trash follow a folder that moved, on a workspace kept
- * in memory. The repository does not run the statement here: the test answers
- * it with every marked node of the trash, more than a pattern would select,
- * and gives the statement to the repository's own parser.
+ * How the nodes of the trash and of the quarantine follow a folder that moved,
+ * on a workspace kept in memory. The repository does not run the statements
+ * here: the test answers each with every marked node of the root it names, more
+ * than a pattern would select, and gives them to the repository's own parser,
+ * their pattern read through the engine's own LIKE conversion.
  */
 class TrashStorageRestorePathTest {
 
@@ -104,11 +113,12 @@ class TrashStorageRestorePathTest {
   void setUp() throws Exception {
     jcr = new FakeJcr(WORKSPACE);
     jcr.add("/Trash", "nt:unstructured");
+    jcr.add("/Quarantine", "nt:unstructured");
     jcr.add("/Users/j___/jo___/joh___/john", "nt:unstructured");
     jcr.commit();
     jcr.setQueryHandler(statement -> {
       List<Item> marked = new ArrayList<>();
-      collect(jcr.at("/Trash"), marked);
+      collect(jcr.at(statement.contains("'/Trash/%'") ? "/Trash" : "/Quarantine"), marked);
       return marked;
     });
     SessionImpl systemSession = jcr.session("__system");
@@ -183,6 +193,41 @@ class TrashStorageRestorePathTest {
     assertEquals(Set.of("__system"), jcr.getWriters());
     verify(systemProvider).close();
     verifyNoInteractions(recycleBinService);
+  }
+
+  /**
+   * A document the quarantine holds follows its folder as one of the trash
+   * does, out of its drive too: it is in no Recycle Bin. Mutant: the
+   * quarantine root dropped from the roots (its node keeps its path).
+   */
+  @Test
+  void theNodesQuarantinedFromUnderTheFolderFollowItWhereverItGoes() throws Exception {
+    Item quarantined = trashed("/Quarantine/a", SPACE_ROOT + "/foo/a.pdf");
+    Item leaving = trashed("/Quarantine/b", SPACE_ROOT + "/bar/b.pdf");
+    Item sibling = trashed("/Quarantine/c", SPACE_ROOT + "/foobar/c.pdf");
+
+    trashStorage.updateRestorePath(SPACE_ROOT + "/foo", SPACE_ROOT + "/foo2");
+    trashStorage.updateRestorePath(SPACE_ROOT + "/bar", JOHN_ROOT + "/bar");
+
+    assertEquals(SPACE_ROOT + "/foo2/a.pdf", path(quarantined));
+    assertEquals(JOHN_ROOT + "/bar/b.pdf", path(leaving));
+    assertEquals(SPACE_ROOT + "/foobar/c.pdf", path(sibling));
+  }
+
+  /**
+   * A restore path equal to the folder's old path is another node's: it was
+   * deleted from that path, not from under it. Mutant: the slash dropped from
+   * the comparison (it is rewritten).
+   */
+  @Test
+  void aNodeDeletedFromTheOldPathItselfKeepsItsPath() throws Exception {
+    Item itself = trashed("/Trash/a", SPACE_ROOT + "/foo");
+    int saves = jcr.getSaves();
+
+    trashStorage.updateRestorePath(SPACE_ROOT + "/foo", SPACE_ROOT + "/foo2");
+
+    assertEquals(SPACE_ROOT + "/foo", path(itself));
+    assertEquals(saves, jcr.getSaves());
   }
 
   @Test
@@ -264,15 +309,62 @@ class TrashStorageRestorePathTest {
   }
 
   @Test
-  void theStatementIsKeptToTheTrashReadsThePathLiterallyAndIsAcceptedByTheRepositoryParser() throws Exception {
+  void eachStatementIsKeptToItsRootReadsThePathLiterallyAndIsAcceptedByTheRepositoryParser() throws Exception {
     trashStorage.updateRestorePath("/Library/john's 100%_done\\x", "/Library/new");
 
-    assertEquals(List.of("SELECT * FROM exo:restoreLocation WHERE jcr:path LIKE '/Trash/%' AND exo:restorePath LIKE"
-        + " '/Library/john''s 100\\%\\_done\\\\x/%' ESCAPE '\\'"), jcr.getStatements());
-    assertNotNull(JCRSQLQueryBuilder.createQuery(jcr.getStatements().get(0),
-                                                 new LocationFactory(new NamespaceRegistryImpl()),
-                                                 new DefaultQueryNodeFactory()));
+    String pattern = " AND exo:restorePath LIKE '/Library/john''s 100\\%\\_done\\\\x/%' ESCAPE '\\'";
+    assertEquals(List.of("SELECT * FROM exo:restoreLocation WHERE jcr:path LIKE '/Trash/%'" + pattern,
+                         "SELECT * FROM exo:restoreLocation WHERE jcr:path LIKE '/Quarantine/%'" + pattern),
+                 jcr.getStatements());
+    for (String statement : jcr.getStatements()) {
+      assertNotNull(parse(statement));
+    }
     assertEquals(0, jcr.getSaves());
+  }
+
+  /**
+   * A name holding the LIKE's wildcards and its escape character stands for
+   * itself. The engine keeps a backslash before a letter or a digit as a
+   * backslash, so the name's backslash precedes a parenthesis. Mutants: each of
+   * the three escapes dropped, and the ESCAPE clause dropped.
+   */
+  @Test
+  @DisplayName("Each statement's pattern, as the engine reads a LIKE, selects only below the old path")
+  void statementSelectsOnlyBelowTheOldPathAsALiteral() throws Exception {
+    String oldPath = "/Users/j___/Private/it's 100%_done\\(x";
+    for (String home : List.of("/Trash", TrashStorage.QUARANTINE_ROOT)) {
+      Pattern pattern = Util.createRegexp(restorePathPattern(TrashStorageImpl.getRestorePathStatement(home, oldPath + "/")));
+
+      assertTrue(pattern.matcher(oldPath + "/report.docx").matches());
+      assertTrue(pattern.matcher(oldPath + "/sub/report.docx").matches());
+      assertFalse(pattern.matcher(oldPath).matches());
+      assertFalse(pattern.matcher("/Users/jabc/Private/it's 100%_done\\(x/report.docx").matches());
+      assertFalse(pattern.matcher("/Users/j___/Private/it's 100abc_done\\(x/report.docx").matches());
+      assertFalse(pattern.matcher("/Users/j___/Private/it's 100%Xdone\\(x/report.docx").matches());
+      assertFalse(pattern.matcher("/Users/j___/Private/it's 100%_done(x/report.docx").matches());
+    }
+  }
+
+  private static QueryRootNode parse(String statement) throws Exception {
+    return JCRSQLQueryBuilder.createQuery(statement,
+                                          new LocationFactory(new NamespaceRegistryImpl()),
+                                          new DefaultQueryNodeFactory());
+  }
+
+  private static String restorePathPattern(String statement) throws Exception {
+    List<String> values = new ArrayList<>();
+    parse(statement).accept(new TraversingQueryNodeVisitor() {
+      @Override
+      public Object visit(RelationQueryNode node, Object data) {
+        if ("restorePath".equals(node.getRelativePath().getName().getName())) {
+          assertEquals(RelationQueryNode.OPERATION_LIKE, node.getOperation());
+          values.add(node.getStringValue());
+        }
+        return data;
+      }
+    }, null);
+    assertEquals(1, values.size(), statement);
+    return values.get(0);
   }
 
   private String path(Item item) {

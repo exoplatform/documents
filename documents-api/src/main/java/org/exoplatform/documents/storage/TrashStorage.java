@@ -32,6 +32,12 @@ public interface TrashStorage {
   public static String FILE_REMOVE_ACTIVITY          = "FileActivityNotify.event.FileRemoved";
 
   /**
+   * The root under which dlp quarantines a document, setting its restore path
+   * as the trash does
+   */
+  public static String QUARANTINE_ROOT               = "/Quarantine";
+
+  /**
    * Move node to trash location
    * @param node Node will be moved to trash
    * @param sessionProvider User session provider which will be used to get session
@@ -153,6 +159,11 @@ public interface TrashStorage {
   public Node getTrashHomeNode();
 
   /**
+   * @return the path of the trash home, as configured: no node is read
+   */
+  String getTrashHomePath();
+
+  /**
    * Get <code>Node</code> in trash folder by trashId
    * @param trashId ID of node will return
    * @return <code>Node</code> in trash folder with thrashId, <code>null</code> if thrashId doesn't exist in trash folder
@@ -186,17 +197,20 @@ public interface TrashStorage {
 
 
   /**
-   * Makes the nodes of the trash follow a folder that moved or was renamed:
-   * the path each was deleted from is rewritten when it lies under the
-   * folder, and under it only (a folder named foo does not take the nodes of
-   * foobar). Each node is rewritten in a save of its own; one that fails is
-   * reported and the others still follow. An item of a Recycle Bin stays in
-   * the bin of the drive it was deleted from, and keeps the path it had when
-   * the folder leaves that drive.
+   * Makes the nodes of the trash and of the quarantine follow a folder that
+   * moved or was renamed: the path each was taken from is rewritten when it
+   * lies under the folder, and under it only (a folder named foo does not take
+   * the nodes of foobar). The nodes are those under the trash home and under
+   * {@link #QUARANTINE_ROOT}. Each node is rewritten in a save of its own; one
+   * that fails is reported and the others still follow. An item of a Recycle
+   * Bin stays in the bin of the drive it was deleted from, and keeps the path
+   * it had when the folder leaves that drive. Through a system session of its
+   * own, so that it may run while another session is saving.
    *
    * @param oldPath the path the folder had
    * @param newPath the path the folder has now
-   * @throws RepositoryException when the nodes of the trash cannot be read
+   * @throws RepositoryException when the nodes of the trash or of the
+   *           quarantine cannot be read
    */
   void updateRestorePath(String oldPath, String newPath) throws RepositoryException;
 
