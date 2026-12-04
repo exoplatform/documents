@@ -19,7 +19,6 @@ package org.exoplatform.documents.storage.jcr.arrival;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Predicate;
 
 import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryPlanKind;
@@ -50,13 +49,14 @@ final class ArrivalRecordFold {
    * An arrival or a restore whose list could not be read recorded none: it
    * starts from the starting list a later record holds, or, as the node's
    * last record, from the node's current list, by the current-list test. A
-   * version restore of a document that read its parent's list recorded no list
-   * from before it: as the first record, unless the last is an arrival or a
-   * restore that recorded none (the current-list test above), the fold starts
-   * from no list of its own, which no later record gives back (an arrival or a
-   * restore writes nothing on a node with none, a version restore keeps the
-   * list), so the node's own list is taken away, while it is the one the last
-   * failure left.
+   * version restore always holds a starting list, the one from before it, null
+   * for a document that read its parent's list: when the first record that
+   * holds one is such a version restore, unless the last record is an arrival
+   * or a restore that recorded none (the current-list test above), the fold
+   * starts from no list of its own, which no later record gives back (an
+   * arrival or a restore writes nothing on a node with none, a version restore
+   * keeps the list), so the node's own list is taken away, while it is the one
+   * the last failure left.
    *
    * @param records one node's records, in their stamps' order, not empty
    * @param keptBySpace D-41's test: whether a list gives the space's managers
@@ -74,18 +74,16 @@ final class ArrivalRecordFold {
     if (!isVersionRestore(last) && last.accessList() == null) {
       return new ArrivalRetryPlan(ArrivalRetryPlanKind.CURRENT_LIST_TEST, null, null, null, testFolderId, false);
     }
-    if (isVersionRestore(records.get(0)) && records.get(0).before() == null) {
+    // one is found: with none, the last record is an arrival or a restore that recorded no list, handled above
+    ArrivalFailureRecord startRecord = records.stream()
+                                              .filter(record -> isVersionRestore(record) || record.accessList() != null)
+                                              .findFirst()
+                                              .orElseThrow();
+    if (isVersionRestore(startRecord) && startRecord.before() == null) {
       Map<String, List<String>> expected = isVersionRestore(last) ? last.broughtBack() : last.accessList();
       return new ArrivalRetryPlan(ArrivalRetryPlanKind.DROP_OWN_LIST, null, null, expected, testFolderId, versionRestoresOnly);
     }
-    Map<String, List<String>> start = records.stream()
-                                             .map(ArrivalRecordFold::getStartingList)
-                                             .filter(Objects::nonNull)
-                                             .findFirst()
-                                             .orElse(null);
-    if (start == null) {
-      return new ArrivalRetryPlan(ArrivalRetryPlanKind.CURRENT_LIST_TEST, null, null, null, testFolderId, false);
-    }
+    Map<String, List<String>> start = getStartingList(startRecord);
     List<NodeArrivalStep> steps = new ArrayList<>();
     for (ArrivalFailureRecord record : records) {
       switch (record.failureCase()) {

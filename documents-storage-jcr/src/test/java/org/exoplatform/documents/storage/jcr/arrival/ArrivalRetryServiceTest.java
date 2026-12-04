@@ -793,6 +793,20 @@ class ArrivalRetryServiceTest {
   }
 
   @Test
+  void testAnArrivalWithNoListThenAVersionRestoreWithNoBeforeTakeTheOwnListAway() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", null, "folder"));
+    record("n1:VERSION_RESTORE:2", versionRestore("n1", null, BROUGHT));
+    ExtendedNode node = node("n1", DRIVE, BROUGHT, "/Groups/spaces/team/doc");
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(guard).restoreAccessList(node, null);
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:ARRIVAL:1");
+    verify(recorder).remove("n1:VERSION_RESTORE:2");
+  }
+
+  @Test
   void testAVersionRestoreWithNoBeforeThenAnArrivalOnAChangedListGetTheCurrentListTest() throws Exception {
     record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
     record("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));

@@ -211,14 +211,47 @@ class ArrivalRecordFoldTest {
     assertFalse(plan.versionRestoresOnly());
   }
 
+  /**
+   * An arrival that recorded no list starts from the next record's starting
+   * list: a version restore of a document that read its parent's list, whose
+   * 'before' is no list of its own. The node's own list is taken away, while
+   * it is the one the last failure left. Kills a start skipping that 'before'.
+   */
   @Test
-  void testRecordsHoldingNoStartingListButNotOnlyVersionRestoresAreTheCurrentListTest() {
+  void testALeadingRestoreWithNoListThenAVersionRestoreWithNoBeforeDropTheOwnList() {
+    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(restore(null, "landing", null), versionRestore(null, BROUGHT)), KEPT);
+
+    assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
+    assertEquals(BROUGHT, plan.expectedList());
+  }
+
+  /**
+   * A record holding a list after the version restore does not give the start
+   * back: the fold still starts from no list of its own, and expects the last
+   * record's list. Kills a start taken from the later record's list.
+   */
+  @Test
+  void testAVersionRestoreWithNoBeforeBetweenRecordsDropsTheOwnListExpectingTheLastOnesList() {
+    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(null, "first"),
+                                                           versionRestore(null, BROUGHT),
+                                                           arrival(ARRIVED, "second")),
+                                                   KEPT);
+
+    assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
+    assertEquals(ARRIVED, plan.expectedList());
+    assertEquals("second", plan.testFolderId());
+  }
+
+  @Test
+  void testALeadingArrivalWithNoListThenAVersionRestoreWithNoBeforeDropTheOwnList() {
     ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(null, "folder"), versionRestore(null, BROUGHT)), KEPT);
 
-    assertEquals(ArrivalRetryPlanKind.CURRENT_LIST_TEST, plan.kind());
+    assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
+    assertEquals(BROUGHT, plan.expectedList());
     assertEquals("folder", plan.testFolderId());
     assertFalse(plan.versionRestoresOnly());
   }
+
 
   @Test
   void testTheCurrentListTestKeepsASavedListAndMergesTheFolderIntoAnyOther() {
