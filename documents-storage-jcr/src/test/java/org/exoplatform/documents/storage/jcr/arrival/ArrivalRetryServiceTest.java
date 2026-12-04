@@ -737,14 +737,21 @@ class ArrivalRetryServiceTest {
     verify(recorder, never()).remove(anyString());
   }
 
+  /**
+   * A node that fails again stays recorded and is logged at ERROR with its id
+   * (55581). Kills the ERROR removed.
+   */
   @Test
-  void testAFailedWriteKeepsTheRecordsButClearsThoseOfAnotherDrive() throws Exception {
+  void testAFailedWriteKeepsTheRecordsButClearsThoseOfAnotherDrive() throws Throwable {
     record("n1:ARRIVAL:1", arrivalIn("n1", OTHER, CHANGED, "otherFolder"));
     record("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));
     node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FAILED, ARRIVED));
 
-    assertFalse(service.retryNode("n1"));
+    List<ILoggingEvent> errors = logged(ArrivalRetryService.class, Level.ERROR, () -> assertFalse(service.retryNode("n1")));
+
+    assertEquals(1, errors.size());
+    assertTrue(errors.get(0).getFormattedMessage().contains("n1"));
 
     verify(recorder).remove("n1:ARRIVAL:1");
     verify(recorder, never()).remove("n1:ARRIVAL:2");
