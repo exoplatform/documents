@@ -1260,7 +1260,8 @@ public class WebdavWriteCommandHandlerTest {
   /**
    * A copy over an existing file whose names cannot be written is kept, its
    * failed save's changes discarded, and the arrival runs on it; the COPY
-   * answers 500 though the arrival completes. Mutants: no arrival, a 204.
+   * answers 500 though the arrival completes, saying the name could not be
+   * written. Mutants: no arrival, a 204, the arrival's phrase answered.
    */
   @Test
   @SneakyThrows
@@ -1270,7 +1271,9 @@ public class WebdavWriteCommandHandlerTest {
     Space space = givenCopyIntoSpace(true);
     doThrow(new RepositoryException("refused")).when(copySystemSession).save();
 
-    assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, true));
+    WebDavException exception = assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, true));
+
+    assertEquals("The copy's name could not be written", exception.getMessage());
 
     verify(copySystemSession).refresh(false);
     verify(copyArrival).arrive("collaboration", "copyId", space);
@@ -1279,7 +1282,9 @@ public class WebdavWriteCommandHandlerTest {
 
   /**
    * A copy onto a free name whose names cannot be written and whose deletion
-   * fails too takes the arrival as well. Mutant: no arrival.
+   * fails too takes the arrival as well; the COPY answers 500 though the
+   * arrival completes, saying the name could not be written. Mutants: no
+   * arrival, the arrival's phrase answered.
    */
   @Test
   @SneakyThrows
@@ -1289,7 +1294,9 @@ public class WebdavWriteCommandHandlerTest {
     Space space = givenCopyIntoSpace(true);
     doThrow(new RepositoryException("refused")).when(copySystemSession).save();
 
-    assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false));
+    WebDavException exception = assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false));
+
+    assertEquals("The copy's name could not be written", exception.getMessage());
 
     verify(copyArrival).arrive("collaboration", "copyId", space);
   }

@@ -488,8 +488,12 @@ public class WebdavWriteCommandHandler {
     if (outcome.isComplete()) {
       return true;
     }
-    if (!deletableNow) {
+    if (!deletable) {
       LOG.error("Copy {} kept, over the file it replaced, though its arrival failed on nodes {}", copyId, outcome.getFailedNodeIds());
+    } else if (!deletableNow) {
+      LOG.error("Copy {} kept, its deletion having failed, though its arrival failed on nodes {}",
+                copyId,
+                outcome.getFailedNodeIds());
     } else if (deleteCopy(workspace, copyId)) {
       LOG.error("Copy {} deleted after its arrival failed on nodes {}, undoing {} creator entry removals",
                 copyId,
