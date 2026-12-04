@@ -39,14 +39,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.function.Executable;
-import org.slf4j.LoggerFactory;
-
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -55,6 +50,11 @@ import org.springframework.scheduling.config.ScheduledTaskRegistrar;
 
 import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryRunStatus;
 import org.exoplatform.documents.storage.jcr.model.ArrivalRetryRun;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 @ExtendWith(MockitoExtension.class)
 class ArrivalRetryJobTest {
@@ -202,7 +202,6 @@ class ArrivalRetryJobTest {
   private ArrivalRetryJob job(String expression) {
     return new ArrivalRetryJob(retryService, expression, executor);
   }
-
 
   /**
    * @return the events logged at the level given by the class given while the
