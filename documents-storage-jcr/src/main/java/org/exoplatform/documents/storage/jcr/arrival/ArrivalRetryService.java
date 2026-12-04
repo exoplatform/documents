@@ -449,7 +449,7 @@ public class ArrivalRetryService {
       }
       yield testCurrentList(turn, outcome.listRead());
     }
-    case FOLDER_OUTSIDE -> removeOnly(turn.node(), getMergedFolderIds(turn, turn.plan().steps()), outcome.listRead());
+    case FOLDER_OUTSIDE -> foldWithoutMerges(turn);
     case FAILED -> false;
     default -> true;
     };
@@ -491,6 +491,41 @@ public class ArrivalRetryService {
   }
 
   /**
+   * A folder the fold merges is gone, trashed or now in another drive: the
+   * fold is written again with every merge replaced by the creator's removal
+   * alone, from the list it starts from and while the node holds the list the
+   * last failure left, so that a version restore among the records still puts
+   * its list back; a list changed since gets the removal alone on it.
+   */
+  private boolean foldWithoutMerges(NodeTurn turn) {
+    RecordedNode node = turn.node();
+    ArrivalRetryPlan plan = turn.plan();
+    List<String> folderIds = getMergedFolderIds(turn, plan.steps());
+    List<NodeArrivalStep> removals = plan.steps()
+                                         .stream()
+                                         .map(step -> step.rule() == NodeArrivalRule.ARRIVAL ? NodeArrivalStep.removal() : step)
+                                         .toList();
+    NodeArrivalOutcome outcome = handleNode(node.workspace(),
+                                            node.id(),
+                                            node.space(),
+                                            removals,
+                                            plan.startingList(),
+                                            plan.expectedList());
+    return switch (outcome.status()) {
+    case CHANGED -> removeOnly(node, folderIds, outcome.listRead());
+    case FAILED -> {
+      LOG.error("Node {}: the folder whose entries it takes left its drive, and its creator's entry could not be removed",
+                node.id());
+      yield false;
+    }
+    default -> {
+      warnFolderOutside(node, folderIds);
+      yield true;
+    }
+    };
+  }
+
+  /**
    * The folder a merge takes its entries from is gone, trashed or now in
    * another drive: the creator's entry goes alone, erring on removal (D-36),
    * and the merge is dropped, never taken from the node's current parent in
@@ -517,12 +552,16 @@ public class ArrivalRetryService {
                   node.id());
         return false;
       }
-      LOG.warn("Node {}: a folder whose entries it takes ({}) is gone or left the drive of space {}: its creator's entry is removed, no entry is merged",
-               node.id(),
-               folderIds,
-               node.space().getSpaceId());
+      warnFolderOutside(node, folderIds);
       return true;
     }
+  }
+
+  private static void warnFolderOutside(RecordedNode node, List<String> folderIds) {
+    LOG.warn("Node {}: a folder whose entries it takes ({}) is gone or left the drive of space {}: its creator's entry is removed, no entry is merged",
+             node.id(),
+             folderIds,
+             node.space().getSpaceId());
   }
 
   /**

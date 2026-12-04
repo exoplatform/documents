@@ -527,9 +527,50 @@ class ArrivalRetryServiceTest {
 
     NodeArrivalRequest removal = requests(2).get(1);
     assertEquals(List.of(NodeArrivalStep.removal()), removal.steps());
-    assertNull(removal.startingList());
+    assertEquals(ARRIVED, removal.startingList());
     assertEquals(ARRIVED, removal.expectedList());
     verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  /**
+   * A version restore folded after an arrival whose folder left the drive:
+   * the fold is written with the merge replaced by the removal, from the list
+   * it starts from, so the list from before the version restore is put back,
+   * never the brought-back one with its creator's entry removed. Kills a
+   * removal applied to the current list.
+   */
+  @Test
+  void testAFolderThatLeftTheDriveStillPutsBackTheListFromBeforeAVersionRestore() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    record("n1:VERSION_RESTORE:2", versionRestore("n1", ARRIVED, BROUGHT));
+    node("n1", DRIVE, BROUGHT, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, BROUGHT),
+                                               outcome(NodeArrivalStatus.WRITTEN, BROUGHT));
+
+    assertTrue(service.retryNode("n1"));
+
+    NodeArrivalRequest removal = requests(2).get(1);
+    assertEquals(ARRIVED, removal.startingList());
+    assertEquals(List.of(NodeArrivalStep.removal()), removal.steps());
+    assertEquals(BROUGHT, removal.expectedList());
+    verify(recorder).remove("n1:ARRIVAL:1");
+    verify(recorder).remove("n1:VERSION_RESTORE:2");
+  }
+
+  @Test
+  void testAFolderThatLeftTheDriveAndAListChangedSinceGetTheRemovalOnTheCurrentList() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED),
+                                               outcome(NodeArrivalStatus.CHANGED, CHANGED),
+                                               outcome(NodeArrivalStatus.WRITTEN, CHANGED));
+
+    assertTrue(service.retryNode("n1"));
+
+    NodeArrivalRequest removal = requests(3).get(2);
+    assertNull(removal.startingList());
+    assertEquals(List.of(NodeArrivalStep.removal()), removal.steps());
+    assertEquals(CHANGED, removal.expectedList());
   }
 
   @Test
