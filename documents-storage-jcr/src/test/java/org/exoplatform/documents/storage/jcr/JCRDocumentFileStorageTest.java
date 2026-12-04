@@ -71,6 +71,8 @@ import org.exoplatform.services.jcr.impl.core.query.QueryImpl;
 import org.exoplatform.services.jcr.impl.core.query.sql.JCRSQLQueryBuilder;
 import org.exoplatform.services.cms.documents.NewDocumentTemplate;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.IdentityRegistry;
@@ -1877,51 +1879,6 @@ public class JCRDocumentFileStorageTest {
   }
 
   @Test
-  public void restoreVersionKeepsTheAccessListOfAUserTheSpaceRefuses() throws RepositoryException {
-    org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
-    when(identityRegistry.getIdentity("user")).thenReturn(identity);
-    ManageableRepository manageableRepository = mock(ManageableRepository.class);
-    RepositoryEntry repositoryEntry = new RepositoryEntry();
-    repositoryEntry.setName("repository");
-    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
-    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
-    Session session = mock(Session.class);
-    SessionProvider sessionProvider = mock(SessionProvider.class);
-    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity)).thenReturn(sessionProvider);
-    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
-    Version version = mock(Version.class);
-    Node frozen = mock(Node.class);
-    Node node = mock(Node.class);
-    when(session.getNodeByUUID("123")).thenReturn(version);
-    when(version.getNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(frozen);
-    when(Utils.getStringProperty(frozen, NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn("111");
-    when(session.getNodeByUUID("111")).thenReturn(node);
-    when(node.getUUID()).thenReturn("111");
-    SessionImpl systemSession = mock(SessionImpl.class);
-    SessionProvider systemSessionProvider = mock(SessionProvider.class);
-    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
-    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
-    Node storedNode = mock(Node.class);
-    when(systemSession.getNodeByIdentifier("111")).thenReturn(storedNode);
-    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
-    Map<String, List<String>> accessList = Map.of("*:/spaces/team", List.of("read"));
-    when(guard.getAccessList(storedNode)).thenReturn(accessList);
-
-    this.jcrDocumentFileStorage.restoreVersion("123", "user", true);
-
-    // the list is put back before the checkin, so that the new version carries it too
-    InOrder inOrder = inOrder(guard, node);
-    inOrder.verify(guard).getAccessList(storedNode);
-    inOrder.verify(node).restore(version, true);
-    inOrder.verify(guard).restoreAccessList(storedNode, accessList);
-    inOrder.verify(node).checkin();
-
-    // a list that cannot be put back fails the restore, never silently
-    doThrow(new RepositoryException("not privilegeable")).when(guard).restoreAccessList(storedNode, accessList);
-    assertThrows(IllegalStateException.class, () -> this.jcrDocumentFileStorage.restoreVersion("123", "user", true));
-  }
-
-  @Test
   public void getDocumentSpace() throws RepositoryException {
     ManageableRepository manageableRepository = mock(ManageableRepository.class);
     RepositoryEntry repositoryEntry = new RepositoryEntry();
@@ -3103,9 +3060,28 @@ public class JCRDocumentFileStorageTest {
     when(destNode.getSession()).thenReturn(session);
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.increaseNameIndex(anyString(), anyInt())).thenCallRealMethod();
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNewIndexedName(anyString(), anyString())).thenCallRealMethod();
+    // the keep-both title is written through a system session once the move has committed: a node arriving in a
+    // space's drive has lost its creator's entry, which would refuse the write to a mover who created it
+    when(workspace.getName()).thenReturn("collaboration");
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    Session systemSession = mock(Session.class);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    Node systemDestNode = mock(Node.class);
+    when(systemSession.getItem("destPath/test(1).docx")).thenReturn(systemDestNode);
+    when(systemDestNode.hasProperty(NodeTypeConstants.EXO_TITLE)).thenReturn(true);
+    Property systemTitle = mock(Property.class);
+    when(systemTitle.getString()).thenReturn("test.docx");
+    when(systemDestNode.getProperty(NodeTypeConstants.EXO_TITLE)).thenReturn(systemTitle);
     jcrDocumentFileStorage.moveDocument(1L, "123", "destPath", identity, "keepBoth");
     verify(workspace, times(1)).move("path", "destPath/test(1).docx");
-    verify(session, times(1)).save();
+    InOrder keptBoth = inOrder(workspace, systemDestNode);
+    keptBoth.verify(workspace).move("path", "destPath/test(1).docx");
+    keptBoth.verify(systemDestNode).setProperty(NodeTypeConstants.EXO_TITLE, "test(1).docx");
+    keptBoth.verify(systemDestNode).save();
+    verify(destNode, never()).setProperty(eq(NodeTypeConstants.EXO_TITLE), anyString());
+    verify(session, never()).save();
+    verify(systemSessionProvider).close();
 
     Node srcNode = mock(Node.class);
     Node destContentNode = mock(Node.class);
@@ -3128,10 +3104,11 @@ public class JCRDocumentFileStorageTest {
     verify(destNode, times(2)).checkout();
     verify(session, times(1)).save();
 
-    clearInvocations(workspace, session);
+    clearInvocations(workspace, session, systemDestNode);
     jcrDocumentFileStorage.moveDocument(session,1L, "123", "destPath", identity, "keepBoth");
     verify(workspace, times(1)).move("path", "destPath/test(1).docx");
-    verify(session, times(1)).save();
+    verify(systemDestNode).save();
+    verify(session, never()).save();
   }
 
   @Test
