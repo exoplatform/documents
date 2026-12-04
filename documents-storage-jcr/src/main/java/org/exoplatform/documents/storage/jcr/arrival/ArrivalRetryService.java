@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,6 +40,7 @@ import org.exoplatform.commons.api.settings.SettingValue;
 import org.exoplatform.commons.api.settings.data.Context;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryRunStatus;
+import org.exoplatform.documents.storage.jcr.constant.NodeRetryResult;
 import org.exoplatform.documents.storage.jcr.lock.HeldRunLock;
 import org.exoplatform.documents.storage.jcr.lock.RepositoryRunLock;
 import org.exoplatform.documents.storage.jcr.model.ArrivalRetryPlan;
@@ -137,9 +139,12 @@ public class ArrivalRetryService {
    * first, and the nodes handled in their ids' order, a restored node after
    * its selected ancestors with a restore record (D-41: a kept ancestor whose
    * write failed, or one the restore could not decide), whose entries it may
-   * take. The lock is checked before each node: a run that lost it stops there
-   * and leaves it as it is. The run logs how many nodes it handled, left
-   * recorded and did not reach.
+   * take. A node whose merge waits on an ancestor still recorded is tried
+   * again in this run when a node was handled since it was deferred, for as
+   * long as those tries handle a node. The lock is checked
+   * before each node's turn: a run that lost it stops there and leaves it as
+   * it is. The run logs how many nodes it handled, left recorded and did not
+   * reach.
    *
    * @return how the run ended, with those figures
    * @throws RepositoryException when the lock node cannot be read or locked
@@ -162,24 +167,41 @@ public class ArrivalRetryService {
       Map<String, Set<String>> dependencies = getDependencies(recordsByNode, state);
       int handled = 0;
       int leftRecorded = 0;
+      // a deferred node, by the number of nodes handled when it was deferred
+      Map<String, Integer> deferred = new LinkedHashMap<>();
       for (String nodeId : order(recordsByNode.keySet(), dependencies)) {
         if (!lock.check()) {
-          ArrivalRetryRun run = new ArrivalRetryRun(ArrivalRetryRunStatus.LOCK_LOST,
-                                                    handled,
-                                                    leftRecorded,
-                                                    recordsByNode.size() - handled - leftRecorded);
-          LOG.warn("The retry of the failed arrivals lost its lock and stopped: {} node(s) handled, {} left recorded, {} not reached",
-                   run.handled(),
-                   run.leftRecorded(),
-                   run.notReached());
-          return run;
+          return lockLost(recordsByNode.size(), handled, leftRecorded + deferred.size());
         }
-        if (retryNode(nodeId, state)) {
-          handled++;
-        } else {
-          leftRecorded++;
+        switch (retryNodeTurn(nodeId, state)) {
+        case HANDLED -> handled++;
+        case MERGE_DEFERRED -> deferred.put(nodeId, handled);
+        default -> leftRecorded++;
         }
       }
+      boolean progress = true;
+      while (progress) {
+        progress = false;
+        for (Iterator<Map.Entry<String, Integer>> nodes = deferred.entrySet().iterator(); nodes.hasNext();) {
+          Map.Entry<String, Integer> deferredNode = nodes.next();
+          if (deferredNode.getValue() == handled) {
+            continue;
+          }
+          if (!lock.check()) {
+            return lockLost(recordsByNode.size(), handled, leftRecorded + deferred.size());
+          }
+          NodeRetryResult result = retryNodeTurn(deferredNode.getKey(), state);
+          if (result == NodeRetryResult.HANDLED) {
+            handled++;
+            progress = true;
+            nodes.remove();
+          } else if (result == NodeRetryResult.LEFT_RECORDED) {
+            leftRecorded++;
+            nodes.remove();
+          }
+        }
+      }
+      leftRecorded += deferred.size();
       LOG.info("The retry of the failed arrivals ran: {} node(s) handled, {} left recorded", handled, leftRecorded);
       lock.release();
       return new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, handled, leftRecorded, 0);
@@ -188,8 +210,24 @@ public class ArrivalRetryService {
     }
   }
 
+  private static ArrivalRetryRun lockLost(int selected, int handled, int leftRecorded) {
+    ArrivalRetryRun run = new ArrivalRetryRun(ArrivalRetryRunStatus.LOCK_LOST,
+                                              handled,
+                                              leftRecorded,
+                                              selected - handled - leftRecorded);
+    LOG.warn("The retry of the failed arrivals lost its lock and stopped: {} node(s) handled, {} left recorded, {} not reached",
+             run.handled(),
+             run.leftRecorded(),
+             run.notReached());
+    return run;
+  }
+
+  /**
+   * @return true when the node's records read at its turn are handled and
+   *         removed
+   */
   boolean retryNode(String nodeId) {
-    return retryNode(nodeId, new ArrivalRetryRunState());
+    return retryNodeTurn(nodeId, new ArrivalRetryRunState()) == NodeRetryResult.HANDLED;
   }
 
   /**
@@ -208,19 +246,18 @@ public class ArrivalRetryService {
    *
    * @param nodeId the node's id
    * @param state what the run knows of the restored nodes it selected
-   * @return true when the node's records read at its turn are handled and
-   *         removed; false when they stay recorded
+   * @return what the node's turn ended with
    */
-  boolean retryNode(String nodeId, ArrivalRetryRunState state) {
+  NodeRetryResult retryNodeTurn(String nodeId, ArrivalRetryRunState state) {
     Map<String, ArrivalFailureRecord> records;
     try {
       records = getArrivalFailureRecorder().getRecords(nodeId);
     } catch (RuntimeException e) {
       LOG.error("Node {}: its recorded failures could not be read, it is left as it is", nodeId, e);
-      return false;
+      return NodeRetryResult.LEFT_RECORDED;
     }
     if (records.isEmpty()) {
-      return true;
+      return NodeRetryResult.HANDLED;
     }
     String workspace = records.values().iterator().next().workspace();
     RecordedNode node;
@@ -228,11 +265,11 @@ public class ArrivalRetryService {
       node = readNode(workspace, nodeId);
     } catch (Exception e) {
       LOG.error("Node {} could not be read, it is left as it is with its recorded failures", nodeId, e);
-      return false;
+      return NodeRetryResult.LEFT_RECORDED;
     }
     if (node == null) {
       LOG.debug("Node {} is gone, its recorded failures are cleared", nodeId);
-      return removeRecords(nodeId, records.keySet());
+      return removeRecords(nodeId, records.keySet()) ? NodeRetryResult.HANDLED : NodeRetryResult.LEFT_RECORDED;
     }
     List<ArrivalFailureRecord> restores = records.values()
                                                  .stream()
@@ -252,7 +289,7 @@ public class ArrivalRetryService {
     });
     if (kept.isEmpty() || (node.accessList() == null && kept.stream().noneMatch(ArrivalRetryService::isVersionRestore))) {
       LOG.debug("Node {} left the drive of its recorded failures, or carries no list of its own: they are cleared", nodeId);
-      return removeRecords(nodeId, records.keySet());
+      return removeRecords(nodeId, records.keySet()) ? NodeRetryResult.HANDLED : NodeRetryResult.LEFT_RECORDED;
     }
     Predicate<Map<String, List<String>>> keptBySpace = list -> getDocumentArrival().isKeptBySpace(list, node.space());
     ArrivalRetryPlan plan = ArrivalRecordFold.fold(kept, keptBySpace);
@@ -275,19 +312,19 @@ public class ArrivalRetryService {
     if (!handled) {
       removeRecords(nodeId, outside);
       LOG.error("Node {} failed again, it stays recorded for the next run", nodeId);
-      return false;
+      return NodeRetryResult.LEFT_RECORDED;
     }
     if (turn.mergeDeferred().get()) {
       removeRecords(nodeId, outside);
       LOG.warn("Node {}: its creator's entry is handled, the entries it takes wait on an ancestor still recorded, below {}: it stays recorded",
                nodeId,
                turn.waitedAncestors());
-      return false;
+      return NodeRetryResult.MERGE_DEFERRED;
     }
     if (state.getUndecided().containsKey(nodeId)) {
       state.setVerdict(nodeId, turn.keptApplied().get());
     }
-    return removeRecords(nodeId, records.keySet());
+    return removeRecords(nodeId, records.keySet()) ? NodeRetryResult.HANDLED : NodeRetryResult.LEFT_RECORDED;
   }
 
   /**
@@ -378,8 +415,8 @@ public class ArrivalRetryService {
         String path = readPathOrNull(node.workspace(), unplacedId);
         if (path != null) {
           state.addRestoredNode(unplacedId, path, true);
-          continue;
         }
+        continue;
       } catch (Exception e) {
         LOG.debug("The path of restored node {} still cannot be read", unplacedId, e);
       }
@@ -662,8 +699,8 @@ public class ArrivalRetryService {
    *         could not decide that lie above it, and, for a node whose path was
    *         read, those of its restore whose path was not; read from the
    *         selection, which orders the run. Two undecided nodes whose paths
-   *         were not read come in their ids' order: the lower one, when its id
-   *         comes first, waits on the other until the next run
+   *         were not read come in their ids' order, a lower one coming first
+   *         being deferred and tried again once the other is handled
    */
   private static Map<String, Set<String>> getDependencies(Map<String, List<ArrivalFailureRecord>> recordsByNode,
                                                           ArrivalRetryRunState state) {

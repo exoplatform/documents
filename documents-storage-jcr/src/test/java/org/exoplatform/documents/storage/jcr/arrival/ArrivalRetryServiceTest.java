@@ -550,7 +550,7 @@ class ArrivalRetryServiceTest {
     node("a", DRIVE, ARRIVED, "/Groups/spaces/team/folder/doc");
     handleNodeAnswers(Map.of("b", NodeArrivalStatus.FAILED, "a", NodeArrivalStatus.WRITTEN));
 
-    assertEquals(ArrivalRetryRunStatus.COMPLETED, service.retry().status());
+    assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, 0, 2, 0), service.retry());
 
     List<NodeArrivalRequest> requests = requests(2);
     assertEquals("b", requests.get(0).nodeId());
@@ -860,8 +860,13 @@ class ArrivalRetryServiceTest {
     verify(recorder).remove("f2:RESTORE:1");
   }
 
+  /**
+   * The lower node comes first and its merge waits on the upper one, still
+   * recorded; once the upper one is handled and found kept, the run tries the
+   * lower one again, which takes its entries.
+   */
   @Test
-  void testOfTwoUnplacedUndecidedNodesTheLowerOneWhoseIdComesFirstWaitsOnTheOther() throws Exception {
+  void testADeferredNodeIsTriedAgainInTheRunOnceItsAncestorIsHandled() throws Exception {
     record("f1:RESTORE:1", restore("f1", null, "landing", null));
     record("f2:RESTORE:1", restore("f2", null, "landing", null));
     node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
@@ -872,13 +877,91 @@ class ArrivalRetryServiceTest {
     when(arrival.handleNode(any())).thenAnswer(invocation -> outcome(NodeArrivalStatus.WRITTEN,
                                                                      invocation.<NodeArrivalRequest> getArgument(0).expectedList()));
 
-    service.retry();
+    ArrivalRetryRun run = service.retry();
 
-    List<NodeArrivalRequest> requests = requests(2);
+    List<NodeArrivalRequest> requests = requests(3);
     assertEquals("f1", requests.get(0).nodeId());
     assertEquals(List.of(NodeArrivalStep.removal()), requests.get(0).steps());
-    verify(recorder, never()).remove("f1:RESTORE:1");
+    assertEquals("f2", requests.get(1).nodeId());
+    assertEquals("f1", requests.get(2).nodeId());
+    assertEquals(List.of(NodeArrivalStep.arrival("f2")), requests.get(2).steps());
+    verify(recorder).remove("f1:RESTORE:1");
     verify(recorder).remove("f2:RESTORE:1");
+    assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, 2, 0, 0), run);
+  }
+
+  @Test
+  void testARunThatLosesItsLockAfterDeferringANodeCountsItLeftRecorded() throws Exception {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", "b"));
+    record("b:RESTORE:1", restore("b", SAVED, "landing", null));
+    record("n9:ARRIVAL:1", arrival("n9", ARRIVED, "folder"));
+    node("b", DRIVE, SAVED, "/Groups/spaces/team/folder");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/folder/doc");
+    when(heldLock.check()).thenReturn(true, true, false);
+    handleNodeAnswers(Map.of("b", NodeArrivalStatus.FAILED, "a", NodeArrivalStatus.WRITTEN));
+
+    assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.LOCK_LOST, 0, 2, 1), service.retry());
+  }
+
+  @Test
+  void testARunThatLosesItsLockWhileTryingADeferredNodeAgainStops() throws Exception {
+    record("f1:RESTORE:1", restore("f1", null, "landing", null));
+    record("f2:RESTORE:1", restore("f2", null, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    ExtendedNode upper = node("f2", DRIVE, SAVED, "/Groups/spaces/team/landing/f2");
+    ExtendedNode lower = node("f1", DRIVE, ARRIVED, "/Groups/spaces/team/landing/f2/f1");
+    when(session.getNodeByIdentifier("f1")).thenThrow(new RepositoryException("read failed")).thenReturn(lower);
+    when(session.getNodeByIdentifier("f2")).thenThrow(new RepositoryException("read failed")).thenReturn(upper);
+    record("n0:ARRIVAL:1", arrival("n0", ARRIVED, "folder"));
+    when(session.getNodeByIdentifier("n0")).thenThrow(new RepositoryException("read failed"));
+    when(heldLock.check()).thenReturn(true, true, true, false);
+    when(arrival.handleNode(any())).thenAnswer(invocation -> outcome(NodeArrivalStatus.WRITTEN,
+                                                                     invocation.<NodeArrivalRequest> getArgument(0).expectedList()));
+
+    assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.LOCK_LOST, 1, 2, 0), service.retry());
+
+    verify(arrival, times(2)).handleNode(any());
+    verify(recorder, never()).remove("f1:RESTORE:1");
+    verify(heldLock, never()).release();
+  }
+
+  /**
+   * A decided restored node whose path cannot be read before the run gets no
+   * order: coming before its undecided ancestor, it is deferred, then tried
+   * again once that ancestor is handled.
+   */
+  @Test
+  void testADecidedNodeWhosePathFailsBeforeTheRunIsTriedAgainAfterItsUndecidedAncestor() throws Exception {
+    restoredUnderUndecidedAncestor(NodeArrivalStatus.WRITTEN, SAVED);
+    ExtendedNode restored = (ExtendedNode) session.getNodeByIdentifier("a");
+    when(session.getNodeByIdentifier("a")).thenThrow(new RepositoryException("read failed")).thenReturn(restored);
+
+    service.retry();
+
+    List<NodeArrivalRequest> requests = requests(3);
+    assertEquals("a", requests.get(0).nodeId());
+    assertEquals(List.of(NodeArrivalStep.removal()), requests.get(0).steps());
+    assertEquals("f", requests.get(1).nodeId());
+    assertEquals(List.of(NodeArrivalStep.arrival("f")), requests.get(2).steps());
+    verify(recorder).remove("a:RESTORE:1");
+  }
+
+  @Test
+  void testAGoneUnplacedNodeOfTheRestoreIsNotWaitedOn() throws Exception {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", null));
+    record("g:RESTORE:1", restore("g", null, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/landing/a");
+    when(session.getNodeByIdentifier("g")).thenThrow(new RepositoryException("read failed"))
+                                          .thenThrow(new ItemNotFoundException("gone"));
+    // "g" stays recorded: its records cannot be read at its turn
+    when(recorder.getRecords("g")).thenThrow(new IllegalStateException("store down"));
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
+
+    service.retry();
+
+    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request().steps());
+    verify(recorder).remove("a:RESTORE:1");
   }
 
   @Test
@@ -947,16 +1030,18 @@ class ArrivalRetryServiceTest {
     record("n2:ARRIVAL:1", arrival("n2", ARRIVED, "folder"));
     record("n3:ARRIVAL:1", arrival("n3", ARRIVED, "folder"));
     record("n4:ARRIVAL:1", arrival("n4", ARRIVED, "folder"));
+    record("n5:ARRIVAL:1", arrival("n5", ARRIVED, "folder"));
     when(session.getNodeByIdentifier("n0")).thenThrow(new RepositoryException("read failed"));
     node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc1");
     node("n2", DRIVE, ARRIVED, "/Groups/spaces/team/doc2");
-    when(heldLock.check()).thenReturn(true, true, true, false);
+    node("n3", DRIVE, ARRIVED, "/Groups/spaces/team/doc3");
+    when(heldLock.check()).thenReturn(true, true, true, true, false);
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
 
-    assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.LOCK_LOST, 2, 1, 2), service.retry());
+    assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.LOCK_LOST, 3, 1, 2), service.retry());
 
-    verify(arrival, times(2)).handleNode(any());
-    verify(recorder, never()).remove("n3:ARRIVAL:1");
+    verify(arrival, times(3)).handleNode(any());
+    verify(recorder, never()).remove("n4:ARRIVAL:1");
     verify(heldLock, never()).release();
   }
 
