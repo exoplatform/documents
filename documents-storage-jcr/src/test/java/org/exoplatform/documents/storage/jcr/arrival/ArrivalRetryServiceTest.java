@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -544,14 +545,22 @@ class ArrivalRetryServiceTest {
     assertEquals(CHANGED, request().expectedList());
   }
 
+  /**
+   * The WARN, the only trace of a merge dropped for good, names the node and
+   * the folder. Kills its removal.
+   */
   @Test
-  void testAFolderThatLeftTheDriveRemovesTheCreatorsEntryAloneThenClears() throws Exception {
+  void testAFolderThatLeftTheDriveRemovesTheCreatorsEntryAloneThenClears() throws Throwable {
     record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
     node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED),
                                                outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
 
-    assertTrue(service.retryNode("n1"));
+    List<ILoggingEvent> warnings = logged(ArrivalRetryService.class, Level.WARN, () -> assertTrue(service.retryNode("n1")));
+
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).getFormattedMessage().contains("n1"));
+    assertTrue(warnings.get(0).getFormattedMessage().contains("[folder]"));
 
     NodeArrivalRequest removal = requests(2).get(1);
     assertEquals(List.of(NodeArrivalStep.removal()), removal.steps());
@@ -586,14 +595,18 @@ class ArrivalRetryServiceTest {
   }
 
   @Test
-  void testAFolderThatLeftTheDriveAndAListChangedSinceGetTheRemovalOnTheCurrentList() throws Exception {
+  void testAFolderThatLeftTheDriveAndAListChangedSinceGetTheRemovalOnTheCurrentList() throws Throwable {
     record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
     node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED),
                                                outcome(NodeArrivalStatus.CHANGED, CHANGED),
                                                outcome(NodeArrivalStatus.WRITTEN, CHANGED));
 
-    assertTrue(service.retryNode("n1"));
+    List<ILoggingEvent> warnings = logged(ArrivalRetryService.class, Level.WARN, () -> assertTrue(service.retryNode("n1")));
+
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).getFormattedMessage().contains("n1"));
+    assertTrue(warnings.get(0).getFormattedMessage().contains("[folder]"));
 
     NodeArrivalRequest removal = requests(3).get(2);
     assertNull(removal.startingList());
@@ -607,19 +620,51 @@ class ArrivalRetryServiceTest {
    * FOLDER_OUTSIDE that clears the records with nothing written.
    */
   @Test
-  void testTheCurrentListTestWhoseFolderLeftTheDriveRemovesTheCreatorsEntryAlone() throws Exception {
+  void testTheCurrentListTestWhoseFolderLeftTheDriveRemovesTheCreatorsEntryAlone() throws Throwable {
     record("n1:ARRIVAL:1", arrival("n1", null, "folder"));
     node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, CHANGED),
                                                outcome(NodeArrivalStatus.WRITTEN, CHANGED));
 
-    assertTrue(service.retryNode("n1"));
+    List<ILoggingEvent> warnings = logged(ArrivalRetryService.class, Level.WARN, () -> assertTrue(service.retryNode("n1")));
+
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).getFormattedMessage().contains("n1"));
+    assertTrue(warnings.get(0).getFormattedMessage().contains("[folder]"));
 
     NodeArrivalRequest removal = requests(2).get(1);
     assertEquals(List.of(NodeArrivalStep.removal()), removal.steps());
     assertNull(removal.startingList());
     assertEquals(CHANGED, removal.expectedList());
     verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  /**
+   * The folder found outside is the nearer kept ancestor the turn placed, not
+   * the folder the record names: the WARN names the one the request merged.
+   * Kills a WARN naming the record's folder.
+   */
+  @Test
+  void testTheFolderOutsideWarningNamesTheFolderAsTheTurnPlacedIt() throws Throwable {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", null));
+    record("f:RESTORE:1", restore("f", null, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("f", DRIVE, SAVED, "/Groups/spaces/team/landing/f");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/landing/f/a");
+    int[] calls = new int[1];
+    doAnswer(invocation -> {
+      NodeArrivalRequest request = invocation.getArgument(0);
+      if (request.nodeId().equals("a") && calls[0]++ == 0) {
+        return outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED);
+      }
+      return outcome(NodeArrivalStatus.WRITTEN, request.expectedList());
+    }).when(arrival).handleNode(any());
+
+    List<ILoggingEvent> warnings = logged(ArrivalRetryService.class, Level.WARN, () -> service.retry());
+
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).getFormattedMessage().contains("[f]"));
+    assertFalse(warnings.get(0).getFormattedMessage().contains("landing"));
   }
 
   /**

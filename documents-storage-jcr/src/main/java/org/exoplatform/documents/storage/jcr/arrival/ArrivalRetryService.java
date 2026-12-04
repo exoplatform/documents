@@ -81,9 +81,9 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * ({@link DocumentArrival#handleNode}), or, for a node whose own list a version
  * restore gave it, by taking that list away through
  * {@link DocumentSpaceGuard#restoreAccessList}, source {@code retry}; the keys
- * read at its turn are removed once it is handled, a failure recorded after them staying
- * for the next run. A node that fails again stays recorded, logged at ERROR with
- * its id.
+ * read at its turn are removed once it is handled, a failure recorded after
+ * them staying for the next run. A node that fails again stays recorded,
+ * logged at ERROR with its id.
  */
 @Service
 public class ArrivalRetryService {
