@@ -109,6 +109,7 @@ class VersionRestoreAccessListTest {
                                          identityRegistry,
                                          null,
                                          null,
+                                         null,
                                          null);
   }
 
