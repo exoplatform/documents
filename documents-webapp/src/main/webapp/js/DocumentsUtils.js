@@ -137,7 +137,30 @@ export function getPersonalDriveUrl() {
 // the user may not reach: it goes back to the page instead
 export function getEditorBackTo(file, inFolderView, ownerId) {
   const toParentFolder = !inFolderView && file?.path && isInPageDrive(file.path, ownerId);
-  return encodeURIComponent(toParentFolder ? getParentFolderUrl(file) : window.location.pathname);
+  return encodeURIComponent(toParentFolder ? getParentFolderUrlInPage(file) : window.location.pathname);
+}
+
+// The document's folder in the Documents page being browsed. In a space, the
+// URL built from the path alone (/g/:spaces:<group>/documents/...) is another
+// page of the space than its Documents application, which lists nothing: keep
+// the page's own URL up to its `documents` segment, the first one after the
+// space's group and pretty name, and append the folder under the drive root
+function getParentFolderUrlInPage(file) {
+  const spaceGroup = eXo.env.portal.spaceGroup;
+  const driveRoot = `/Groups/spaces/${spaceGroup}/Documents/`;
+  if (!spaceGroup || !file.path.startsWith(driveRoot)) {
+    return getParentFolderUrl(file);
+  }
+  const pageParts = window.location.pathname.split('/');
+  const spaceIndex = pageParts.findIndex(part => part.startsWith(':spaces:'));
+  const appIndex = spaceIndex === -1 ? -1 : pageParts.findIndex((part, index) => index > spaceIndex + 1 && part.toLowerCase() === 'documents');
+  if (appIndex === -1) {
+    return getParentFolderUrl(file);
+  }
+  const pageUrl = pageParts.slice(0, appIndex + 1).join('/');
+  const folderPath = file.path.substring(driveRoot.length).split('/').slice(0, -1).join('/');
+  // without the view, the page opens on the view last chosen in the space (recent)
+  return `${folderPath ? `${pageUrl}/${folderPath}` : pageUrl}?view=folder`;
 }
 
 export function getEditorUrl(file, mode) {
