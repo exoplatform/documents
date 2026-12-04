@@ -137,30 +137,51 @@ export function getPersonalDriveUrl() {
 // the user may not reach: it goes back to the page instead
 export function getEditorBackTo(file, inFolderView, ownerId) {
   const toParentFolder = !inFolderView && file?.path && isInPageDrive(file.path, ownerId);
-  return encodeURIComponent(toParentFolder ? getParentFolderUrlInPage(file) : window.location.pathname);
+  if (!toParentFolder) {
+    return encodeURIComponent(window.location.pathname);
+  }
+  return encodeURIComponent(getParentFolderUrlInPage(file) || (eXo.env.portal.spaceGroup ? window.location.pathname : getParentFolderUrl(file)));
 }
 
-// The document's folder in the Documents page being browsed. In a space, the
-// URL built from the path alone (/g/:spaces:<group>/documents/...) is another
-// page of the space than its Documents application, which lists nothing: keep
-// the page's own URL up to its `documents` segment, the first one after the
-// space's group and pretty name, and append the folder under the drive root
+// The document's folder in the space's Documents page being browsed, or null
+// when the page is not one. The URL built from the path alone
+// (/g/:spaces:<group>/documents/...) is another page of the space than its
+// Documents application, which lists nothing: keep the page's own URL up to
+// its `documents` segment, the first one after the space's group and pretty
+// name, and append the folder under the drive root. The URL always ends with
+// that folder segment, the drive root's included (a trailing `/`), so the page
+// opens on the folder view: a query parameter does not survive the editor,
+// which sanitizes `backTo` and writes `=` as `&#61;`
 function getParentFolderUrlInPage(file) {
   const spaceGroup = eXo.env.portal.spaceGroup;
   const driveRoot = `/Groups/spaces/${spaceGroup}/Documents/`;
-  if (!spaceGroup || !file.path.startsWith(driveRoot)) {
-    return getParentFolderUrl(file);
+  if (!spaceGroup || !file?.path?.startsWith(driveRoot)) {
+    return null;
   }
   const pageParts = window.location.pathname.split('/');
-  const spaceIndex = pageParts.findIndex(part => part.startsWith(':spaces:'));
-  const appIndex = spaceIndex === -1 ? -1 : pageParts.findIndex((part, index) => index > spaceIndex + 1 && part.toLowerCase() === 'documents');
+  const appIndex = getSpaceDocumentsSegmentIndex(pageParts);
   if (appIndex === -1) {
-    return getParentFolderUrl(file);
+    return null;
   }
   const pageUrl = pageParts.slice(0, appIndex + 1).join('/');
   const folderPath = file.path.substring(driveRoot.length).split('/').slice(0, -1).join('/');
-  // without the view, the page opens on the view last chosen in the space (recent)
-  return `${folderPath ? `${pageUrl}/${folderPath}` : pageUrl}?view=folder`;
+  return `${pageUrl}/${folderPath}`;
+}
+
+// The index of a space Documents page's `documents` segment: the first one
+// after the space's group (`:spaces:<group>`) and its pretty name, so a space
+// whose pretty name is `documents` still resolves to the application's segment
+function getSpaceDocumentsSegmentIndex(pathParts) {
+  const spaceIndex = pathParts.findIndex(part => part.startsWith(':spaces:'));
+  return spaceIndex === -1 ? -1 : pathParts.findIndex((part, index) => index > spaceIndex + 1 && part.toLowerCase() === 'documents');
+}
+
+// Whether a space Documents page URL names a folder: a segment after the
+// application's one, an empty one included (`…/documents/`, the drive root)
+export function isSpaceFolderUrl(path) {
+  const pathParts = (path || '').split('/');
+  const appIndex = getSpaceDocumentsSegmentIndex(pathParts);
+  return appIndex !== -1 && appIndex < pathParts.length - 1;
 }
 
 export function getEditorUrl(file, mode) {
@@ -173,7 +194,7 @@ export function getEditorUrl(file, mode) {
     // An anonymous visitor (public site viewer) has no document location to go
     // back to, and the parent-folder URL would expose the space and the
     // document's folder path in the browser URL
-    url += `&backTo=${encodeURIComponent(getParentFolderUrl(file))}`;
+    url += `&backTo=${encodeURIComponent(getParentFolderUrlInPage(file) || getParentFolderUrl(file))}`;
   }
   return url;
 }
