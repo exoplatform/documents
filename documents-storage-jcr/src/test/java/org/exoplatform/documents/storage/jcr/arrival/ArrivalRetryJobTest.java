@@ -38,6 +38,13 @@ import java.util.concurrent.RejectedExecutionException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.function.Executable;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.annotation.Value;
@@ -72,16 +79,32 @@ class ArrivalRetryJobTest {
     assertEquals("0 0/5 * ? * *", job("0 0/5 * ? * *").getCronExpression());
   }
 
+  /**
+   * The ERROR is the administrator's only sign that the cron was replaced by
+   * the default: it names the property and the value. Kills its removal.
+   */
   @Test
-  void testACronSpringRefusesFallsBackToTheDefault() {
-    assertEquals(ArrivalRetryJob.DEFAULT_EXPRESSION, job("every quarter").getCronExpression());
-    assertEquals(ArrivalRetryJob.DEFAULT_EXPRESSION, job("0 0/15 * * *").getCronExpression());
+  void testACronSpringRefusesFallsBackToTheDefaultLoggingIt() throws Throwable {
+    for (String refused : List.of("every quarter", "0 0/15 * * *")) {
+      List<ILoggingEvent> errors = logged(ArrivalRetryJob.class,
+                                          Level.ERROR,
+                                          () -> assertEquals(ArrivalRetryJob.DEFAULT_EXPRESSION, job(refused).getCronExpression()));
+      assertEquals(1, errors.size());
+      assertTrue(errors.get(0).getFormattedMessage().contains(ArrivalRetryJob.EXPRESSION_PROPERTY));
+      assertTrue(errors.get(0).getFormattedMessage().contains(refused));
+    }
   }
 
   @Test
-  void testACronThatNeverFiresFallsBackToTheDefault() {
+  void testACronThatNeverFiresFallsBackToTheDefaultLoggingIt() throws Throwable {
     // 30 February: valid for the parser, no next time
-    assertEquals(ArrivalRetryJob.DEFAULT_EXPRESSION, job("0 0 0 30 2 ?").getCronExpression());
+    List<ILoggingEvent> errors = logged(ArrivalRetryJob.class,
+                                        Level.ERROR,
+                                        () -> assertEquals(ArrivalRetryJob.DEFAULT_EXPRESSION,
+                                                           job("0 0 0 30 2 ?").getCronExpression()));
+    assertEquals(1, errors.size());
+    assertTrue(errors.get(0).getFormattedMessage().contains(ArrivalRetryJob.EXPRESSION_PROPERTY));
+    assertTrue(errors.get(0).getFormattedMessage().contains("0 0 0 30 2 ?"));
   }
 
   @Test
@@ -178,6 +201,26 @@ class ArrivalRetryJobTest {
 
   private ArrivalRetryJob job(String expression) {
     return new ArrivalRetryJob(retryService, expression, executor);
+  }
+
+
+  /**
+   * @return the events logged at the level given by the class given while the
+   *         action ran
+   */
+  private static List<ILoggingEvent> logged(Class<?> loggingClass, Level level, Executable action) throws Throwable {
+    Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    root.addAppender(appender);
+    try {
+      action.execute();
+    } finally {
+      root.detachAppender(appender);
+    }
+    return appender.list.stream()
+                        .filter(event -> event.getLevel() == level && event.getLoggerName().equals(loggingClass.getName()))
+                        .toList();
   }
 
 }

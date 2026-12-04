@@ -45,6 +45,13 @@ import javax.jcr.RepositoryException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.function.Executable;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -491,16 +498,37 @@ class ArrivalRetryServiceTest {
     verify(recorder, never()).remove(anyString());
   }
 
+  /**
+   * The WARN names the node and the creator entry left on it, the only trace
+   * of the window 480498 accepts. Kills its removal and the creator dropped.
+   */
   @Test
-  void testAChangedListOfVersionRestoresOnlyIsKeptAndItsRecordsCleared() throws Exception {
+  void testAChangedListOfVersionRestoresOnlyIsKeptAndItsRecordsCleared() throws Throwable {
     record("n1:VERSION_RESTORE:1", versionRestore("n1", BEFORE, BROUGHT));
     node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.CHANGED, CHANGED));
 
-    assertTrue(service.retryNode("n1"));
+    List<ILoggingEvent> warnings = logged(ArrivalRetryService.class, Level.WARN, () -> assertTrue(service.retryNode("n1")));
+
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).getFormattedMessage().contains("n1"));
+    assertTrue(warnings.get(0).getFormattedMessage().contains("its creator john keeping an entry"));
 
     verify(arrival, times(1)).handleNode(any());
     verify(recorder).remove("n1:VERSION_RESTORE:1");
+  }
+
+  @Test
+  void testAChangedListOfVersionRestoresOnlyWithNoCreatorEntryIsLoggedWithoutOne() throws Throwable {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", BEFORE, BROUGHT));
+    node("n1", DRIVE, BEFORE, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.CHANGED, BEFORE));
+
+    List<ILoggingEvent> warnings = logged(ArrivalRetryService.class, Level.WARN, () -> assertTrue(service.retryNode("n1")));
+
+    assertEquals(1, warnings.size());
+    assertTrue(warnings.get(0).getFormattedMessage().contains("n1"));
+    assertFalse(warnings.get(0).getFormattedMessage().contains("john"));
   }
 
   @Test
@@ -1284,6 +1312,26 @@ class ArrivalRetryServiceTest {
                                                      Map<String, List<String>> before,
                                                      Map<String, List<String>> broughtBack) {
     return ArrivalFailureRecord.versionRestore(nodeId, WS, DRIVE, before, broughtBack);
+  }
+
+
+  /**
+   * @return the events logged at the level given by the class given while the
+   *         action ran
+   */
+  private static List<ILoggingEvent> logged(Class<?> loggingClass, Level level, Executable action) throws Throwable {
+    Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    root.addAppender(appender);
+    try {
+      action.execute();
+    } finally {
+      root.detachAppender(appender);
+    }
+    return appender.list.stream()
+                        .filter(event -> event.getLevel() == level && event.getLoggerName().equals(loggingClass.getName()))
+                        .toList();
   }
 
 }

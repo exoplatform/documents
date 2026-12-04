@@ -148,10 +148,9 @@ public class ArrivalRetryService {
    * write failed, or one the restore could not decide), whose entries it may
    * take. A node whose merge waits on an ancestor still recorded is tried
    * again in this run when a node was handled since it was deferred, for as
-   * long as those tries handle a node. The lock is checked
-   * before each node's turn: a run that lost it stops there and leaves it as
-   * it is. The run logs how many nodes it handled, left recorded and did not
-   * reach.
+   * long as those tries handle a node. The lock is checked before each node's
+   * turn: a run that lost it stops there and leaves it as it is. The run logs
+   * how many nodes it handled, left recorded and did not reach.
    *
    * @return how the run ended, with those figures
    * @throws RepositoryException when the lock node cannot be read or locked

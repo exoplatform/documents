@@ -40,8 +40,7 @@ import org.exoplatform.services.log.Log;
  * an-upgrade-plugin-can-run-on-two-nodes-of-a-cluster). The lock cannot keep the
  * run's own writes out, made through a system session, which no lock refuses:
  * the run checks it holds the lock before each node's write (each node's turn)
- * instead
- * ({@link HeldRunLock#check}).
+ * instead ({@link HeldRunLock#check}).
  */
 @Component
 public class RepositoryRunLock {
