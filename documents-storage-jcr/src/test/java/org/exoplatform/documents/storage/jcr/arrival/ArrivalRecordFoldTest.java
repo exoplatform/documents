@@ -212,7 +212,7 @@ class ArrivalRecordFoldTest {
   }
 
   /**
-   * An arrival that recorded no list starts from the next record's starting
+   * A restore that recorded no list starts from the next record's starting
    * list: a version restore of a document that read its parent's list, whose
    * 'before' is no list of its own. The node's own list is taken away, while
    * it is the one the last failure left. Kills a start skipping that 'before'.
@@ -251,7 +251,6 @@ class ArrivalRecordFoldTest {
     assertEquals("folder", plan.testFolderId());
     assertFalse(plan.versionRestoresOnly());
   }
-
 
   @Test
   void testTheCurrentListTestKeepsASavedListAndMergesTheFolderIntoAnyOther() {

@@ -574,9 +574,9 @@ public class ArrivalRetryService {
   }
 
   /**
-   * The first record is a version restore of a document that read its
-   * parent's list: the node's own list is taken away while it is the one the
-   * last failure left. A list changed since is kept with a WARN when every
+   * The first record that holds a starting list is a version restore of a
+   * document that read its parent's list: the node's own list is taken away
+   * while it is the one the last failure left. A list changed since is kept with a WARN when every
    * record is a version restore's, and gets the current-list test when an
    * arrival or a restore is among the records.
    */
