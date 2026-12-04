@@ -261,7 +261,6 @@ class ArrivalRetryServiceTest {
     InOrder order = inOrder(heldLock);
     order.verify(heldLock).check();
     order.verify(heldLock).release();
-    order.verify(heldLock).close();
   }
 
   @Test
@@ -1109,7 +1108,6 @@ class ArrivalRetryServiceTest {
 
     verify(arrival, never()).handleNode(any());
     verify(heldLock, never()).release();
-    verify(heldLock).close();
   }
 
   /**

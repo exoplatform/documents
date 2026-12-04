@@ -22,13 +22,16 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import javax.jcr.ItemExistsException;
 import javax.jcr.Node;
+import javax.jcr.Property;
 import javax.jcr.RepositoryException;
+import javax.jcr.lock.Lock;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,8 +46,9 @@ import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 
 /**
- * The failures of the run lock a real repository does not produce on demand:
- * a concurrent creation of the lock node, and a run id that cannot be written.
+ * What a real repository does not show on demand: the failures of a
+ * concurrent creation of the lock node and of a run id that cannot be
+ * written, and which session the lock is taken, checked and released through.
  */
 @ExtendWith(MockitoExtension.class)
 class RepositoryRunLockTest {
@@ -92,6 +96,43 @@ class RepositoryRunLockTest {
     verify(session).refresh(false);
     verify(node, never()).lock(anyBoolean(), anyBoolean());
     verify(session).logout();
+  }
+
+  /**
+   * The session that took the lock is closed once the lock is taken, and the
+   * release unlocks through a fresh system session: on the product, the
+   * session registry expires a session unused for its max age (300 s), a
+   * refresh never touching it, and an unlock through it then fails, leaving
+   * the lock to its expiry. Kills a session kept open and a release through
+   * it.
+   */
+  @Test
+  void testTheLockingSessionIsClosedAndTheReleaseGoesThroughAFreshOne() throws Exception {
+    ExtendedSession checking = mock(ExtendedSession.class);
+    ExtendedSession releasing = mock(ExtendedSession.class);
+    Node checked = mock(Node.class);
+    Node released = mock(Node.class);
+    Property runId = mock(Property.class);
+    Lock lock = mock(Lock.class);
+    when(repository.getSystemSession(RepositoryRunLock.WORKSPACE)).thenReturn(session, checking, releasing);
+    when(session.itemExists(PATH)).thenReturn(true);
+    when(session.getItem(PATH)).thenReturn(node);
+    when(node.isNodeType(RepositoryRunLock.MIX_LOCKABLE)).thenReturn(true);
+    when(node.lock(false, false)).thenReturn(lock);
+    when(checking.getItem(PATH)).thenReturn(checked);
+    when(checked.hasProperty(RepositoryRunLock.RUN_ID)).thenReturn(true);
+    when(checked.getProperty(RepositoryRunLock.RUN_ID)).thenReturn(runId);
+    when(releasing.getItem(PATH)).thenReturn(released);
+
+    HeldRunLock held = runLock.tryLock("aLock");
+    verify(session).logout();
+    when(runId.getString()).thenReturn(held.getRunId());
+    held.release();
+
+    verify(lock).refresh();
+    verify(released).unlock();
+    verify(node, never()).unlock();
+    verify(releasing).logout();
   }
 
   @Test

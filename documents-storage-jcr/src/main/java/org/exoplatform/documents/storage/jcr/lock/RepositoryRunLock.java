@@ -76,7 +76,6 @@ public class RepositoryRunLock {
   public HeldRunLock tryLock(String name) throws RepositoryException {
     String path = LOCK_PARENT_PATH + "/" + name;
     SessionProvider systemProvider = SessionProvider.createSystemProvider();
-    boolean held = false;
     try {
       Session session = systemProvider.getSession(WORKSPACE, repositoryService.getCurrentRepository());
       Node node = getLockNode(session, path);
@@ -99,13 +98,10 @@ public class RepositoryRunLock {
         node.unlock();
         throw e;
       }
-      HeldRunLock heldLock = new HeldRunLock(this, systemProvider, node, lock, path, runId);
-      held = true;
-      return heldLock;
+      return new HeldRunLock(this, lock, path, runId);
     } finally {
-      if (!held) {
-        systemProvider.close();
-      }
+      // the lock is open-scoped: it outlives the session that took it, which nothing uses again
+      systemProvider.close();
     }
   }
 
@@ -123,6 +119,22 @@ public class RepositoryRunLock {
       Session session = systemProvider.getSession(WORKSPACE, repositoryService.getCurrentRepository());
       Node node = (Node) session.getItem(path);
       return node.hasProperty(RUN_ID) ? node.getProperty(RUN_ID).getString() : null;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * Unlocks a lock node through a fresh system session.
+   *
+   * @param path the lock node's path
+   * @throws RepositoryException when it cannot be unlocked
+   */
+  void unlock(String path) throws RepositoryException {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      Session session = systemProvider.getSession(WORKSPACE, repositoryService.getCurrentRepository());
+      ((Node) session.getItem(path)).unlock();
     } finally {
       systemProvider.close();
     }

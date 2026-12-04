@@ -16,10 +16,8 @@
  */
 package org.exoplatform.documents.storage.jcr.lock;
 
-import javax.jcr.Node;
 import javax.jcr.lock.Lock;
 
-import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 
@@ -31,15 +29,11 @@ import org.exoplatform.services.log.Log;
  * that completed, its lock still its own, releases it: a run that stopped
  * leaves the lock to its holder or to its expiry.
  */
-public class HeldRunLock implements AutoCloseable {
+public class HeldRunLock {
 
   private static final Log        LOG = ExoLogger.getLogger(HeldRunLock.class);
 
   private final RepositoryRunLock runLock;
-
-  private final SessionProvider   sessionProvider;
-
-  private final Node              node;
 
   private final Lock              lock;
 
@@ -49,10 +43,8 @@ public class HeldRunLock implements AutoCloseable {
 
   private boolean                 lost;
 
-  HeldRunLock(RepositoryRunLock runLock, SessionProvider sessionProvider, Node node, Lock lock, String path, String runId) {
+  HeldRunLock(RepositoryRunLock runLock, Lock lock, String path, String runId) {
     this.runLock = runLock;
-    this.sessionProvider = sessionProvider;
-    this.node = node;
     this.lock = lock;
     this.path = path;
     this.runId = runId;
@@ -86,12 +78,16 @@ public class HeldRunLock implements AutoCloseable {
 
   /**
    * Unlocks the lock node when this run still holds it, at the end of a run
-   * that completed; a run that lost it leaves it as it is.
+   * that completed; a run that lost it leaves it as it is. The unlock goes
+   * through a fresh system session, which a system session's unlock lets
+   * through whatever the lock's token: the session that took the lock was
+   * closed once the lock was taken, the lock, open-scoped, outliving it, and
+   * a refresh never needing it.
    */
   public void release() {
     if (check()) {
       try {
-        node.unlock();
+        runLock.unlock(path);
       } catch (Exception e) {
         LOG.warn("The lock {} could not be released, it is left to its expiry or to a node start's lock sweep", path, e);
       }
@@ -105,9 +101,5 @@ public class HeldRunLock implements AutoCloseable {
     return runId;
   }
 
-  @Override
-  public void close() {
-    sessionProvider.close();
-  }
 
 }

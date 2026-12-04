@@ -78,77 +78,84 @@ class RepositoryRunLockRepositoryTest {
 
   @Test
   void testTheFirstRunCreatesTheNodeLocksItAndWritesItsRunId() throws Exception {
-    try (HeldRunLock held = runLock.tryLock(name)) {
-      assertNotNull(held);
-      Session session = repository.getSystemSession(RepositoryRunLock.WORKSPACE);
-      try {
-        Node node = (Node) session.getItem(path);
-        assertTrue(node.isNodeType(RepositoryRunLock.MIX_LOCKABLE));
-        assertTrue(node.isLocked());
-        assertEquals(held.getRunId(), node.getProperty(RepositoryRunLock.RUN_ID).getString());
-      } finally {
-        session.logout();
-      }
-      assertTrue(held.check());
+    HeldRunLock held = runLock.tryLock(name);
+    assertNotNull(held);
+    Session session = repository.getSystemSession(RepositoryRunLock.WORKSPACE);
+    try {
+      Node node = (Node) session.getItem(path);
+      assertTrue(node.isNodeType(RepositoryRunLock.MIX_LOCKABLE));
+      assertTrue(node.isLocked());
+      assertEquals(held.getRunId(), node.getProperty(RepositoryRunLock.RUN_ID).getString());
+    } finally {
+      session.logout();
     }
+    assertTrue(held.check());
   }
 
   @Test
   void testASecondRunFindsTheLockHeldUntilTheFirstReleasesIt() throws Exception {
     HeldRunLock first = runLock.tryLock(name);
-    try {
-      assertNull(runLock.tryLock(name));
-      first.release();
-    } finally {
-      first.close();
-    }
-    try (HeldRunLock second = runLock.tryLock(name)) {
-      assertNotNull(second);
-      assertNotEquals(first.getRunId(), second.getRunId());
-    }
+    assertNull(runLock.tryLock(name));
+    first.release();
+    HeldRunLock second = runLock.tryLock(name);
+    assertNotNull(second);
+    assertNotEquals(first.getRunId(), second.getRunId());
   }
 
   @Test
   void testAnotherRunIdOnTheNodeStopsTheRunWhichLeavesTheLockInPlace() throws Exception {
-    try (HeldRunLock held = runLock.tryLock(name)) {
-      writeRunId("another run");
-      assertFalse(held.check());
-      held.release();
-      assertTrue(isLocked());
-    }
+    HeldRunLock held = runLock.tryLock(name);
+    writeRunId("another run");
+    assertFalse(held.check());
+    held.release();
+    assertTrue(isLocked());
   }
 
   @Test
   void testARunThatLostTheLockNeverHoldsItAgainNorReleasesIt() throws Exception {
-    try (HeldRunLock held = runLock.tryLock(name)) {
-      writeRunId("another run");
-      assertFalse(held.check());
-      writeRunId(held.getRunId());
-      assertFalse(held.check());
-      held.release();
-      assertTrue(isLocked());
-    }
+    HeldRunLock held = runLock.tryLock(name);
+    writeRunId("another run");
+    assertFalse(held.check());
+    writeRunId(held.getRunId());
+    assertFalse(held.check());
+    held.release();
+    assertTrue(isLocked());
+  }
+
+  /**
+   * The engine facts the release relies on: once the session that took it is
+   * gone, the lock, open-scoped, stays, is refreshed, and is released through
+   * another system session. RepositoryRunLockTest pins that the session is
+   * closed and that the release does not go through it.
+   */
+  @Test
+  void testACompletedRunWhoseLockingSessionWentAwayStillReleasesTheLock() throws Exception {
+    HeldRunLock held = runLock.tryLock(name);
+    assertTrue(isLocked());
+    assertTrue(held.check());
+
+    held.release();
+
+    assertFalse(isLocked());
   }
 
   @Test
   void testALockRemovedUnderTheRunStopsItAtItsNextCheck() throws Exception {
-    try (HeldRunLock held = runLock.tryLock(name)) {
-      Session session = repository.getSystemSession(RepositoryRunLock.WORKSPACE);
-      try {
-        ((Node) session.getItem(path)).unlock();
-      } finally {
-        session.logout();
-      }
-      assertFalse(held.check());
-      assertFalse(held.check());
+    HeldRunLock held = runLock.tryLock(name);
+    Session session = repository.getSystemSession(RepositoryRunLock.WORKSPACE);
+    try {
+      ((Node) session.getItem(path)).unlock();
+    } finally {
+      session.logout();
     }
+    assertFalse(held.check());
+    assertFalse(held.check());
   }
 
   @Test
   void testTheLockableMixinANodeStartRemovedIsAddedAgain() throws Exception {
-    try (HeldRunLock first = runLock.tryLock(name)) {
-      first.release();
-    }
+    HeldRunLock first = runLock.tryLock(name);
+    first.release();
     // what ecms LockServiceImpl does at a node start: unlock, then strip mix:lockable
     Session session = repository.getSystemSession(RepositoryRunLock.WORKSPACE);
     try {
@@ -159,10 +166,9 @@ class RepositoryRunLockRepositoryTest {
     } finally {
       session.logout();
     }
-    try (HeldRunLock second = runLock.tryLock(name)) {
-      assertNotNull(second);
-      assertTrue(isLocked());
-    }
+    HeldRunLock second = runLock.tryLock(name);
+    assertNotNull(second);
+    assertTrue(isLocked());
   }
 
   /**

@@ -164,57 +164,53 @@ public class ArrivalRetryService {
     if (lock == null) {
       return ArrivalRetryRun.of(ArrivalRetryRunStatus.LOCK_HELD);
     }
-    try {
-      Map<String, List<ArrivalFailureRecord>> recordsByNode = new LinkedHashMap<>();
-      getArrivalFailureRecorder().getRecords()
-                                 .values()
-                                 .forEach(record -> recordsByNode.computeIfAbsent(record.nodeId(), id -> new ArrayList<>())
-                                                                 .add(record));
-      ArrivalRetryRunState state = readRestoredNodes(recordsByNode);
-      Map<String, Set<String>> dependencies = getDependencies(recordsByNode, state);
-      int handled = 0;
-      int leftRecorded = 0;
-      // a deferred node, by the number of nodes handled when it was deferred
-      Map<String, Integer> deferred = new LinkedHashMap<>();
-      for (String nodeId : order(recordsByNode.keySet(), dependencies)) {
+    Map<String, List<ArrivalFailureRecord>> recordsByNode = new LinkedHashMap<>();
+    getArrivalFailureRecorder().getRecords()
+                               .values()
+                               .forEach(record -> recordsByNode.computeIfAbsent(record.nodeId(), id -> new ArrayList<>())
+                                                               .add(record));
+    ArrivalRetryRunState state = readRestoredNodes(recordsByNode);
+    Map<String, Set<String>> dependencies = getDependencies(recordsByNode, state);
+    int handled = 0;
+    int leftRecorded = 0;
+    // a deferred node, by the number of nodes handled when it was deferred
+    Map<String, Integer> deferred = new LinkedHashMap<>();
+    for (String nodeId : order(recordsByNode.keySet(), dependencies)) {
+      if (!lock.check()) {
+        return lockLost(recordsByNode.size(), handled, leftRecorded + deferred.size());
+      }
+      switch (retryNodeTurn(nodeId, state)) {
+      case HANDLED -> handled++;
+      case MERGE_DEFERRED -> deferred.put(nodeId, handled);
+      default -> leftRecorded++;
+      }
+    }
+    boolean progress = true;
+    while (progress) {
+      progress = false;
+      for (Iterator<Map.Entry<String, Integer>> nodes = deferred.entrySet().iterator(); nodes.hasNext();) {
+        Map.Entry<String, Integer> deferredNode = nodes.next();
+        if (deferredNode.getValue() == handled) {
+          continue;
+        }
         if (!lock.check()) {
           return lockLost(recordsByNode.size(), handled, leftRecorded + deferred.size());
         }
-        switch (retryNodeTurn(nodeId, state)) {
-        case HANDLED -> handled++;
-        case MERGE_DEFERRED -> deferred.put(nodeId, handled);
-        default -> leftRecorded++;
+        NodeRetryResult result = retryNodeTurn(deferredNode.getKey(), state);
+        if (result == NodeRetryResult.HANDLED) {
+          handled++;
+          progress = true;
+          nodes.remove();
+        } else if (result == NodeRetryResult.LEFT_RECORDED) {
+          leftRecorded++;
+          nodes.remove();
         }
       }
-      boolean progress = true;
-      while (progress) {
-        progress = false;
-        for (Iterator<Map.Entry<String, Integer>> nodes = deferred.entrySet().iterator(); nodes.hasNext();) {
-          Map.Entry<String, Integer> deferredNode = nodes.next();
-          if (deferredNode.getValue() == handled) {
-            continue;
-          }
-          if (!lock.check()) {
-            return lockLost(recordsByNode.size(), handled, leftRecorded + deferred.size());
-          }
-          NodeRetryResult result = retryNodeTurn(deferredNode.getKey(), state);
-          if (result == NodeRetryResult.HANDLED) {
-            handled++;
-            progress = true;
-            nodes.remove();
-          } else if (result == NodeRetryResult.LEFT_RECORDED) {
-            leftRecorded++;
-            nodes.remove();
-          }
-        }
-      }
-      leftRecorded += deferred.size();
-      LOG.info("The retry of the failed arrivals ran: {} node(s) handled, {} left recorded", handled, leftRecorded);
-      lock.release();
-      return new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, handled, leftRecorded, 0);
-    } finally {
-      lock.close();
     }
+    leftRecorded += deferred.size();
+    LOG.info("The retry of the failed arrivals ran: {} node(s) handled, {} left recorded", handled, leftRecorded);
+    lock.release();
+    return new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, handled, leftRecorded, 0);
   }
 
   private static ArrivalRetryRun lockLost(int selected, int handled, int leftRecorded) {

@@ -22,9 +22,11 @@ import java.util.Set;
 
 /**
  * What a run of the arrival retry knows of the nodes restored from the trash
- * or the quarantine that it selected: their paths, read once before the first
- * node's turn, and the verdict D-41's test gave, at their turn in this run, to
- * those the restore could not decide (their read failed, or their parent's).
+ * or the quarantine that it selected: their paths, read before the first
+ * node's turn, then again at each node's own turn and, for one whose path
+ * could not be read, at a dependent's turn; and the verdict D-41's test gave,
+ * at their turn in this run, to those the restore could not decide (their read
+ * failed, or their parent's).
  */
 public class ArrivalRetryRunState {
 
@@ -38,7 +40,7 @@ public class ArrivalRetryRunState {
 
   /**
    * @param nodeId a selected node with a restore record
-   * @param path its path, as read before the first node's turn
+   * @param path its path, the last one read
    * @param withoutVerdict true when one of its restore records holds no list
    */
   public void addRestoredNode(String nodeId, String path, boolean withoutVerdict) {
