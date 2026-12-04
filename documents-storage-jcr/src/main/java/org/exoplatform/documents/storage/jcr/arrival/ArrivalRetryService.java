@@ -107,6 +107,15 @@ public class ArrivalRetryService {
    * @return true when a failure is recorded
    */
   public boolean hasRecords() {
+    return hasRecords(settingService);
+  }
+
+  /**
+   * @param settingService the settings service
+   * @return true when the recorder's scope holds a key, read as
+   *         {@link #hasRecords()} reads it
+   */
+  public static boolean hasRecords(SettingService settingService) {
     @SuppressWarnings("rawtypes")
     Map<String, SettingValue> settings = settingService.getSettingsByContextAndScope(Context.GLOBAL.getName(),
                                                                                       Context.GLOBAL.getId(),
