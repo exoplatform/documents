@@ -17,6 +17,7 @@
 package org.exoplatform.documents.storage.jcr.arrival;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -233,6 +234,13 @@ public class ArrivalRetryService {
       LOG.debug("Node {} is gone, its recorded failures are cleared", nodeId);
       return removeRecords(nodeId, records.keySet());
     }
+    List<ArrivalFailureRecord> restores = records.values()
+                                                 .stream()
+                                                 .filter(record -> record.failureCase() == ArrivalFailureCase.RESTORE)
+                                                 .toList();
+    if (!restores.isEmpty()) {
+      state.addRestoredNode(nodeId, node.path(), restores.stream().anyMatch(record -> record.accessList() == null));
+    }
     List<String> outside = new ArrayList<>();
     List<ArrivalFailureRecord> kept = new ArrayList<>();
     records.forEach((key, record) -> {
@@ -250,13 +258,14 @@ public class ArrivalRetryService {
     ArrivalRetryPlan plan = ArrivalRecordFold.fold(kept, keptBySpace);
     Set<String> waited = getWaitedAncestors(nodeId, kept);
     Map<String, String> nearer = new HashMap<>();
+    Set<String> landingFolderIds = getLandingFolderIds(kept);
     kept.stream()
         .filter(record -> record.failureCase() == ArrivalFailureCase.RESTORE)
         .map(ArrivalRecordFold::getFolderId)
         .filter(Objects::nonNull)
         .distinct()
         .filter(folderId -> !waited.contains(folderId))
-        .forEach(folderId -> placeUndecidedAncestors(node, folderId, state, waited, nearer));
+        .forEach(folderId -> placeUndecidedAncestors(node, folderId, landingFolderIds, state, waited, nearer));
     NodeTurn turn = new NodeTurn(node, plan, keptBySpace, waited, nearer);
     boolean handled = switch (plan.kind()) {
     case FOLD -> conclude(turn, handleNode(turn, plan.steps(), plan.startingList(), plan.expectedList()));
@@ -285,37 +294,110 @@ public class ArrivalRetryService {
    * Looks, between a restored node and the folder its record names (its kept
    * ancestor, or the folder the restore landed in), for the nearest selected
    * ancestor the restore could not decide: one this run found kept gives the
-   * node its entries instead; one this run found arriving is passed; one still
-   * recorded makes the merge wait.
+   * node its entries instead; one this run found arriving, or one cleared
+   * with no verdict, is passed; one still recorded makes the merge wait. A
+   * folder gone since is left to the helper, whose merge then finds it outside
+   * the drive and removes the creator's entry alone. A read that fails never
+   * widens the search: an undecided node of the same restore whose path still
+   * cannot be read, read again here, makes the merge wait while it is
+   * recorded, and so does a folder whose path cannot be read while an
+   * undecided node lies above the restored node.
    */
   private void placeUndecidedAncestors(RecordedNode node,
                                        String folderId,
+                                       Set<String> landingFolderIds,
                                        ArrivalRetryRunState state,
                                        Set<String> waited,
                                        Map<String, String> nearer) {
-    String bound = state.getRestorePaths().containsKey(folderId) ? state.getRestorePaths().get(folderId)
-                                                                 : readPath(node.workspace(), folderId);
+    if (!placeSameRestoreUnplaced(node, landingFolderIds, state)) {
+      waited.add(folderId);
+      return;
+    }
+    String bound;
+    boolean boundRead = true;
+    if (state.getRestorePaths().containsKey(folderId)) {
+      bound = state.getRestorePaths().get(folderId);
+    } else {
+      try {
+        bound = readPathOrNull(node.workspace(), folderId);
+        if (bound == null) {
+          return;
+        }
+      } catch (Exception e) {
+        LOG.warn("The path of folder {}, whose entries node {} takes, could not be read", folderId, node.id(), e);
+        bound = null;
+        boundRead = false;
+      }
+    }
+    String boundPath = bound;
     List<Map.Entry<String, String>> ancestors = state.getUndecided()
                                                      .entrySet()
                                                      .stream()
                                                      .filter(entry -> !entry.getKey().equals(node.id())
                                                          && isAtOrBelow(node.path(), entry.getValue())
-                                                         && (bound == null || entry.getValue().startsWith(bound + "/")))
+                                                         && (boundPath == null || entry.getValue().startsWith(boundPath + "/")))
                                                      .sorted(Comparator.comparingInt((Map.Entry<String, String> entry) -> entry.getValue()
                                                                                                                        .length())
                                                                        .reversed())
                                                      .toList();
+    if (!boundRead && !ancestors.isEmpty()) {
+      waited.add(folderId);
+      return;
+    }
     for (Map.Entry<String, String> ancestor : ancestors) {
       Boolean verdict = state.getVerdict(ancestor.getKey());
       if (verdict == null) {
-        waited.add(folderId);
-        return;
-      }
-      if (verdict) {
+        if (isRecorded(ancestor.getKey())) {
+          waited.add(folderId);
+          return;
+        }
+      } else if (verdict) {
         nearer.put(folderId, ancestor.getKey());
         return;
       }
     }
+  }
+
+  /**
+   * Reads again the paths of the undecided nodes of the node's restore that
+   * could not be placed, placing those it reads.
+   *
+   * @return false when one of them is still recorded and its path still
+   *         cannot be read
+   */
+  private boolean placeSameRestoreUnplaced(RecordedNode node, Set<String> landingFolderIds, ArrivalRetryRunState state) {
+    List<Map.Entry<String, Set<String>>> unplaced = state.getUnplaced()
+                                                         .entrySet()
+                                                         .stream()
+                                                         .filter(entry -> !entry.getKey().equals(node.id())
+                                                             && !Collections.disjoint(entry.getValue(), landingFolderIds))
+                                                         .toList();
+    for (Map.Entry<String, Set<String>> entry : unplaced) {
+      String unplacedId = entry.getKey();
+      try {
+        String path = readPathOrNull(node.workspace(), unplacedId);
+        if (path != null) {
+          state.addRestoredNode(unplacedId, path, true);
+          continue;
+        }
+      } catch (Exception e) {
+        LOG.debug("The path of restored node {} still cannot be read", unplacedId, e);
+      }
+      if (isRecorded(unplacedId)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static Set<String> getLandingFolderIds(List<ArrivalFailureRecord> records) {
+    Set<String> ids = new HashSet<>();
+    records.stream()
+           .filter(record -> record.failureCase() == ArrivalFailureCase.RESTORE)
+           .map(ArrivalFailureRecord::destinationFolderId)
+           .filter(Objects::nonNull)
+           .forEach(ids::add);
+    return ids;
   }
 
   private boolean conclude(NodeTurn turn, NodeArrivalOutcome outcome) {
@@ -576,15 +658,24 @@ public class ArrivalRetryService {
   /**
    * @return for each recorded node, the selected nodes it may take entries
    *         from: those its records name as their kept ancestor, which only a
-   *         restore's record holds, and the selected restored nodes the
-   *         restore could not decide that lie above it; read from the
-   *         selection, which orders the run
+   *         restore's record holds, the selected restored nodes the restore
+   *         could not decide that lie above it, and, for a node whose path was
+   *         read, those of its restore whose path was not; read from the
+   *         selection, which orders the run. Two undecided nodes whose paths
+   *         were not read come in their ids' order: the lower one, when its id
+   *         comes first, waits on the other until the next run
    */
   private static Map<String, Set<String>> getDependencies(Map<String, List<ArrivalFailureRecord>> recordsByNode,
                                                           ArrivalRetryRunState state) {
     Map<String, Set<String>> dependencies = new HashMap<>();
     recordsByNode.forEach((nodeId, records) -> {
       Set<String> ancestors = getKeptAncestorIds(nodeId, records);
+      Set<String> landingFolderIds = getLandingFolderIds(records);
+      state.getUnplaced().forEach((unplacedId, landings) -> {
+        if (!state.getUnplaced().containsKey(nodeId) && !Collections.disjoint(landings, landingFolderIds)) {
+          ancestors.add(unplacedId);
+        }
+      });
       String path = state.getRestorePaths().get(nodeId);
       if (path != null) {
         state.getUndecided()
@@ -612,9 +703,17 @@ public class ArrivalRetryService {
                                                    .filter(record -> record.failureCase() == ArrivalFailureCase.RESTORE)
                                                    .toList();
       if (!restores.isEmpty()) {
-        String path = readPath(restores.get(0).workspace(), nodeId);
-        if (path != null) {
-          state.addRestoredNode(nodeId, path, restores.stream().anyMatch(record -> record.accessList() == null));
+        boolean undecided = restores.stream().anyMatch(record -> record.accessList() == null);
+        try {
+          String path = readPathOrNull(restores.get(0).workspace(), nodeId);
+          if (path != null) {
+            state.addRestoredNode(nodeId, path, undecided);
+          }
+        } catch (Exception e) {
+          LOG.warn("The path of restored node {} could not be read before the run", nodeId, e);
+          if (undecided) {
+            state.addUnplaced(nodeId, getLandingFolderIds(restores));
+          }
         }
       }
     });
@@ -623,15 +722,15 @@ public class ArrivalRetryService {
 
   /**
    * @return the node's path, read by its id through a system session; null
-   *         when it is gone or cannot be read
+   *         when no node has that id any more
+   * @throws RepositoryException when it cannot be read
    */
-  private String readPath(String workspace, String nodeId) {
+  private String readPathOrNull(String workspace, String nodeId) throws RepositoryException {
     SessionProvider systemProvider = SessionProvider.createSystemProvider();
     try {
       ExtendedSession session = (ExtendedSession) systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
       return session.getNodeByIdentifier(nodeId).getPath();
-    } catch (Exception e) {
-      LOG.debug("The path of node {} could not be read", nodeId, e);
+    } catch (ItemNotFoundException e) {
       return null;
     } finally {
       systemProvider.close();

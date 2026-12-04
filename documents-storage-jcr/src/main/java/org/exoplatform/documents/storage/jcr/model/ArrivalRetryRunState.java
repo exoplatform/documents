@@ -18,6 +18,7 @@ package org.exoplatform.documents.storage.jcr.model;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What a run of the arrival retry knows of the nodes restored from the trash
@@ -33,16 +34,36 @@ public class ArrivalRetryRunState {
 
   private final Map<String, Boolean> verdicts     = new HashMap<>();
 
+  private final Map<String, Set<String>> unplaced = new HashMap<>();
+
   /**
    * @param nodeId a selected node with a restore record
    * @param path its path, as read before the first node's turn
    * @param withoutVerdict true when one of its restore records holds no list
    */
   public void addRestoredNode(String nodeId, String path, boolean withoutVerdict) {
+    unplaced.remove(nodeId);
     restorePaths.put(nodeId, path);
     if (withoutVerdict) {
       undecided.put(nodeId, path);
     }
+  }
+
+  /**
+   * @param nodeId a selected node the restore could not decide, whose path
+   *          could not be read
+   * @param landingFolderIds the folders its restores landed in
+   */
+  public void addUnplaced(String nodeId, Set<String> landingFolderIds) {
+    unplaced.put(nodeId, landingFolderIds);
+  }
+
+  /**
+   * @return the selected nodes the restore could not decide whose path is not
+   *         known, the folders their restores landed in by their ids
+   */
+  public Map<String, Set<String>> getUnplaced() {
+    return unplaced;
   }
 
   /**
