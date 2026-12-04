@@ -310,7 +310,7 @@ public class ArrivalRetryService {
     boolean handled = switch (plan.kind()) {
     case FOLD -> conclude(turn, handleNode(turn, plan.steps(), plan.startingList(), plan.expectedList()));
     case CURRENT_LIST_TEST -> testCurrentList(turn, node.accessList());
-    case DROP_OWN_LIST -> dropOwnList(node, plan);
+    case DROP_OWN_LIST -> dropOwnList(turn);
     };
     if (!handled) {
       removeRecords(nodeId, outside);
@@ -513,6 +513,10 @@ public class ArrivalRetryService {
                                             plan.expectedList());
     return switch (outcome.status()) {
     case CHANGED -> removeOnly(node, folderIds, outcome.listRead());
+    case GONE, MOVED_OUT -> {
+      LOG.debug("Node {} is gone or left the drive before its creator's entry was removed", node.id());
+      yield true;
+    }
     case FAILED -> {
       LOG.error("Node {}: the folder whose entries it takes left its drive, and its creator's entry could not be removed",
                 node.id());
@@ -552,6 +556,10 @@ public class ArrivalRetryService {
                   node.id());
         return false;
       }
+      if (outcome.status() == NodeArrivalStatus.GONE || outcome.status() == NodeArrivalStatus.MOVED_OUT) {
+        LOG.debug("Node {} is gone or left the drive before its creator's entry was removed", node.id());
+        return true;
+      }
       warnFolderOutside(node, folderIds);
       return true;
     }
@@ -569,7 +577,10 @@ public class ArrivalRetryService {
    * list: the node's own list is taken away, while it is the one the last
    * restore brought back.
    */
-  private boolean dropOwnList(RecordedNode node, ArrivalRetryPlan plan) {
+  private boolean dropOwnList(NodeTurn turn) {
+    RecordedNode node = turn.node();
+    ArrivalRetryPlan plan = turn.plan();
+    Map<String, List<String>> changed;
     SessionProvider systemProvider = SessionProvider.createSystemProvider();
     try {
       ExtendedSession session = (ExtendedSession) systemProvider.getSession(node.workspace(),
@@ -577,15 +588,19 @@ public class ArrivalRetryService {
       ExtendedNode stored = (ExtendedNode) session.getNodeByIdentifier(node.id());
       Map<String, List<String>> current = getDocumentSpaceGuard().getAccessList(stored);
       if (!isSameList(current, plan.expectedList())) {
-        warnChangedList(node, current);
+        if (plan.versionRestoresOnly()) {
+          warnChangedList(node, current);
+          return true;
+        }
+        changed = current;
+      } else {
+        String owner = stored.getACL().getOwner();
+        getDocumentSpaceGuard().restoreAccessList(stored, null);
+        if (current != null && current.containsKey(owner)) {
+          SpaceSecurityAudit.creatorAccessRemoved(node.space().getSpaceId(), node.id(), owner, DocumentArrival.SOURCE_RETRY);
+        }
         return true;
       }
-      String owner = stored.getACL().getOwner();
-      getDocumentSpaceGuard().restoreAccessList(stored, null);
-      if (current != null && current.containsKey(owner)) {
-        SpaceSecurityAudit.creatorAccessRemoved(node.space().getSpaceId(), node.id(), owner, DocumentArrival.SOURCE_RETRY);
-      }
-      return true;
     } catch (ItemNotFoundException e) {
       LOG.debug("Node {} is gone before its list was taken away", node.id());
       return true;
@@ -595,6 +610,8 @@ public class ArrivalRetryService {
     } finally {
       systemProvider.close();
     }
+    // an arrival or a restore among the records: a list changed since gets the current-list test (480498, 480551)
+    return testCurrentList(turn, changed);
   }
 
   /**
@@ -797,9 +814,11 @@ public class ArrivalRetryService {
   }
 
   /**
-   * Reads, once, the paths of the selected nodes with a restore record, those
-   * the restore could not decide marked, through one system session; a node
-   * that cannot be read is left out, its own turn reading it again.
+   * Reads, once, through a system session per node, the paths of the selected
+   * nodes with a restore record, those the restore could not decide marked; a
+   * node whose path cannot be read is left out and read again at its own
+   * turn, and one the restore could not decide is marked unplaced with the
+   * folders its restores landed in.
    */
   private ArrivalRetryRunState readRestoredNodes(Map<String, List<ArrivalFailureRecord>> recordsByNode) {
     ArrivalRetryRunState state = new ArrivalRetryRunState();

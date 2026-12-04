@@ -160,6 +160,21 @@ class ArrivalRecordFoldTest {
     assertTrue(plan.versionRestoresOnly());
   }
 
+  /**
+   * Two version restores, the first of a document that read its parent's
+   * list: the node's own list is taken away, while it is the one the last
+   * restore brought back, never the second one's 'before', the first
+   * version's list. Kills a start taken from the next record's list.
+   */
+  @Test
+  void testVersionRestoresWhoseFirstHadNoListOfItsOwnDropTheNodesOwnList() {
+    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(null, BROUGHT), versionRestore(BROUGHT, BEFORE)), KEPT);
+
+    assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
+    assertEquals(BEFORE, plan.expectedList());
+    assertNull(plan.startingList());
+  }
+
   @Test
   void testAVersionRestoreBeforeAnArrivalStartsFromItsBeforeAndExpectsTheArrivalsList() {
     ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(BEFORE, BROUGHT), arrival(ARRIVED, "folder")), KEPT);
@@ -181,12 +196,19 @@ class ArrivalRecordFoldTest {
     assertEquals("folder", plan.testFolderId());
   }
 
+  /**
+   * The fold starts from no list of its own, which the arrival does not give
+   * back: the node's own list is taken away, while it is the one the arrival
+   * left. Kills a start taken from the arrival's list.
+   */
   @Test
-  void testALeadingVersionRestoreWithNoBeforeStartsFromTheNextRecordsList() {
+  void testALeadingVersionRestoreWithNoBeforeDropsTheOwnListBeforeAnArrival() {
     ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(null, BROUGHT), arrival(ARRIVED, "folder")), KEPT);
 
-    assertEquals(ArrivalRetryPlanKind.FOLD, plan.kind());
-    assertEquals(ARRIVED, plan.startingList());
+    assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
+    assertEquals(ARRIVED, plan.expectedList());
+    assertEquals("folder", plan.testFolderId());
+    assertFalse(plan.versionRestoresOnly());
   }
 
   @Test

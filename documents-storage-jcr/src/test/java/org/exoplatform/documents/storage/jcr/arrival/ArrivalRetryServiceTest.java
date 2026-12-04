@@ -614,6 +614,48 @@ class ArrivalRetryServiceTest {
   }
 
   @Test
+  void testTwoVersionRestoresWhoseFirstHadNoListOfItsOwnTakeItAwayFromTheLastBroughtBack() throws Exception {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    record("n1:VERSION_RESTORE:2", versionRestore("n1", BROUGHT, CHANGED));
+    ExtendedNode node = node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(guard).restoreAccessList(node, null);
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:VERSION_RESTORE:1");
+    verify(recorder).remove("n1:VERSION_RESTORE:2");
+  }
+
+  @Test
+  void testAVersionRestoreWithNoBeforeThenAnArrivalTakeTheOwnListAway() throws Exception {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    record("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));
+    ExtendedNode node = node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(guard).restoreAccessList(node, null);
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:ARRIVAL:2");
+  }
+
+  @Test
+  void testAVersionRestoreWithNoBeforeThenAnArrivalOnAChangedListGetTheCurrentListTest() throws Exception {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    record("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, CHANGED));
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(guard, never()).restoreAccessList(any(), any());
+    assertEquals(List.of(NodeArrivalStep.arrival("folder")), request().steps());
+    assertEquals(CHANGED, request().expectedList());
+    verify(recorder).remove("n1:ARRIVAL:2");
+  }
+
+  @Test
   void testTakingTheOwnListAwayWaitsForTheBroughtBackList() throws Exception {
     record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
     ExtendedNode node = node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");

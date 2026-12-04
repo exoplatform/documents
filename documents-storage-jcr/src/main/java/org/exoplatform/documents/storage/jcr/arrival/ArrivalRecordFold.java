@@ -50,9 +50,11 @@ final class ArrivalRecordFold {
    * An arrival or a restore whose list could not be read recorded none: it
    * starts from the starting list a later record holds, or, as the node's
    * last record, from the node's current list, by the current-list test. A
-   * version restore of a document that read its parent's list starts nothing:
-   * on its own it takes the node's list away; before other records, the fold
-   * starts from the next record's list.
+   * version restore of a document that read its parent's list recorded no list
+   * from before it: as the first record, the fold starts from no list of its
+   * own, which no later record gives back (an arrival or a restore writes
+   * nothing on a node with none, a version restore keeps the list), so the
+   * node's own list is taken away, while it is the one the last failure left.
    *
    * @param records one node's records, in their stamps' order, not empty
    * @param keptBySpace D-41's test: whether a list gives the space's managers
@@ -70,15 +72,17 @@ final class ArrivalRecordFold {
     if (!isVersionRestore(last) && last.accessList() == null) {
       return new ArrivalRetryPlan(ArrivalRetryPlanKind.CURRENT_LIST_TEST, null, null, null, testFolderId, false);
     }
+    if (isVersionRestore(records.get(0)) && records.get(0).before() == null) {
+      Map<String, List<String>> expected = isVersionRestore(last) ? last.broughtBack() : last.accessList();
+      return new ArrivalRetryPlan(ArrivalRetryPlanKind.DROP_OWN_LIST, null, null, expected, testFolderId, versionRestoresOnly);
+    }
     Map<String, List<String>> start = records.stream()
                                              .map(ArrivalRecordFold::getStartingList)
                                              .filter(Objects::nonNull)
                                              .findFirst()
                                              .orElse(null);
     if (start == null) {
-      ArrivalRetryPlanKind kind = versionRestoresOnly ? ArrivalRetryPlanKind.DROP_OWN_LIST
-                                                      : ArrivalRetryPlanKind.CURRENT_LIST_TEST;
-      return new ArrivalRetryPlan(kind, null, null, last.broughtBack(), testFolderId, versionRestoresOnly);
+      return new ArrivalRetryPlan(ArrivalRetryPlanKind.CURRENT_LIST_TEST, null, null, null, testFolderId, false);
     }
     List<NodeArrivalStep> steps = new ArrayList<>();
     for (ArrivalFailureRecord record : records) {
