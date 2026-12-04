@@ -51,6 +51,10 @@ import org.exoplatform.documents.webdav.model.WebDavException;
 import org.exoplatform.documents.webdav.model.WebDavItemOrder;
 import org.exoplatform.documents.webdav.model.WebDavItemProperty;
 import org.exoplatform.documents.webdav.model.WebDavLockResponse;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
+import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -75,6 +79,7 @@ import org.exoplatform.services.jcr.webdav.util.TextUtil;
 import org.exoplatform.services.jcr.webdav.xml.WebDavNamespaceContext;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.social.core.space.model.Space;
 
 import jakarta.annotation.PostConstruct;
 import lombok.SneakyThrows;
@@ -106,6 +111,16 @@ public class WebdavWriteCommandHandler {
   private static final String     RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN = "Resource with path '%s' can't be written";
 
   private static final String     PATH_AND_NAME_PATTERN          = "%s/%s";
+
+  private static final String     COPY_ARRIVAL_FAILED            =
+                                                      "The document could not be given the access of the space it was added to";
+
+  private static final String     COPY_NOT_NAMED                 = "The copy's name could not be written";
+
+  private static final String     COPY_NOT_READ                  = "The copy was made but could not be read";
+
+  private static final String     VERSION_ACCESS_NOT_KEPT        =
+                                                          "The version is restored, but the document's access could not be kept";
 
   private static final Context    LOCK_CONTEXT                   = Context.GLOBAL.id("WebDav");
 
@@ -325,12 +340,15 @@ public class WebdavWriteCommandHandler {
     String targetJcrPath = String.format(PATH_AND_NAME_PATTERN, targetParentJcrPath, targetTechnicalName);
     forceUnlock((Node) session.getItem(sourceJcrPath));
     session.move(sourceJcrPath, targetJcrPath);
-    session.save();
     Node targetNode = (Node) session.getItem(targetJcrPath);
+    // written with the move, in its one save: a node arriving in a space's
+    // drive loses its creator's entry once the move has committed, which
+    // would refuse a write made after it to a mover who created the node
     if (targetNode.isNodeType(EXO_SORTABLE)) {
       targetNode.setProperty(EXO_NAME, getNodeName(targetNode));
       targetNode.setProperty(EXO_TITLE, targetVisibleName);
     }
+    session.save();
     pathCommandHandler.deleteMapping(sourceJcrPath);
     pathCommandHandler.saveMapping(session, webDavTargetPath, targetVisibleName, targetNode);
     session.save();
@@ -349,20 +367,173 @@ public class WebdavWriteCommandHandler {
     String targetParentJcrPath = pathCommandHandler.resolveToJcrPath(session, getParentWebDavPath(webDavTargetPath));
     String targetVisibleName = pathCommandHandler.getLastVisibleSegment(webDavTargetPath);
     checkResourceExists(session, sourceJcrPath);
+    // the path the repository reports, read before anything is written, an
+    // existing target's removal included: the resolved one may still carry
+    // segments it normalises, such as '..'
+    String sourcePath = ((Node) session.getItem(sourceJcrPath)).getPath();
     checkCanWriteTarget(session, sourceJcrPath, targetParentJcrPath, webDavTargetPath, false);
     checkTargetNameIsStorable(session, targetVisibleName, webDavTargetPath);
-    removeExistingTarget(session, sourceJcrPath, targetParentJcrPath, webDavTargetPath, overwrite || removeDestination);
+    boolean replaced = removeExistingTarget(session,
+                                            sourceJcrPath,
+                                            targetParentJcrPath,
+                                            webDavTargetPath,
+                                            overwrite || removeDestination);
     String targetTechnicalName = pathCommandHandler.allocateTechnicalName(session, targetParentJcrPath, targetVisibleName);
     String targetJcrPath = String.format(PATH_AND_NAME_PATTERN, targetParentJcrPath, targetTechnicalName);
     Workspace workspace = session.getWorkspace();
     workspace.copy(sourceJcrPath, targetJcrPath);
-    Node targetNode = (Node) session.getItem(targetJcrPath);
-    if (targetNode.isNodeType(EXO_SORTABLE)) {
-      targetNode.setProperty(EXO_NAME, getNodeName(targetNode));
-      targetNode.setProperty(EXO_TITLE, targetVisibleName);
+    String copyId;
+    boolean namesWritten;
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(workspace.getName(), repositoryService.getCurrentRepository());
+      Node copy = (Node) systemSession.getItem(targetJcrPath);
+      copyId = ((ExtendedNode) copy).getIdentifier();
+      namesWritten = writeCopyNames(systemSession, copy, copyId, webDavTargetPath, targetVisibleName);
+    } catch (RepositoryException e) {
+      // not identified, so never deleted by its path, which may name another node by now: a known limit, as the
+      // ecms WebDAV's copy that it cannot identify
+      LOG.error("Copy added at {} could not be read: it keeps its source's access lists", targetJcrPath, e);
+      throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_NOT_READ);
+    } finally {
+      systemProvider.close();
     }
-    pathCommandHandler.saveMapping(session, webDavTargetPath, targetVisibleName, targetNode);
-    session.save();
+    if (!handleCopyArrival(workspace.getName(), sourcePath, targetJcrPath, copyId, !replaced, namesWritten)) {
+      throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_ARRIVAL_FAILED);
+    }
+    if (!namesWritten) {
+      throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_NOT_NAMED);
+    }
+  }
+
+  /**
+   * Writes the copy's name, title and mapping through a system session, for
+   * the copier, who chose them: the copy keeps its source's lists and owner
+   * (<code>workspace.copy</code>), which may refuse that write to a copier who
+   * no longer owns the source. Bounded to those three, on the node the copy
+   * just added, at a destination the precheck accepted. A failed save's
+   * changes are discarded.
+   *
+   * @return true when they are written
+   */
+  private boolean writeCopyNames(Session systemSession, Node copy, String copyId, String webDavTargetPath, String visibleName) {
+    try {
+      if (copy.isNodeType(EXO_SORTABLE)) {
+        copy.setProperty(EXO_NAME, getNodeName(copy));
+        copy.setProperty(EXO_TITLE, visibleName);
+      }
+      pathCommandHandler.saveMapping(systemSession, webDavTargetPath, visibleName, copy);
+      systemSession.save();
+      return true;
+    } catch (Exception e) {
+      LOG.error("Copy {} added at {}: its name, title and mapping could not be written", copyId, webDavTargetPath, e);
+      try {
+        systemSession.refresh(false);
+      } catch (RepositoryException refreshException) {
+        LOG.debug("The changes of the failed save could not be discarded", refreshException);
+      }
+      return false;
+    }
+  }
+
+  /**
+   * Runs the arrival on a copy that lands in a space's drive from outside it,
+   * compared by path segments, nothing read otherwise: the copy keeps its
+   * source's lists and owner (55581 #28c). When the copy's names could not be
+   * written, a copy made onto a free name is deleted, and the arrival runs on
+   * a copy kept over a replaced file, or whose deletion failed. When the
+   * arrival fails on any node, or cannot be decided, its space or its read
+   * failing, a copy made onto a free name is deleted through a system
+   * session; one made over an existing file, which the Overwrite step sent to
+   * the trash, is kept, so the user keeps a file, its failed nodes keeping
+   * their creator's entry and recorded for the retry, as a copy whose
+   * deletion fails is.
+   *
+   * @return false when the arrival failed or could not be decided; a copy
+   *         whose names could not be written fails the COPY on its own
+   */
+  private boolean handleCopyArrival(String workspace,
+                                    String sourcePath,
+                                    String copyPath,
+                                    String copyId,
+                                    boolean deletable,
+                                    boolean namesWritten) {
+    boolean deletableNow = deletable;
+    if (!namesWritten && deletable) {
+      if (deleteCopy(workspace, copyId)) {
+        LOG.error("Copy {} deleted: its name, title and mapping could not be written", copyId);
+        return true;
+      }
+      deletableNow = false;
+    }
+    String drive = getDocumentSpaceGuard().getDriveRootOf(copyPath);
+    if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
+      return true;
+    }
+    String folderId = null;
+    Space space;
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      ExtendedSession systemSession = (ExtendedSession) systemProvider.getSession(workspace,
+                                                                                  repositoryService.getCurrentRepository());
+      Node folder = systemSession.getNodeByIdentifier(copyId).getParent();
+      folderId = ((ExtendedNode) folder).getIdentifier();
+      space = getDocumentArrival().getArrivalSpace(sourcePath, folder);
+    } catch (Exception e) {
+      LOG.error("Copy {}: whether it arrives in a space could not be read", copyId, e);
+      if (deletableNow && deleteCopy(workspace, copyId)) {
+        LOG.error("Copy {} deleted: whether it arrives in a space could not be read", copyId);
+      } else {
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null));
+      }
+      return false;
+    } finally {
+      systemProvider.close();
+    }
+    if (space == null) {
+      return true;
+    }
+    ArrivalOutcome outcome = getDocumentArrival().arrive(workspace, copyId, space);
+    if (outcome.isComplete()) {
+      return true;
+    }
+    if (!deletable) {
+      LOG.error("Copy {} kept, over the file it replaced, though its arrival failed on nodes {}", copyId, outcome.getFailedNodeIds());
+    } else if (!deletableNow) {
+      LOG.error("Copy {} kept, its deletion having failed, though its arrival failed on nodes {}",
+                copyId,
+                outcome.getFailedNodeIds());
+    } else if (deleteCopy(workspace, copyId)) {
+      LOG.error("Copy {} deleted after its arrival failed on nodes {}, undoing {} creator entry removals",
+                copyId,
+                outcome.getFailedNodeIds(),
+                outcome.getRemovals());
+    } else {
+      LOG.error("Copy {}, whose arrival failed on nodes {}, keeps what the arrival left", copyId, outcome.getFailedNodeIds());
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null));
+    }
+    return false;
+  }
+
+  /**
+   * Deletes a copy by its id, through a system session
+   *
+   * @return true when it is deleted
+   */
+  private boolean deleteCopy(String workspace, String copyId) {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      ExtendedSession systemSession = (ExtendedSession) systemProvider.getSession(workspace,
+                                                                                  repositoryService.getCurrentRepository());
+      systemSession.getNodeByIdentifier(copyId).remove();
+      systemSession.save();
+      return true;
+    } catch (Exception e) {
+      LOG.error("Copy {} could not be deleted", copyId, e);
+      return false;
+    } finally {
+      systemProvider.close();
+    }
   }
 
   @SneakyThrows
@@ -450,6 +621,36 @@ public class WebdavWriteCommandHandler {
       LOG.error("Checkout of document {} cancelled, but its access list could not be kept: check its access", uuid, e);
       throw e;
     }
+  }
+
+  /**
+   * @return the path of the drive of the space the document belongs to, null
+   *         outside every space or when its space cannot be read, which the
+   *         guard's refusal then reports
+   */
+  private String getSpaceDrive(DocumentSpaceGuard guard, Node node) {
+    try {
+      Space space = guard.getDocumentSpace(node);
+      return space == null ? null : guard.getDriveRoot(space);
+    } catch (Exception e) {
+      LOG.debug("The space of {} could not be read", node, e);
+      return null;
+    }
+  }
+
+  /**
+   * @return the helper handing a document that arrives in a space's drive the
+   *         space's access
+   */
+  protected DocumentArrival getDocumentArrival() {
+    return DocumentArrival.getInstance();
+  }
+
+  /**
+   * @return the recorder of the failures the retry finishes
+   */
+  protected ArrivalFailureRecorder getArrivalFailureRecorder() {
+    return ArrivalFailureRecorder.getInstance();
   }
 
   /**

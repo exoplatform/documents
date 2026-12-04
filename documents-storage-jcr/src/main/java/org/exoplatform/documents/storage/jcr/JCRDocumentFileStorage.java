@@ -79,6 +79,8 @@ import org.exoplatform.services.cms.documents.DocumentService;
 import org.exoplatform.services.context.DocumentContext;
 import org.exoplatform.services.cms.documents.NewDocumentTemplate;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
@@ -2413,12 +2415,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
       destPath = destPath + SLASH + name;
       node.getSession().getWorkspace().move(srcPath, destPath);
-      Node destNode = (Node) session.getItem(destPath);
-      if (destNode.hasProperty(NodeTypeConstants.EXO_TITLE)) {
-        String exoTitle = getNewIndexedName(destNode.getProperty(NodeTypeConstants.EXO_TITLE).getString(), "(" + (count) + ")");
-        destNode.setProperty(NodeTypeConstants.EXO_TITLE, exoTitle);
-      }
-      destNode.getSession().save();
+      writeKeptBothTitle(session.getWorkspace().getName(), destPath, count);
 
       listenerService.broadcast(EVENT_DOCUMENT_MOVED,
                                 Map.of(SRC_PATH, srcPath, DEST_PATH, destPath),
@@ -2450,6 +2447,26 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       Map<String, Boolean> map = new HashMap<>();
       map.put("versionable", destNode.isNodeType(NodeTypeConstants.MIX_VERSIONABLE));
       throw new ObjectAlreadyExistsException(map);
+    }
+  }
+
+  /**
+   * Gives a node a keep-both move renamed the indexed title, through a system
+   * session for the mover: the move has committed on its own, and a node
+   * arriving in a space's drive has lost its creator's entry, which would
+   * refuse the write to a mover who created it and leave it half-written.
+   */
+  private void writeKeptBothTitle(String workspace, String path, int count) throws RepositoryException {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      Node destNode = (Node) systemProvider.getSession(workspace, repositoryService.getCurrentRepository()).getItem(path);
+      if (destNode.hasProperty(NodeTypeConstants.EXO_TITLE)) {
+        String exoTitle = getNewIndexedName(destNode.getProperty(NodeTypeConstants.EXO_TITLE).getString(), "(" + count + ")");
+        destNode.setProperty(NodeTypeConstants.EXO_TITLE, exoTitle);
+        destNode.save();
+      }
+    } finally {
+      systemProvider.close();
     }
   }
 
@@ -4429,18 +4446,49 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   /**
    * Puts back, through a system session, an access list a version restore
    * changed: a failure leaves the restored version's access list on the
-   * document, so it is an error, never a refusal.
+   * document, so it is an error, never a refusal, recorded for the retry with
+   * the list the restore brought back, read before the put-back since a
+   * failed save leaves its pending changes readable in the session.
    */
   private void putBackAccessList(String nodeId, Map<String, List<String>> accessList) {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    Node node = null;
+    Map<String, List<String>> broughtBack = null;
     try {
-      getDocumentSpaceGuard().restoreAccessList(getSystemNode(sessionProvider, nodeId), accessList);
+      node = getSystemNode(sessionProvider, nodeId);
+      broughtBack = getDocumentSpaceGuard().getAccessList(node);
+      getDocumentSpaceGuard().restoreAccessList(node, accessList);
     } catch (Exception e) {
       LOG.error("Version of document {} restored, but its access list could not be put back", nodeId, e);
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.versionRestore(nodeId,
+                                                                             COLLABORATION,
+                                                                             getStoredDriveRoot(node),
+                                                                             accessList,
+                                                                             broughtBack));
       throw new IllegalStateException("The access list of document " + nodeId + " could not be put back", e);
     } finally {
       sessionProvider.close();
     }
+  }
+
+  /**
+   * @return the path of the space drive a node lies in, null outside every
+   *         space drive, or for a node or a path that cannot be read
+   */
+  private String getStoredDriveRoot(Node node) {
+    try {
+      return node == null ? null : getDocumentSpaceGuard().getStoredDriveRoot(node);
+    } catch (Exception e) {
+      LOG.debug("The drive of {} could not be read", node, e);
+      return null;
+    }
+  }
+
+  /**
+   * @return the recorder of the failures the retry finishes
+   */
+  protected ArrivalFailureRecorder getArrivalFailureRecorder() {
+    return ArrivalFailureRecorder.getInstance();
   }
 
   private Node getSystemNode(SessionProvider sessionProvider, String nodeId) throws RepositoryException {
