@@ -47,6 +47,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import org.exoplatform.container.ExoContainer;
+import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
 import org.exoplatform.documents.storage.TrashStorage;
@@ -88,6 +90,8 @@ class TrashStorageRestorePathTest {
 
   private TrashStorageImpl      trashStorage;
 
+  private ExoContainer          container;
+
   @BeforeEach
   void setUp() throws Exception {
     RepositoryService repositoryService = mock(RepositoryService.class);
@@ -114,10 +118,20 @@ class TrashStorageRestorePathTest {
       when(result.getNodes()).thenReturn(nodes);
       return query;
     });
-    trashStorage = new TrashStorageImpl(repositoryService,
-                                        mock(SessionProviderService.class),
-                                        mock(ListenerService.class),
-                                        params());
+    // a current container for the constructor's lookup: without one, the
+    // kernel boots a root container, which keeps the repository tests sharing
+    // this JVM from starting their own. Held by a field: the kernel keeps the
+    // current container through a weak reference only
+    container = mock(ExoContainer.class);
+    ExoContainerContext.setCurrentContainer(container);
+    try {
+      trashStorage = new TrashStorageImpl(repositoryService,
+                                          mock(SessionProviderService.class),
+                                          mock(ListenerService.class),
+                                          params());
+    } finally {
+      ExoContainerContext.setCurrentContainer(null);
+    }
   }
 
   /**
