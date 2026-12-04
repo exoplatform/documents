@@ -657,34 +657,56 @@ public class TrashStorageImpl implements TrashStorage {
   }
 
   @Override
+  public String getTrashHomePath() {
+    return trashHome;
+  }
+
+  /**
+   * {@inheritDoc} One statement per home, the grammar refusing two
+   * {@code jcr:path} clauses joined by {@code OR}; the old path is a literal in
+   * the property's {@code LIKE}, its escape character, {@code %} and
+   * {@code _} escaped, and each restore path is compared with it again.
+   */
+  @Override
   public void updateRestorePath(String oldPath, String newPath) throws RepositoryException {
-    SessionProvider sessionProvider = sessionProviderService.getSystemSessionProvider(null);
-    Session session = sessionProvider.getSession(this.trashWorkspace, repositoryService.getCurrentRepository());
-
-    String safePath = oldPath.startsWith("/") ? oldPath : "/" + oldPath;
-    String queryStr = """
-                        SELECT * FROM exo:restoreLocation
-                        WHERE jcr:path LIKE '%s/%%'
-                        AND exo:restorePath LIKE '%s%%'
-                        """.formatted(
-                          trashHome.replace("'", "''"),
-                          safePath.replace("'", "''"));
-    QueryManager queryManager = session.getWorkspace().getQueryManager();
-    Query query = queryManager.createQuery(queryStr, Query.SQL);
-    QueryResult result = query.execute();
-
-    NodeIterator nodes = result.getNodes();
-    while (nodes.hasNext()) {
-      Node node = nodes.nextNode();
-      if (node.hasProperty(RESTORE_PATH)) {
-        String restorePath = node.getProperty(RESTORE_PATH).getString();
-
-        //Update path prefix
-        String updatedPath = restorePath.replaceFirst("^" + oldPath, newPath);
-        node.setProperty(RESTORE_PATH, updatedPath);
+    String oldPrefix = oldPath + "/";
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    try {
+      Session session = sessionProvider.getSession(this.trashWorkspace, repositoryService.getCurrentRepository());
+      boolean changed = false;
+      for (String home : new String[] { trashHome, QUARANTINE_ROOT }) {
+        NodeIterator nodes = session.getWorkspace()
+                                    .getQueryManager()
+                                    .createQuery(getRestorePathStatement(home, oldPrefix), Query.SQL)
+                                    .execute()
+                                    .getNodes();
+        while (nodes.hasNext()) {
+          Node node = nodes.nextNode();
+          String restorePath = node.hasProperty(RESTORE_PATH) ? node.getProperty(RESTORE_PATH).getString() : null;
+          if (restorePath != null && restorePath.startsWith(oldPrefix)) {
+            node.setProperty(RESTORE_PATH, newPath + restorePath.substring(oldPath.length()));
+            changed = true;
+          }
+        }
       }
+      if (changed) {
+        session.save();
+      }
+    } finally {
+      sessionProvider.close();
     }
-    session.save();
+  }
+
+  /**
+   * @param home the trash home or the quarantine root, as configured
+   * @param oldPrefix a moved folder's old path followed by a slash
+   * @return the statement selecting the nodes under the home whose restore path
+   *         starts with the prefix
+   */
+  static String getRestorePathStatement(String home, String oldPrefix) {
+    String likeValue = oldPrefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("'", "''");
+    return "SELECT * FROM exo:restoreLocation WHERE jcr:path LIKE '" + home.replace("'", "''") + "/%' AND "
+        + RESTORE_PATH + " LIKE '" + likeValue + "%' ESCAPE '\\'";
   }
 
 }
