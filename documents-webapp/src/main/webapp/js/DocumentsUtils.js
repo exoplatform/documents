@@ -144,7 +144,8 @@ export function getEditorBackTo(file, inFolderView, ownerId) {
 }
 
 // The document's folder in the space's Documents page being browsed, or null
-// when the page is not one. The URL built from the path alone
+// when the page is not one or the document is not in that page's drive. The
+// URL built from the path alone
 // (/g/:spaces:<group>/documents/...) is another page of the space than its
 // Documents application, which lists nothing: keep the page's own URL up to
 // its `documents` segment, the first one after the space's group and pretty
