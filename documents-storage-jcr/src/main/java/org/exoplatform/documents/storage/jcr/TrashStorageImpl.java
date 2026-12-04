@@ -1169,6 +1169,17 @@ public class TrashStorageImpl implements TrashStorage {
   }
 
   @Override
+  public String getTrashHomePath() {
+    return trashHome;
+  }
+
+  /**
+   * {@inheritDoc} One statement per root, the grammar refusing two
+   * {@code jcr:path} clauses joined by {@code OR}; the old path is a literal in
+   * the property's {@code LIKE}, its escape character, {@code %} and
+   * {@code _} escaped, and each restore path is compared with it again.
+   */
+  @Override
   public void updateRestorePath(String oldPath, String newPath) throws RepositoryException {
     String movedPath = oldPath.startsWith("/") ? oldPath : "/" + oldPath;
     // A session of its own, so that a rewrite that fails leaves nothing
@@ -1176,14 +1187,18 @@ public class TrashStorageImpl implements TrashStorage {
     SessionProvider trashProvider = createSystemProvider();
     try {
       Session trashSession = trashProvider.getSession(this.trashWorkspace, repositoryService.getCurrentRepository());
-      // The statement only narrows the candidates: a pattern reads the
+      // The statements only narrow the candidates: a pattern reads the
       // characters of the path its own way, so each one is checked again.
-      String statement = "SELECT * FROM " + NodeTypeConstants.EXO_RESTORE_LOCATION + " WHERE jcr:path LIKE '" + this.trashHome + "/%' AND "
-          + NodeTypeConstants.RESTORE_PATH + " LIKE '" + escapeLikePattern(movedPath) + "/%' ESCAPE '\\'";
       List<String> candidateIds = new ArrayList<>();
-      NodeIterator candidates = trashSession.getWorkspace().getQueryManager().createQuery(statement, Query.SQL).execute().getNodes();
-      while (candidates.hasNext()) {
-        candidateIds.add(((ExtendedNode) candidates.nextNode()).getIdentifier());
+      for (String home : List.of(this.trashHome, QUARANTINE_ROOT)) {
+        NodeIterator candidates = trashSession.getWorkspace()
+                                              .getQueryManager()
+                                              .createQuery(getRestorePathStatement(home, movedPath + "/"), Query.SQL)
+                                              .execute()
+                                              .getNodes();
+        while (candidates.hasNext()) {
+          candidateIds.add(((ExtendedNode) candidates.nextNode()).getIdentifier());
+        }
       }
       for (String candidateId : candidateIds) {
         followFolderMove(trashSession, trashProvider, candidateId, movedPath, newPath);
@@ -1194,8 +1209,8 @@ public class TrashStorageImpl implements TrashStorage {
   }
 
   /**
-   * Rewrites the path a node of the trash was deleted from when it lies
-   * under a folder that moved, in a save of its own. The Recycle Bin an item
+   * Rewrites the path a node of the trash or of the quarantine was taken from
+   * when it lies under a folder that moved, in a save of its own. The Recycle Bin an item
    * is in is the one of the drive it was deleted from, whatever the folder
    * becomes: where it is restored to follows the folder inside that drive,
    * and an item whose folder left it keeps the path it had. A node that
@@ -1234,9 +1249,16 @@ public class TrashStorageImpl implements TrashStorage {
     }
   }
 
-  /** A text as a pattern reads it literally: its quote is doubled and its wildcards are escaped. */
-  private static String escapeLikePattern(String text) {
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("'", "''");
+  /**
+   * @param home the trash home or the quarantine root
+   * @param oldPrefix a moved folder's old path followed by a slash
+   * @return the statement selecting the nodes under the home whose restore path
+   *         starts with the prefix
+   */
+  static String getRestorePathStatement(String home, String oldPrefix) {
+    String likeValue = oldPrefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("'", "''");
+    return "SELECT * FROM exo:restoreLocation WHERE jcr:path LIKE '" + home.replace("'", "''") + "/%' AND "
+        + RESTORE_PATH + " LIKE '" + likeValue + "%' ESCAPE '\\'";
   }
 
 }
