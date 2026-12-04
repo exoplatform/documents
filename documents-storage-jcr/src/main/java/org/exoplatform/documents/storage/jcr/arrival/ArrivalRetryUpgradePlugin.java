@@ -29,7 +29,7 @@ import org.exoplatform.services.log.Log;
 
 /**
  * Runs the arrival retry at each startup while a failure is recorded (55581,
- * The retry of a failed arrival, R18-5), asynchronously and not run once. Its
+ * The retry of a failed arrival), asynchronously and not run once. Its
  * three-argument {@link #shouldProceedToUpgrade} answers whether a failure is
  * recorded, which bypasses the version and run-once gates on purpose (commons
  * ledger three-arg-should-proceed-override-bypasses-every-base-gate): a

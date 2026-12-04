@@ -40,7 +40,7 @@ import org.exoplatform.services.log.Log;
 
 /**
  * Runs the arrival retry between startups (55581, The retry of a failed
- * arrival, R19-2), on the cron {@value #EXPRESSION_PROPERTY}, read when Spring
+ * arrival), on the cron {@value #EXPRESSION_PROPERTY}, read when Spring
  * has the job register its task: a value Spring's cron parser refuses, or one
  * that gives no next time (30 February), is logged at ERROR and the default
  * used, so that a typo never stops the documents context, as a refused

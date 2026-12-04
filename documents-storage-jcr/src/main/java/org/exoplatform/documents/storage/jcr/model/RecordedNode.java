@@ -30,7 +30,9 @@ import org.exoplatform.social.core.space.model.Space;
  * @param path its path
  * @param space the space it belongs to by its stored path, a trashed or
  *          quarantined node by its restore path; null for none
- * @param drive the path of that space's drive, null for none
+ * @param drive the path of the space drive the node lies in by its stored
+ *          path, a trashed or quarantined node's by its restore path, whether
+ *          a space owns it or not; null outside every space drive
  * @param trashed true when it lies in the trash or the quarantine
  * @param accessList its own list, identity by identity; null when it reads its
  *          parent's

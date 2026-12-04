@@ -50,6 +50,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.stereotype.Service;
 
 import org.exoplatform.commons.api.settings.SettingService;
 import org.exoplatform.commons.api.settings.SettingValue;
@@ -207,6 +208,18 @@ class ArrivalRetryServiceTest {
       });
       return records;
     });
+  }
+
+  /**
+   * The startup plugin finds the service through the Kernel
+   * (CommonsUtils#getService), to which the Kernel-Spring bridge exports only
+   * an {@code @Service} class: with {@code @Component} instead, the context
+   * starts and the job runs, but every startup with a failure recorded fails
+   * the plugin, and the startup retry never runs. Kills that mutant.
+   */
+  @Test
+  void testTheServiceIsExportedToTheKernelForTheStartupPlugin() {
+    assertTrue(ArrivalRetryService.class.isAnnotationPresent(Service.class));
   }
 
   @Test
