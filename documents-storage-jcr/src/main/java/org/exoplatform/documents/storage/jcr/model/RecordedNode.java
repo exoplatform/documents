@@ -27,6 +27,7 @@ import org.exoplatform.social.core.space.model.Space;
  *
  * @param id the node's id
  * @param workspace its workspace
+ * @param path its path
  * @param space the space it belongs to by its stored path, a trashed or
  *          quarantined node by its restore path; null for none
  * @param drive the path of that space's drive, null for none
@@ -37,6 +38,7 @@ import org.exoplatform.social.core.space.model.Space;
  */
 public record RecordedNode(String id,
                            String workspace,
+                           String path,
                            Space space,
                            String drive,
                            boolean trashed,

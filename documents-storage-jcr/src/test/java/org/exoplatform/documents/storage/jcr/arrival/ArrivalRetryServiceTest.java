@@ -58,6 +58,7 @@ import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryRunStatus;
 import org.exoplatform.documents.storage.jcr.lock.HeldRunLock;
 import org.exoplatform.documents.storage.jcr.lock.RepositoryRunLock;
+import org.exoplatform.documents.storage.jcr.model.ArrivalRetryRun;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
@@ -206,7 +207,7 @@ class ArrivalRetryServiceTest {
   @Test
   void testWithNothingRecordedTheRunTakesNoLock() throws Exception {
     assertFalse(service.hasRecords());
-    assertEquals(ArrivalRetryRunStatus.NOTHING_RECORDED, service.retry());
+    assertEquals(ArrivalRetryRunStatus.NOTHING_RECORDED, service.retry().status());
     verify(runLock, never()).tryLock(anyString());
   }
 
@@ -216,7 +217,7 @@ class ArrivalRetryServiceTest {
     when(runLock.tryLock(ArrivalRetryService.LOCK_NAME)).thenReturn(null);
 
     assertTrue(service.hasRecords());
-    assertEquals(ArrivalRetryRunStatus.LOCK_HELD, service.retry());
+    assertEquals(ArrivalRetryRunStatus.LOCK_HELD, service.retry().status());
 
     verify(recorder, never()).getRecords();
     verify(arrival, never()).handleNode(any());
@@ -228,7 +229,7 @@ class ArrivalRetryServiceTest {
     node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
 
-    assertEquals(ArrivalRetryRunStatus.COMPLETED, service.retry());
+    assertEquals(ArrivalRetryRunStatus.COMPLETED, service.retry().status());
 
     NodeArrivalRequest request = request();
     assertEquals("n1", request.nodeId());
@@ -280,7 +281,7 @@ class ArrivalRetryServiceTest {
     node("n2", DRIVE, ARRIVED, "/Groups/spaces/team/doc2");
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
 
-    assertEquals(ArrivalRetryRunStatus.COMPLETED, service.retry());
+    assertEquals(ArrivalRetryRunStatus.COMPLETED, service.retry().status());
 
     verify(recorder, never()).remove("n1:ARRIVAL:1");
     verify(recorder).remove("n2:ARRIVAL:1");
@@ -549,7 +550,7 @@ class ArrivalRetryServiceTest {
     node("a", DRIVE, ARRIVED, "/Groups/spaces/team/folder/doc");
     handleNodeAnswers(Map.of("b", NodeArrivalStatus.FAILED, "a", NodeArrivalStatus.WRITTEN));
 
-    assertEquals(ArrivalRetryRunStatus.COMPLETED, service.retry());
+    assertEquals(ArrivalRetryRunStatus.COMPLETED, service.retry().status());
 
     List<NodeArrivalRequest> requests = requests(2);
     assertEquals("b", requests.get(0).nodeId());
@@ -679,6 +680,100 @@ class ArrivalRetryServiceTest {
     verify(recorder).remove("a:RESTORE:1");
   }
 
+  /**
+   * An ancestor the restore could not decide (its read failed): the node
+   * below it, whose record names only the landing folder, waits on it.
+   */
+  @Test
+  void testAnUndecidedAncestorThatFailsAgainDefersTheMergeOfTheNodeBelowIt() throws Exception {
+    restoredUnderUndecidedAncestor(NodeArrivalStatus.FAILED, SAVED);
+
+    service.retry();
+
+    List<NodeArrivalRequest> requests = requests(2);
+    assertEquals("f", requests.get(0).nodeId());
+    assertEquals("a", requests.get(1).nodeId());
+    assertEquals(List.of(NodeArrivalStep.removal()), requests.get(1).steps());
+    verify(recorder, never()).remove(anyString());
+  }
+
+  @Test
+  void testAnUndecidedAncestorFoundKeptGivesTheNodeBelowItItsEntries() throws Exception {
+    restoredUnderUndecidedAncestor(NodeArrivalStatus.WRITTEN, SAVED);
+
+    ArrivalRetryRun run = service.retry();
+
+    List<NodeArrivalRequest> requests = requests(2);
+    assertEquals(List.of(NodeArrivalStep.memberKeep()), requests.get(0).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("f")), requests.get(1).steps());
+    verify(recorder).remove("a:RESTORE:1");
+    assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, 2, 0, 0), run);
+  }
+
+  @Test
+  void testAnUndecidedAncestorFoundArrivingLeavesTheNodeBelowItItsRecordsFolder() throws Exception {
+    restoredUnderUndecidedAncestor(NodeArrivalStatus.WRITTEN, ARRIVED);
+
+    service.retry();
+
+    List<NodeArrivalRequest> requests = requests(2);
+    assertEquals(List.of(NodeArrivalStep.arrival("landing")), requests.get(0).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing")), requests.get(1).steps());
+    verify(recorder).remove("a:RESTORE:1");
+  }
+
+  @Test
+  void testTheNearestUndecidedAncestorFoundKeptGivesItsEntriesWhateverAFartherOneDoes() throws Exception {
+    twoUndecidedAncestors(NodeArrivalStatus.FAILED, SAVED, NodeArrivalStatus.WRITTEN, SAVED);
+
+    service.retry();
+
+    assertEquals(List.of(NodeArrivalStep.arrival("f2")), requests(3).get(2).steps());
+    verify(recorder).remove("a:RESTORE:1");
+  }
+
+  @Test
+  void testAnUndecidedAncestorFoundArrivingIsPassedForAFartherOneFoundKept() throws Exception {
+    twoUndecidedAncestors(NodeArrivalStatus.WRITTEN, SAVED, NodeArrivalStatus.WRITTEN, ARRIVED);
+
+    service.retry();
+
+    assertEquals(List.of(NodeArrivalStep.arrival("f1")), requests(3).get(2).steps());
+  }
+
+  @Test
+  void testADecidedArrivingAncestorThatFailsAgainIsNotWaitedOn() throws Exception {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", null));
+    record("e:RESTORE:1", restore("e", ARRIVED, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("e", DRIVE, ARRIVED, "/Groups/spaces/team/landing/e");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/landing/e/a");
+    handleNodeAnswers(Map.of("e", NodeArrivalStatus.FAILED, "a", NodeArrivalStatus.WRITTEN));
+
+    service.retry();
+
+    NodeArrivalRequest request = requests(2).stream().filter(sent -> sent.nodeId().equals("a")).findFirst().orElseThrow();
+    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request.steps());
+    verify(recorder).remove("a:RESTORE:1");
+  }
+
+  @Test
+  void testAnUndecidedNodeAboveTheKeptAncestorIsNotWaitedOn() throws Exception {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", "k"));
+    record("f:RESTORE:1", restore("f", null, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("f", DRIVE, SAVED, "/Groups/spaces/team/landing/f");
+    node("k", DRIVE, SAVED, "/Groups/spaces/team/landing/f/k");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/landing/f/k/a");
+    handleNodeAnswers(Map.of("f", NodeArrivalStatus.FAILED, "a", NodeArrivalStatus.WRITTEN));
+
+    ArrivalRetryRun run = service.retry();
+
+    assertEquals(List.of(NodeArrivalStep.arrival("k")), requests(2).get(1).steps());
+    verify(recorder).remove("a:RESTORE:1");
+    assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, 1, 1, 0), run);
+  }
+
   @Test
   void testAFailureRecordedAfterTheSelectionIsFoldedAtTheNodesTurn() throws Exception {
     record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
@@ -695,14 +790,16 @@ class ArrivalRetryServiceTest {
   }
 
   @Test
-  void testARunThatLosesItsLockBetweenTwoNodesStopsAtTheSecond() throws Exception {
+  void testARunThatLosesItsLockBetweenTwoNodesStopsAtTheNextOne() throws Exception {
+    record("n0:ARRIVAL:1", arrival("n0", ARRIVED, "folder"));
     record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
     record("n2:ARRIVAL:1", arrival("n2", ARRIVED, "folder"));
+    when(session.getNodeByIdentifier("n0")).thenThrow(new RepositoryException("read failed"));
     node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc1");
-    when(heldLock.check()).thenReturn(true, false);
+    when(heldLock.check()).thenReturn(true, true, false);
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
 
-    assertEquals(ArrivalRetryRunStatus.LOCK_LOST, service.retry());
+    assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.LOCK_LOST, 1, 1, 1), service.retry());
 
     assertEquals("n1", request().nodeId());
     verify(recorder, never()).remove("n2:ARRIVAL:1");
@@ -714,11 +811,44 @@ class ArrivalRetryServiceTest {
     record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
     when(heldLock.check()).thenReturn(false);
 
-    assertEquals(ArrivalRetryRunStatus.LOCK_LOST, service.retry());
+    assertEquals(ArrivalRetryRunStatus.LOCK_LOST, service.retry().status());
 
     verify(arrival, never()).handleNode(any());
     verify(heldLock, never()).release();
     verify(heldLock).close();
+  }
+
+  /**
+   * "a" sorts before "f" but lies below it; "f"'s read failed at the restore
+   * (a restore record with no list), "a" had its creator's entry removed and
+   * names only the landing folder. "f" holds the list given at its turn.
+   */
+  private void restoredUnderUndecidedAncestor(NodeArrivalStatus ancestorStatus,
+                                              Map<String, List<String>> ancestorList) throws Exception {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", null));
+    record("f:RESTORE:1", restore("f", null, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("f", DRIVE, ancestorList, "/Groups/spaces/team/landing/f");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/landing/f/a");
+    handleNodeAnswers(Map.of("f", ancestorStatus, "a", NodeArrivalStatus.WRITTEN));
+  }
+
+  /**
+   * "f1" above "f2" above "a", both undecided at the restore; each holds the
+   * list given at its turn and ends with the status given.
+   */
+  private void twoUndecidedAncestors(NodeArrivalStatus farStatus,
+                                     Map<String, List<String>> farList,
+                                     NodeArrivalStatus nearStatus,
+                                     Map<String, List<String>> nearList) throws Exception {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", null));
+    record("f1:RESTORE:1", restore("f1", null, "landing", null));
+    record("f2:RESTORE:1", restore("f2", null, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("f1", DRIVE, farList, "/Groups/spaces/team/landing/f1");
+    node("f2", DRIVE, nearList, "/Groups/spaces/team/landing/f1/f2");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/landing/f1/f2/a");
+    handleNodeAnswers(Map.of("f1", farStatus, "f2", nearStatus, "a", NodeArrivalStatus.WRITTEN));
   }
 
   private void handleNodeAnswers(Map<String, NodeArrivalStatus> statuses) {

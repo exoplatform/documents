@@ -122,7 +122,7 @@ final class ArrivalRecordFold {
    *         folder, a restore's nearest kept ancestor or else the folder it
    *         landed in; null for the folder the node is stored in
    */
-  private static String getFolderId(ArrivalFailureRecord record) {
+  static String getFolderId(ArrivalFailureRecord record) {
     if (record.failureCase() == ArrivalFailureCase.RESTORE && record.keptAncestorId() != null) {
       return record.keptAncestorId();
     }

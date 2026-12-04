@@ -45,6 +45,7 @@ import org.exoplatform.commons.api.settings.data.Context;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
 import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryRunStatus;
+import org.exoplatform.documents.storage.jcr.model.ArrivalRetryRun;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 
 @ExtendWith(MockitoExtension.class)
@@ -115,7 +116,7 @@ class ArrivalRetryUpgradePluginTest {
 
   @Test
   void testARunToItsEndOrWithNothingRecordedReturns() throws Exception {
-    when(retryService.retry()).thenReturn(ArrivalRetryRunStatus.COMPLETED, ArrivalRetryRunStatus.NOTHING_RECORDED);
+    when(retryService.retry()).thenReturn(ArrivalRetryRun.of(ArrivalRetryRunStatus.COMPLETED), ArrivalRetryRun.of(ArrivalRetryRunStatus.NOTHING_RECORDED));
 
     plugin.processUpgrade("7.3.0", "7.3.0");
     plugin.processUpgrade("7.3.0", "7.3.0");
@@ -123,7 +124,7 @@ class ArrivalRetryUpgradePluginTest {
 
   @Test
   void testARunThatFindsTheLockHeldOrLosesItThrows() throws Exception {
-    when(retryService.retry()).thenReturn(ArrivalRetryRunStatus.LOCK_HELD, ArrivalRetryRunStatus.LOCK_LOST);
+    when(retryService.retry()).thenReturn(ArrivalRetryRun.of(ArrivalRetryRunStatus.LOCK_HELD), ArrivalRetryRun.of(ArrivalRetryRunStatus.LOCK_LOST));
 
     assertThrows(IllegalStateException.class, () -> plugin.processUpgrade("7.3.0", "7.3.0"));
     assertThrows(IllegalStateException.class, () -> plugin.processUpgrade("7.3.0", "7.3.0"));

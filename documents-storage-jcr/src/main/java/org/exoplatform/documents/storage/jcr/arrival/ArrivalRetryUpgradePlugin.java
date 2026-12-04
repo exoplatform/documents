@@ -68,7 +68,7 @@ public class ArrivalRetryUpgradePlugin extends UpgradeProductPlugin {
   public void processUpgrade(String oldVersion, String newVersion) {
     ArrivalRetryRunStatus status;
     try {
-      status = getRetryService().retry();
+      status = getRetryService().retry().status();
     } catch (RepositoryException e) {
       throw new IllegalStateException("The lock of the retry of the failed arrivals could not be taken", e);
     }

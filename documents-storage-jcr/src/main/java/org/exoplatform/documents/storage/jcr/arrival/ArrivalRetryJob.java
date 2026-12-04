@@ -162,7 +162,7 @@ public class ArrivalRetryJob implements SchedulingConfigurer, DisposableBean {
   }
 
   void retry() throws Exception { // NOSONAR the run logs whatever its retry throws
-    if (retryService.retry() == ArrivalRetryRunStatus.LOCK_HELD) {
+    if (retryService.retry().status() == ArrivalRetryRunStatus.LOCK_HELD) {
       LOG.debug("Another run of the retry of the failed arrivals holds its lock, this period writes nothing");
     }
   }

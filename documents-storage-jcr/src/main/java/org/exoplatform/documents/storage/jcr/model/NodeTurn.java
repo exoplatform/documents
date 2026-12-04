@@ -28,22 +28,30 @@ import java.util.function.Predicate;
  * @param node the node as read at its turn
  * @param plan what its records fold into
  * @param keptBySpace D-41's test in its space
- * @param waitedAncestors the kept ancestors still recorded whose entries its
- *          merge waits on
+ * @param waitedAncestors the folders its records name whose merge waits: a
+ *          kept ancestor still recorded, or a folder below which an ancestor
+ *          the restore could not decide is still recorded
+ * @param nearerFolders the folders its records name replaced by a nearer
+ *          ancestor this run found the space keeps, whose entries it takes
  * @param mergeDeferred set when a merge was deferred and the creator's entry
  *          handled: the node stays recorded
+ * @param keptApplied set when the space's keep rule (480367) was written:
+ *          the node reads as kept
  */
 public record NodeTurn(RecordedNode node,
                        ArrivalRetryPlan plan,
                        Predicate<Map<String, List<String>>> keptBySpace,
                        Set<String> waitedAncestors,
-                       AtomicBoolean mergeDeferred) {
+                       Map<String, String> nearerFolders,
+                       AtomicBoolean mergeDeferred,
+                       AtomicBoolean keptApplied) {
 
   public NodeTurn(RecordedNode node,
                   ArrivalRetryPlan plan,
                   Predicate<Map<String, List<String>>> keptBySpace,
-                  Set<String> waitedAncestors) {
-    this(node, plan, keptBySpace, waitedAncestors, new AtomicBoolean());
+                  Set<String> waitedAncestors,
+                  Map<String, String> nearerFolders) {
+    this(node, plan, keptBySpace, waitedAncestors, nearerFolders, new AtomicBoolean(), new AtomicBoolean());
   }
 
 }

@@ -47,6 +47,7 @@ import org.springframework.scheduling.config.CronTask;
 import org.springframework.scheduling.config.ScheduledTaskRegistrar;
 
 import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryRunStatus;
+import org.exoplatform.documents.storage.jcr.model.ArrivalRetryRun;
 
 @ExtendWith(MockitoExtension.class)
 class ArrivalRetryJobTest {
@@ -143,7 +144,7 @@ class ArrivalRetryJobTest {
       return null;
     }).when(job).runInRequest();
     when(retryService.retry()).thenThrow(new IllegalStateException("store down"))
-                              .thenReturn(ArrivalRetryRunStatus.LOCK_HELD);
+                              .thenReturn(ArrivalRetryRun.of(ArrivalRetryRunStatus.LOCK_HELD));
 
     job.submit();
     submitted.get(0).run();
