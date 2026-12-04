@@ -16,14 +16,10 @@
  */
 package org.exoplatform.documents.storage.jcr.model;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
 
 import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryPlanKind;
-import org.exoplatform.services.cms.documents.security.NodeArrivalRule;
 import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
 
 /**
@@ -49,24 +45,4 @@ public record ArrivalRetryPlan(ArrivalRetryPlanKind kind,
                                Map<String, List<String>> expectedList,
                                String testFolderId,
                                boolean versionRestoresOnly) {
-
-  /**
-   * @return the folders whose entries the plan may merge into the node, by
-   *         their ids: the node waits on those that are themselves recorded
-   */
-  public Set<String> getMergedFolderIds() {
-    Set<String> ids = new HashSet<>();
-    if (steps != null) {
-      steps.stream()
-           .filter(step -> step.rule() == NodeArrivalRule.ARRIVAL)
-           .map(NodeArrivalStep::folderId)
-           .filter(Objects::nonNull)
-           .forEach(ids::add);
-    }
-    if (!versionRestoresOnly && testFolderId != null) {
-      ids.add(testFolderId);
-    }
-    return ids;
-  }
-
 }

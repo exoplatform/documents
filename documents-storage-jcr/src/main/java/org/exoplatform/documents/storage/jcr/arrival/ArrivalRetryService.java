@@ -40,6 +40,7 @@ import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryRunStatus;
 import org.exoplatform.documents.storage.jcr.lock.HeldRunLock;
 import org.exoplatform.documents.storage.jcr.lock.RepositoryRunLock;
 import org.exoplatform.documents.storage.jcr.model.ArrivalRetryPlan;
+import org.exoplatform.documents.storage.jcr.model.NodeTurn;
 import org.exoplatform.documents.storage.jcr.model.RecordedNode;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureCase;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
@@ -48,6 +49,7 @@ import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.documents.security.NodeArrivalOutcome;
 import org.exoplatform.services.cms.documents.security.NodeArrivalRequest;
+import org.exoplatform.services.cms.documents.security.NodeArrivalRule;
 import org.exoplatform.services.cms.documents.security.NodeArrivalStatus;
 import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -127,10 +129,11 @@ public class ArrivalRetryService {
   /**
    * Runs the retry once: nothing, and no lock taken, when no failure is
    * recorded; nothing written when another run holds the lock. The nodes are
-   * handled in their ids' order, a node whose merge takes the entries of a
-   * recorded node coming after it, and waiting, still recorded, while that one
-   * fails again (D-41's kept ancestor). The lock is checked before each node:
-   * a run that lost it stops there and leaves it as it is.
+   * handled in their ids' order, a node restored from the trash or the
+   * quarantine after its recorded kept ancestor (D-41), whose entries it
+   * takes. The lock is checked before each node: a run that lost it stops
+   * there and leaves it as it is. A run that went through every node logs
+   * how many it handled and how many stay recorded.
    *
    * @return how the run ended
    * @throws RepositoryException when the lock node cannot be read or locked
@@ -151,21 +154,22 @@ public class ArrivalRetryService {
                                                                  .add(record));
       Map<String, Set<String>> dependencies = getDependencies(recordsByNode);
       Set<String> leftRecorded = new HashSet<>();
+      int handled = 0;
       for (String nodeId : order(recordsByNode.keySet(), dependencies)) {
         if (!lock.check()) {
+          LOG.warn("The retry of the failed arrivals lost its lock and stopped: {} node(s) handled, {} left recorded, {} not reached",
+                   handled,
+                   leftRecorded.size(),
+                   recordsByNode.size() - handled - leftRecorded.size());
           return ArrivalRetryRunStatus.LOCK_LOST;
         }
-        Set<String> waitedOn = new LinkedHashSet<>(dependencies.get(nodeId));
-        waitedOn.retainAll(leftRecorded);
-        if (!waitedOn.isEmpty()) {
-          LOG.warn("Node {}: the entries it takes wait on recorded node(s) {}, whose retry failed: it stays recorded",
-                   nodeId,
-                   waitedOn);
-          leftRecorded.add(nodeId);
-        } else if (!retryNode(nodeId)) {
+        if (retryNode(nodeId)) {
+          handled++;
+        } else {
           leftRecorded.add(nodeId);
         }
       }
+      LOG.info("The retry of the failed arrivals ran: {} node(s) handled, {} left recorded", handled, leftRecorded.size());
       lock.release();
       return ArrivalRetryRunStatus.COMPLETED;
     } finally {
@@ -174,8 +178,14 @@ public class ArrivalRetryService {
   }
 
   /**
-   * Handles one recorded node at its turn.
+   * Handles one recorded node at its turn. A node restored from the trash or
+   * the quarantine whose kept ancestor (D-41) is still recorded, its retry
+   * having failed in this run or not having run yet, loses its creator's entry
+   * now and stays recorded, only its merge of that ancestor's entries waiting;
+   * a node the space keeps merges nothing and is handled at once, and so is a
+   * moved or copied node, whatever its records' order (#28c).
    *
+   * @param nodeId the node's id
    * @return true when the node's records read at its turn are handled and
    *         removed; false when they stay recorded
    */
@@ -217,17 +227,10 @@ public class ArrivalRetryService {
     }
     Predicate<Map<String, List<String>>> keptBySpace = list -> getDocumentArrival().isKeptBySpace(list, node.space());
     ArrivalRetryPlan plan = ArrivalRecordFold.fold(kept, keptBySpace);
+    NodeTurn turn = new NodeTurn(node, plan, keptBySpace, getWaitedAncestors(nodeId, kept));
     boolean handled = switch (plan.kind()) {
-    case FOLD -> conclude(node,
-                          plan,
-                          keptBySpace,
-                          handleNode(workspace,
-                                     nodeId,
-                                     node.space(),
-                                     plan.steps(),
-                                     plan.startingList(),
-                                     plan.expectedList()));
-    case CURRENT_LIST_TEST -> testCurrentList(node, plan, keptBySpace, node.accessList());
+    case FOLD -> conclude(turn, handleNode(turn, plan.steps(), plan.startingList(), plan.expectedList()));
+    case CURRENT_LIST_TEST -> testCurrentList(turn, node.accessList());
     case DROP_OWN_LIST -> dropOwnList(node, plan);
     };
     if (!handled) {
@@ -235,22 +238,26 @@ public class ArrivalRetryService {
       LOG.error("Node {} failed again, it stays recorded for the next run", nodeId);
       return false;
     }
+    if (turn.mergeDeferred().get()) {
+      removeRecords(nodeId, outside);
+      LOG.warn("Node {}: its creator's entry is handled, the entries it takes wait on its kept ancestor(s) {}, still recorded: it stays recorded",
+               nodeId,
+               turn.waitedAncestors());
+      return false;
+    }
     return removeRecords(nodeId, records.keySet());
   }
 
-  private boolean conclude(RecordedNode node,
-                           ArrivalRetryPlan plan,
-                           Predicate<Map<String, List<String>>> keptBySpace,
-                           NodeArrivalOutcome outcome) {
+  private boolean conclude(NodeTurn turn, NodeArrivalOutcome outcome) {
     return switch (outcome.status()) {
     case CHANGED -> {
-      if (plan.versionRestoresOnly()) {
-        warnChangedList(node, outcome.listRead());
+      if (turn.plan().versionRestoresOnly()) {
+        warnChangedList(turn.node(), outcome.listRead());
         yield true;
       }
-      yield testCurrentList(node, plan, keptBySpace, outcome.listRead());
+      yield testCurrentList(turn, outcome.listRead());
     }
-    case FOLDER_OUTSIDE -> removeOnly(node, plan, outcome.listRead());
+    case FOLDER_OUTSIDE -> removeOnly(turn.node(), turn.plan(), outcome.listRead());
     case FAILED -> false;
     default -> true;
     };
@@ -264,18 +271,17 @@ public class ArrivalRetryService {
    * folder the last arrival or restore record names. Written while the list is
    * the one read, decided again when it changed.
    */
-  private boolean testCurrentList(RecordedNode node,
-                                  ArrivalRetryPlan plan,
-                                  Predicate<Map<String, List<String>>> keptBySpace,
-                                  Map<String, List<String>> current) {
+  private boolean testCurrentList(NodeTurn turn, Map<String, List<String>> current) {
+    RecordedNode node = turn.node();
+    ArrivalRetryPlan plan = turn.plan();
     Map<String, List<String>> list = current;
     for (int attempt = 1;; attempt++) {
       if (list == null) {
         LOG.debug("Node {} carries no list of its own any more, nothing is retried", node.id());
         return true;
       }
-      NodeArrivalStep step = ArrivalRecordFold.currentListStep(plan, list, keptBySpace);
-      NodeArrivalOutcome outcome = handleNode(node.workspace(), node.id(), node.space(), List.of(step), null, list);
+      NodeArrivalStep step = ArrivalRecordFold.currentListStep(plan, list, turn.keptBySpace());
+      NodeArrivalOutcome outcome = handleNode(turn, List.of(step), null, list);
       if (outcome.status() == NodeArrivalStatus.CHANGED && attempt < DocumentArrivalHandler.MAX_ATTEMPTS) {
         list = outcome.listRead();
         continue;
@@ -374,6 +380,28 @@ public class ArrivalRetryService {
     }
   }
 
+  /**
+   * Handles the node with the steps given, a merge of a kept ancestor still
+   * recorded deferred: the creator's entry goes, the merge waits.
+   */
+  private NodeArrivalOutcome handleNode(NodeTurn turn,
+                                        List<NodeArrivalStep> steps,
+                                        Map<String, List<String>> startingList,
+                                        Map<String, List<String>> expectedList) {
+    List<NodeArrivalStep> applied = steps.stream()
+                                         .map(step -> step.rule() == NodeArrivalRule.ARRIVAL
+                                             && turn.waitedAncestors().contains(step.folderId()) ? NodeArrivalStep.removal()
+                                                                                                : step)
+                                         .toList();
+    RecordedNode node = turn.node();
+    NodeArrivalOutcome outcome = handleNode(node.workspace(), node.id(), node.space(), applied, startingList, expectedList);
+    if (!applied.equals(steps)
+        && (outcome.status() == NodeArrivalStatus.WRITTEN || outcome.status() == NodeArrivalStatus.UNCHANGED)) {
+      turn.mergeDeferred().set(true);
+    }
+    return outcome;
+  }
+
   private NodeArrivalOutcome handleNode(String workspace,
                                         String nodeId,
                                         Space space,
@@ -434,19 +462,51 @@ public class ArrivalRetryService {
   }
 
   /**
-   * @return for each recorded node, the recorded nodes whose entries its
-   *         records may merge, read from the records alone before any node's
-   *         turn, every restore read as an arrival
+   * @return the kept ancestors a node's restore records name that are still
+   *         recorded at its turn, their retry having failed in this run or not
+   *         having run yet; a query that fails reads as recorded
+   */
+  private Set<String> getWaitedAncestors(String nodeId, List<ArrivalFailureRecord> records) {
+    Set<String> waited = new LinkedHashSet<>();
+    for (String ancestorId : getKeptAncestorIds(nodeId, records)) {
+      if (isRecorded(ancestorId)) {
+        waited.add(ancestorId);
+      }
+    }
+    return waited;
+  }
+
+  private boolean isRecorded(String nodeId) {
+    try {
+      return !getArrivalFailureRecorder().getRecords(nodeId).isEmpty();
+    } catch (RuntimeException e) {
+      LOG.warn("Whether node {} is still recorded could not be read: the merge of its entries waits", nodeId, e);
+      return true;
+    }
+  }
+
+  /**
+   * @return for each recorded node, the recorded nodes its records name as
+   *         their kept ancestor, which only a restore's record holds, read from
+   *         the selection, which orders the run
    */
   private static Map<String, Set<String>> getDependencies(Map<String, List<ArrivalFailureRecord>> recordsByNode) {
     Map<String, Set<String>> dependencies = new HashMap<>();
     recordsByNode.forEach((nodeId, records) -> {
-      Set<String> folders = new LinkedHashSet<>(ArrivalRecordFold.fold(records, list -> false).getMergedFolderIds());
-      folders.retainAll(recordsByNode.keySet());
-      folders.remove(nodeId);
-      dependencies.put(nodeId, folders);
+      Set<String> ancestors = getKeptAncestorIds(nodeId, records);
+      ancestors.retainAll(recordsByNode.keySet());
+      dependencies.put(nodeId, ancestors);
     });
     return dependencies;
+  }
+
+  private static Set<String> getKeptAncestorIds(String nodeId, List<ArrivalFailureRecord> records) {
+    Set<String> ancestors = new LinkedHashSet<>();
+    records.stream()
+           .map(ArrivalFailureRecord::keptAncestorId)
+           .filter(id -> id != null && !id.equals(nodeId))
+           .forEach(ancestors::add);
+    return ancestors;
   }
 
   /**

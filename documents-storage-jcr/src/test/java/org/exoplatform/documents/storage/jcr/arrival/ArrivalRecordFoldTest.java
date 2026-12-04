@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Predicate;
 
 import org.junit.jupiter.api.Test;
@@ -77,7 +76,6 @@ class ArrivalRecordFoldTest {
 
     assertEquals(List.of(NodeArrivalStep.arrival(null)), plan.steps());
     assertNull(plan.testFolderId());
-    assertEquals(Set.of(), plan.getMergedFolderIds());
   }
 
   @Test
@@ -97,7 +95,6 @@ class ArrivalRecordFoldTest {
     assertEquals(SECOND, plan.startingList());
     assertEquals(List.of(NodeArrivalStep.arrival("first"), NodeArrivalStep.arrival("second")), plan.steps());
     assertEquals(SECOND, plan.expectedList());
-    assertEquals(Set.of("first", "second"), plan.getMergedFolderIds());
   }
 
   @Test
@@ -144,7 +141,6 @@ class ArrivalRecordFoldTest {
     assertEquals(BROUGHT, plan.expectedList());
     assertTrue(plan.versionRestoresOnly());
     assertNull(plan.testFolderId());
-    assertEquals(Set.of(), plan.getMergedFolderIds());
   }
 
   @Test
