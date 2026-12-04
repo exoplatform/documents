@@ -354,6 +354,10 @@ public class WebdavWriteCommandHandler {
     String targetParentJcrPath = pathCommandHandler.resolveToJcrPath(session, getParentWebDavPath(webDavTargetPath));
     String targetVisibleName = pathCommandHandler.getLastVisibleSegment(webDavTargetPath);
     checkResourceExists(session, sourceJcrPath);
+    // the path the repository reports, read before anything is written, an
+    // existing target's removal included: the resolved one may still carry
+    // segments it normalises, such as '..'
+    String sourcePath = ((Node) session.getItem(sourceJcrPath)).getPath();
     checkCanWriteTarget(session, sourceJcrPath, targetParentJcrPath, webDavTargetPath, false);
     checkTargetNameIsStorable(session, targetVisibleName, webDavTargetPath);
     boolean replaced = removeExistingTarget(session,
@@ -374,13 +378,13 @@ public class WebdavWriteCommandHandler {
       copyId = ((ExtendedNode) copy).getIdentifier();
       namesWritten = writeCopyNames(systemSession, copy, webDavTargetPath, targetVisibleName);
     } catch (RepositoryException e) {
+      // not identified, so never deleted by its path, which may name another node by now: a known limit, as the
+      // ecms WebDAV's copy that it cannot identify
       LOG.error("Copy added at {} could not be read: it keeps its source's access lists", targetJcrPath, e);
       throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_ARRIVAL_FAILED);
     } finally {
       systemProvider.close();
     }
-    // the path the repository reports: the resolved one may still carry segments it normalises, such as '..'
-    String sourcePath = ((Node) session.getItem(sourceJcrPath)).getPath();
     if (!handleCopyArrival(workspace.getName(), sourcePath, targetJcrPath, copyId, !replaced, namesWritten)) {
       throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_ARRIVAL_FAILED);
     }

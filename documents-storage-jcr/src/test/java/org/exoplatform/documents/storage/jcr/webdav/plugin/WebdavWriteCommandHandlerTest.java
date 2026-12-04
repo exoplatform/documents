@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -1355,6 +1356,66 @@ public class WebdavWriteCommandHandlerTest {
     handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false);
 
     verify(copyArrival).arrive("collaboration", "copyId", space);
+  }
+
+  /**
+   * The source's path is read before the copy: a source another user moves,
+   * trashes or makes unreadable once the copy has committed cannot leave the
+   * copy in the space with its source's lists, unhandled. Mutant: the source
+   * read after the copy (the COPY fails with no arrival and no deletion).
+   */
+  @Test
+  @SneakyThrows
+  public void testCopyReadsItsSourceBeforeCopying() {
+    givenCopySource();
+    when(pathCommandHandler.resolveToJcrPath(session, WEBDAV_FILE_PATH)).thenThrow(new WebDavException(404, "missing"));
+    Space space = givenCopyIntoSpace(true);
+    java.util.concurrent.atomic.AtomicBoolean copied = new java.util.concurrent.atomic.AtomicBoolean();
+    doAnswer(invocation -> {
+      copied.set(true);
+      return null;
+    }).when(workspace).copy(SOURCE_JCR_PATH, NEW_TARGET_JCR_PATH);
+    when(session.getItem(SOURCE_JCR_PATH)).thenAnswer(invocation -> {
+      if (copied.get()) {
+        throw new javax.jcr.PathNotFoundException(SOURCE_JCR_PATH);
+      }
+      return sourceNode;
+    });
+
+    handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false);
+
+    verify(copyArrival).arrive("collaboration", "copyId", space);
+  }
+
+  /**
+   * With Overwrite, the source's path is read before the existing target goes
+   * to the trash, so that this read cannot fail the COPY after that removal.
+   * The copy itself still reads the source by its path: a source moved away
+   * between the removal and the copy fails the COPY there, the target in the
+   * trash and no copy made, as before US14 (the copy is a mock here). Mutant:
+   * the source's path read between the removal and the copy.
+   */
+  @Test
+  @SneakyThrows
+  public void testCopyReadsItsSourceBeforeReplacingTheTarget() {
+    givenCopySource();
+    givenExistingTarget();
+    givenCopyIntoSpace(true);
+    java.util.concurrent.atomic.AtomicBoolean trashed = new java.util.concurrent.atomic.AtomicBoolean();
+    when(trashStorage.moveToTrash(eq(existingNode), any(SessionProvider.class))).thenAnswer(invocation -> {
+      trashed.set(true);
+      return "trashId";
+    });
+    when(session.getItem(SOURCE_JCR_PATH)).thenAnswer(invocation -> {
+      if (trashed.get()) {
+        throw new javax.jcr.PathNotFoundException(SOURCE_JCR_PATH);
+      }
+      return sourceNode;
+    });
+
+    handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, true);
+
+    assertTargetReplacedThenCopied();
   }
 
   /**
