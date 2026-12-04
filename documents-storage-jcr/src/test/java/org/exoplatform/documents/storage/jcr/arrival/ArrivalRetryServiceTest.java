@@ -1,0 +1,633 @@
+/*
+ * Copyright (C) 2026 eXo Platform SAS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <http://www.gnu.org/licenses/>.
+ */
+package org.exoplatform.documents.storage.jcr.arrival;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import javax.jcr.ItemNotFoundException;
+import javax.jcr.RepositoryException;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import org.mockito.Mock;
+import org.mockito.MockedStatic;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import org.exoplatform.commons.api.settings.SettingService;
+import org.exoplatform.commons.api.settings.SettingValue;
+import org.exoplatform.commons.api.settings.data.Context;
+import org.exoplatform.documents.storage.TrashStorage;
+import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryRunStatus;
+import org.exoplatform.documents.storage.jcr.lock.HeldRunLock;
+import org.exoplatform.documents.storage.jcr.lock.RepositoryRunLock;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.DocumentArrival;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.cms.documents.security.NodeArrivalOutcome;
+import org.exoplatform.services.cms.documents.security.NodeArrivalRequest;
+import org.exoplatform.services.cms.documents.security.NodeArrivalStatus;
+import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
+import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.AccessControlList;
+import org.exoplatform.services.jcr.config.RepositoryEntry;
+import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.social.core.space.model.Space;
+
+import io.meeds.social.space.security.SpaceSecurityAudit;
+
+@ExtendWith(MockitoExtension.class)
+class ArrivalRetryServiceTest {
+
+  private static final String                    WS        = "collaboration";
+
+  private static final String                    DRIVE     = "/Groups/spaces/team";
+
+  private static final String                    OTHER     = "/Groups/spaces/other";
+
+  private static final String                    MANAGERS  = "manager:/spaces/team";
+
+  private static final Map<String, List<String>> SAVED     = Map.of(MANAGERS,
+                                                                    List.of("read", "add_node", "set_property", "remove"),
+                                                                    "john",
+                                                                    List.of("read"));
+
+  private static final Map<String, List<String>> ARRIVED   = Map.of("john", List.of("read", "remove"));
+
+  private static final Map<String, List<String>> CHANGED   = Map.of("john", List.of("read"), "mary", List.of("read"));
+
+  private static final Map<String, List<String>> BEFORE    = Map.of("*:/spaces/team", List.of("read"));
+
+  private static final Map<String, List<String>> BROUGHT   = Map.of("john", List.of("read", "remove"),
+                                                                    "*:/spaces/team",
+                                                                    List.of("read"));
+
+  @Mock
+  private TrashStorage                           trashStorage;
+
+  @Mock
+  private RepositoryService                      repositoryService;
+
+  @Mock
+  private ManageableRepository                   repository;
+
+  @Mock
+  private RepositoryEntry                        repositoryEntry;
+
+  @Mock
+  private ExtendedSession                        session;
+
+  @Mock
+  private SettingService                         settingService;
+
+  @Mock
+  private RepositoryRunLock                      runLock;
+
+  @Mock
+  private HeldRunLock                            heldLock;
+
+  @Mock
+  private DocumentArrival                        arrival;
+
+  @Mock
+  private DocumentSpaceGuard                     guard;
+
+  @Mock
+  private ArrivalFailureRecorder                 recorder;
+
+  @Mock
+  private Space                                  space;
+
+  /** Every record, by key, as the recorder's store holds them */
+  private final Map<String, ArrivalFailureRecord> store    = new LinkedHashMap<>();
+
+  private ArrivalRetryService                    service;
+
+  @BeforeEach
+  void setUp() throws Exception {
+    service = new ArrivalRetryService(trashStorage, repositoryService, settingService, runLock) {
+      @Override
+      protected DocumentArrival getDocumentArrival() {
+        return arrival;
+      }
+
+      @Override
+      protected DocumentSpaceGuard getDocumentSpaceGuard() {
+        return guard;
+      }
+
+      @Override
+      protected ArrivalFailureRecorder getArrivalFailureRecorder() {
+        return recorder;
+      }
+    };
+    lenient().when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    lenient().when(repository.getConfiguration()).thenReturn(repositoryEntry);
+    lenient().when(repositoryEntry.getName()).thenReturn("repository");
+    lenient().when(repository.getSystemSession(WS)).thenReturn(session);
+    lenient().when(trashStorage.getTrashHomePath()).thenReturn("/Trash");
+    lenient().when(space.getSpaceId()).thenReturn(7L);
+    lenient().when(guard.getDriveRoot(space)).thenReturn(DRIVE);
+    lenient().when(arrival.isKeptBySpace(any(), eq(space))).thenAnswer(invocation -> {
+      Map<?, ?> list = invocation.getArgument(0);
+      return list != null && list.containsKey(MANAGERS);
+    });
+    lenient().when(runLock.tryLock(ArrivalRetryService.LOCK_NAME)).thenReturn(heldLock);
+    lenient().when(heldLock.check()).thenReturn(true);
+    lenient().when(settingService.getSettingsByContextAndScope(Context.GLOBAL.getName(),
+                                                               Context.GLOBAL.getId(),
+                                                               ArrivalFailureRecorder.SCOPE.getName(),
+                                                               ArrivalFailureRecorder.SCOPE.getId()))
+             .thenAnswer(invocation -> {
+               Map<String, SettingValue<?>> settings = new HashMap<>();
+               store.keySet().forEach(key -> settings.put(key, SettingValue.create("{}")));
+               return settings;
+             });
+    lenient().when(recorder.getRecords()).thenAnswer(invocation -> new LinkedHashMap<>(store));
+    lenient().when(recorder.getRecords(anyString())).thenAnswer(invocation -> {
+      Map<String, ArrivalFailureRecord> records = new LinkedHashMap<>();
+      store.forEach((key, record) -> {
+        if (record.nodeId().equals(invocation.getArgument(0))) {
+          records.put(key, record);
+        }
+      });
+      return records;
+    });
+  }
+
+  @Test
+  void testWithNothingRecordedTheRunTakesNoLock() throws Exception {
+    assertFalse(service.hasRecords());
+    assertEquals(ArrivalRetryRunStatus.NOTHING_RECORDED, service.retry());
+    verify(runLock, never()).tryLock(anyString());
+  }
+
+  @Test
+  void testALockHeldByAnotherRunWritesNothing() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    when(runLock.tryLock(ArrivalRetryService.LOCK_NAME)).thenReturn(null);
+
+    assertTrue(service.hasRecords());
+    assertEquals(ArrivalRetryRunStatus.LOCK_HELD, service.retry());
+
+    verify(recorder, never()).getRecords();
+    verify(arrival, never()).handleNode(any());
+  }
+
+  @Test
+  void testAnArrivalIsFoldedAndWrittenWhileItsListIsTheRecordedOneThenItsKeysRemoved() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
+
+    assertEquals(ArrivalRetryRunStatus.COMPLETED, service.retry());
+
+    NodeArrivalRequest request = request();
+    assertEquals("n1", request.nodeId());
+    assertEquals(space, request.space());
+    assertEquals(List.of(NodeArrivalStep.arrival("folder")), request.steps());
+    assertEquals(DocumentArrival.SOURCE_RETRY, request.source());
+    assertEquals(ARRIVED, request.startingList());
+    assertTrue(request.guarded());
+    assertEquals(ARRIVED, request.expectedList());
+    verify(recorder).remove("n1:ARRIVAL:1");
+    InOrder order = inOrder(heldLock);
+    order.verify(heldLock).check();
+    order.verify(heldLock).release();
+    order.verify(heldLock).close();
+  }
+
+  @Test
+  void testOnlyTheKeysReadAtTheNodesTurnAreRemoved() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenAnswer(invocation -> {
+      // a failure recorded on the node while the retry handles it
+      store.put("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));
+      return outcome(NodeArrivalStatus.WRITTEN, ARRIVED);
+    });
+
+    service.retry();
+
+    verify(recorder).remove("n1:ARRIVAL:1");
+    verify(recorder, never()).remove("n1:ARRIVAL:2");
+  }
+
+  @Test
+  void testAGoneNodeHasItsRecordsClearedWithNoWrite() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    when(session.getNodeByIdentifier("n1")).thenThrow(new ItemNotFoundException("gone"));
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  @Test
+  void testANodeWhoseReadFailsKeepsItsRecordsAndTheRunGoesOn() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    record("n2:ARRIVAL:1", arrival("n2", ARRIVED, "folder"));
+    when(session.getNodeByIdentifier("n1")).thenThrow(new RepositoryException("read failed"));
+    node("n2", DRIVE, ARRIVED, "/Groups/spaces/team/doc2");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
+
+    assertEquals(ArrivalRetryRunStatus.COMPLETED, service.retry());
+
+    verify(recorder, never()).remove("n1:ARRIVAL:1");
+    verify(recorder).remove("n2:ARRIVAL:1");
+  }
+
+  @Test
+  void testRecordsThatCannotBeReadLeaveTheNodeAsItIs() throws Exception {
+    when(recorder.getRecords("n1")).thenThrow(new IllegalStateException("store down"));
+
+    assertFalse(service.retryNode("n1"));
+
+    verify(session, never()).getNodeByIdentifier(anyString());
+  }
+
+  @Test
+  void testARecordOfAnotherDriveIsClearedAndTheOthersFolded() throws Exception {
+    record("n1:ARRIVAL:1", arrivalIn("n1", OTHER, CHANGED, "otherFolder"));
+    record("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
+
+    assertTrue(service.retryNode("n1"));
+
+    assertEquals(List.of(NodeArrivalStep.arrival("folder")), request().steps());
+    assertEquals(ARRIVED, request().startingList());
+    verify(recorder).remove("n1:ARRIVAL:1");
+    verify(recorder).remove("n1:ARRIVAL:2");
+  }
+
+  @Test
+  void testANodeMovedOutOfEverySpaceHasItsRecordsCleared() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    ExtendedNode node = node("n1", null, ARRIVED, "/Users/john/doc");
+    when(guard.getDocumentSpace(node)).thenReturn(null);
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  /**
+   * A version restore whose document could not be read records no drive
+   * (JCRDocumentFileStorage#putBackAccessList): it is folded in the space the
+   * node belongs to now, and cleared when it belongs to none.
+   */
+  @Test
+  void testARecordWithNoDriveIsFoldedInTheNodesSpaceOrClearedOutsideEverySpace() throws Exception {
+    record("n1:VERSION_RESTORE:1", ArrivalFailureRecord.versionRestore("n1", WS, null, BEFORE, null));
+    ExtendedNode node = node("n1", DRIVE, null, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, null));
+
+    assertTrue(service.retryNode("n1"));
+    assertEquals(BEFORE, request().startingList());
+
+    record("n1:VERSION_RESTORE:2", ArrivalFailureRecord.versionRestore("n1", WS, null, BEFORE, null));
+    when(guard.getDocumentSpace(node)).thenReturn(null);
+    when(guard.getStoredDriveRoot(node)).thenReturn(null);
+
+    assertTrue(service.retryNode("n1"));
+    verify(arrival, times(1)).handleNode(any());
+    verify(recorder).remove("n1:VERSION_RESTORE:2");
+  }
+
+  @Test
+  void testInTheTrashOnlyVersionRestoreRecordsAreFolded() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    record("n1:VERSION_RESTORE:2", versionRestore("n1", BEFORE, BROUGHT));
+    node("n1", DRIVE, BROUGHT, "/Trash/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, BROUGHT));
+
+    assertTrue(service.retryNode("n1"));
+
+    assertEquals(BEFORE, request().startingList());
+    assertEquals(List.of(), request().steps());
+    assertEquals(BROUGHT, request().expectedList());
+    verify(recorder).remove("n1:ARRIVAL:1");
+    verify(recorder).remove("n1:VERSION_RESTORE:2");
+  }
+
+  @Test
+  void testInTheQuarantineArrivalRecordsAreCleared() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, TrashStorage.QUARANTINE_ROOT + "/doc");
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  @Test
+  void testANodeWithNoListOfItsOwnAndOnlyArrivalsIsCleared() throws Exception {
+    record("n1:RESTORE:1", restore("n1", ARRIVED, "landing", null));
+    node("n1", DRIVE, null, "/Groups/spaces/team/doc");
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:RESTORE:1");
+  }
+
+  @Test
+  void testANodeWithNoListOfItsOwnGetsItsVersionRestorePutBack() throws Exception {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", BEFORE, null));
+    node("n1", DRIVE, null, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, null));
+
+    assertTrue(service.retryNode("n1"));
+
+    assertEquals(BEFORE, request().startingList());
+    assertNull(request().expectedList());
+  }
+
+  @Test
+  void testAChangedListWithAnArrivalRecordGetsTheCurrentListTestOnTheListRead() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.CHANGED, CHANGED),
+                                               outcome(NodeArrivalStatus.WRITTEN, CHANGED));
+
+    assertTrue(service.retryNode("n1"));
+
+    List<NodeArrivalRequest> requests = requests(2);
+    assertNull(requests.get(1).startingList());
+    assertEquals(List.of(NodeArrivalStep.arrival("folder")), requests.get(1).steps());
+    assertTrue(requests.get(1).guarded());
+    assertEquals(CHANGED, requests.get(1).expectedList());
+    verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  @Test
+  void testAChangedListThatGivesTheManagersEveryRightReadsAsSaved() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, SAVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.CHANGED, SAVED),
+                                               outcome(NodeArrivalStatus.WRITTEN, SAVED));
+
+    assertTrue(service.retryNode("n1"));
+
+    assertEquals(List.of(NodeArrivalStep.memberKeep()), requests(2).get(1).steps());
+  }
+
+  @Test
+  void testAListThatKeepsChangingIsDecidedAgainUpToTheLimitThenStaysRecorded() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.CHANGED, CHANGED));
+
+    assertFalse(service.retryNode("n1"));
+
+    verify(arrival, times(1 + DocumentArrivalHandler.MAX_ATTEMPTS)).handleNode(any());
+    verify(recorder, never()).remove(anyString());
+  }
+
+  @Test
+  void testAChangedListOfVersionRestoresOnlyIsKeptAndItsRecordsCleared() throws Exception {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", BEFORE, BROUGHT));
+    node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.CHANGED, CHANGED));
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(arrival, times(1)).handleNode(any());
+    verify(recorder).remove("n1:VERSION_RESTORE:1");
+  }
+
+  @Test
+  void testALastArrivalWithNoListGetsTheCurrentListTestOnTheNodesList() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", null, "folder"));
+    node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, CHANGED));
+
+    assertTrue(service.retryNode("n1"));
+
+    assertNull(request().startingList());
+    assertEquals(List.of(NodeArrivalStep.arrival("folder")), request().steps());
+    assertEquals(CHANGED, request().expectedList());
+  }
+
+  @Test
+  void testAFolderThatLeftTheDriveRemovesTheCreatorsEntryAloneThenClears() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED),
+                                               outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
+
+    assertTrue(service.retryNode("n1"));
+
+    NodeArrivalRequest removal = requests(2).get(1);
+    assertEquals(List.of(NodeArrivalStep.removal()), removal.steps());
+    assertNull(removal.startingList());
+    assertEquals(ARRIVED, removal.expectedList());
+    verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  @Test
+  void testAFolderThatLeftTheDriveAndARemovalThatFailsKeepTheRecords() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED),
+                                               outcome(NodeArrivalStatus.FAILED, ARRIVED));
+
+    assertFalse(service.retryNode("n1"));
+
+    verify(recorder, never()).remove(anyString());
+  }
+
+  @Test
+  void testAFailedWriteKeepsTheRecordsButClearsThoseOfAnotherDrive() throws Exception {
+    record("n1:ARRIVAL:1", arrivalIn("n1", OTHER, CHANGED, "otherFolder"));
+    record("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FAILED, ARRIVED));
+
+    assertFalse(service.retryNode("n1"));
+
+    verify(recorder).remove("n1:ARRIVAL:1");
+    verify(recorder, never()).remove("n1:ARRIVAL:2");
+  }
+
+  @Test
+  void testAVersionRestoreOfADocumentThatReadItsParentsListTakesItsOwnListAway() throws Exception {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    ExtendedNode node = node("n1", DRIVE, BROUGHT, "/Groups/spaces/team/doc");
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      assertTrue(service.retryNode("n1"));
+      audit.verify(() -> SpaceSecurityAudit.creatorAccessRemoved(7L, "n1", "john", DocumentArrival.SOURCE_RETRY));
+    }
+
+    verify(guard).restoreAccessList(node, null);
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:VERSION_RESTORE:1");
+  }
+
+  @Test
+  void testTakingTheOwnListAwayWaitsForTheBroughtBackList() throws Exception {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    ExtendedNode node = node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(guard, never()).restoreAccessList(any(), any());
+    verify(recorder).remove("n1:VERSION_RESTORE:1");
+    verify(guard, times(2)).getAccessList(node);
+  }
+
+  @Test
+  void testTakingTheOwnListAwayThatFailsKeepsTheRecord() throws Exception {
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    ExtendedNode node = node("n1", DRIVE, BROUGHT, "/Groups/spaces/team/doc");
+    doThrow(new RepositoryException("save refused")).when(guard).restoreAccessList(node, null);
+
+    assertFalse(service.retryNode("n1"));
+
+    verify(recorder, never()).remove(anyString());
+  }
+
+  @Test
+  void testANodeWhoseMergeTakesARecordedFolderComesAfterItAndWaitsWhileItFails() throws Exception {
+    // "a" sorts before "b" by id, but "a" takes the entries of "b", its kept ancestor
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", "b"));
+    record("b:RESTORE:1", restore("b", SAVED, "landing", null));
+    node("b", DRIVE, SAVED, "/Groups/spaces/team/folder");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/folder/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.FAILED, SAVED));
+
+    assertEquals(ArrivalRetryRunStatus.COMPLETED, service.retry());
+
+    assertEquals("b", request().nodeId());
+    verify(arrival, times(1)).handleNode(any());
+    verify(recorder, never()).remove(anyString());
+  }
+
+  @Test
+  void testANodeWhoseRecordedFolderIsHandledIsHandledAfterIt() throws Exception {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", "b"));
+    record("b:RESTORE:1", restore("b", SAVED, "landing", null));
+    node("b", DRIVE, SAVED, "/Groups/spaces/team/folder");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/folder/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, SAVED));
+
+    service.retry();
+
+    List<NodeArrivalRequest> requests = requests(2);
+    assertEquals("b", requests.get(0).nodeId());
+    assertEquals("a", requests.get(1).nodeId());
+    assertEquals(List.of(NodeArrivalStep.arrival("b")), requests.get(1).steps());
+  }
+
+  @Test
+  void testARunThatLosesItsLockStopsAndLeavesItInPlace() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    when(heldLock.check()).thenReturn(false);
+
+    assertEquals(ArrivalRetryRunStatus.LOCK_LOST, service.retry());
+
+    verify(arrival, never()).handleNode(any());
+    verify(heldLock, never()).release();
+    verify(heldLock).close();
+  }
+
+  private void record(String key, ArrivalFailureRecord record) {
+    store.put(key, record);
+  }
+
+  private ExtendedNode node(String id,
+                            String drive,
+                            Map<String, List<String>> list,
+                            String path) throws RepositoryException {
+    ExtendedNode node = mock(ExtendedNode.class);
+    AccessControlList acl = mock(AccessControlList.class);
+    lenient().when(session.getNodeByIdentifier(id)).thenReturn(node);
+    lenient().when(node.getPath()).thenReturn(path);
+    lenient().when(node.getACL()).thenReturn(acl);
+    lenient().when(acl.getOwner()).thenReturn("john");
+    lenient().when(guard.getDocumentSpace(node)).thenReturn(drive == null ? null : space);
+    lenient().when(guard.getStoredDriveRoot(node)).thenReturn(drive);
+    lenient().when(guard.getAccessList(node)).thenReturn(list);
+    return node;
+  }
+
+  private NodeArrivalRequest request() {
+    ArgumentCaptor<NodeArrivalRequest> captor = ArgumentCaptor.forClass(NodeArrivalRequest.class);
+    verify(arrival).handleNode(captor.capture());
+    return captor.getValue();
+  }
+
+  private List<NodeArrivalRequest> requests(int count) {
+    ArgumentCaptor<NodeArrivalRequest> captor = ArgumentCaptor.forClass(NodeArrivalRequest.class);
+    verify(arrival, times(count)).handleNode(captor.capture());
+    return captor.getAllValues();
+  }
+
+  private static NodeArrivalOutcome outcome(NodeArrivalStatus status, Map<String, List<String>> listRead) {
+    return NodeArrivalOutcome.of(status, listRead);
+  }
+
+  private static ArrivalFailureRecord arrival(String nodeId, Map<String, List<String>> list, String folderId) {
+    return arrivalIn(nodeId, DRIVE, list, folderId);
+  }
+
+  private static ArrivalFailureRecord arrivalIn(String nodeId, String drive, Map<String, List<String>> list, String folderId) {
+    return ArrivalFailureRecord.arrival(nodeId, WS, drive, folderId, list);
+  }
+
+  private static ArrivalFailureRecord restore(String nodeId, Map<String, List<String>> list, String landingId, String keptAncestorId) {
+    return ArrivalFailureRecord.restore(nodeId, WS, DRIVE, list, landingId, keptAncestorId);
+  }
+
+  private static ArrivalFailureRecord versionRestore(String nodeId,
+                                                     Map<String, List<String>> before,
+                                                     Map<String, List<String>> broughtBack) {
+    return ArrivalFailureRecord.versionRestore(nodeId, WS, DRIVE, before, broughtBack);
+  }
+
+}
