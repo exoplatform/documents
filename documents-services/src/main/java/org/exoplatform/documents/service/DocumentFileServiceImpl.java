@@ -1140,31 +1140,24 @@ public class DocumentFileServiceImpl implements DocumentFileService {
       throw new IllegalArgumentException("version id is mandatory");
     }
     // The version's content is restored, and its access list too unless the
-    // document's space keeps the current one
-    return documentFileStorage.restoreVersion(versionId, aclIdentity, keepsAccessListOnRestore(versionId, aclIdentity));
+    // document belongs to a space, which keeps the current one
+    return documentFileStorage.restoreVersion(versionId, aclIdentity, keepsAccessListOnRestore(versionId));
   }
 
   /**
-   * Decides, on the committed settings and rows read once, whether a version
-   * restore keeps the document's current access list: for a user "Limit Access
-   * Management" refuses, and for anyone while the space keeps its documents
-   * inside, since the version's list may hold an entry outside the space
-   * removed since. Kept when it cannot be decided.
+   * Decides whether a version restore keeps the document's current access
+   * list: for every document of a space (US14), since the version's list is
+   * the one the document held when the version was taken, which may name its
+   * creator, or lack the entries the space gave it since, or hold an entry
+   * outside the space removed since. Kept when it cannot be decided.
    *
    * @param documentId a document's identifier, or one of its versions'
-   * @param username the user
    */
-  private boolean keepsAccessListOnRestore(String documentId, String username) {
+  private boolean keepsAccessListOnRestore(String documentId) {
     try {
-      Space space = documentFileStorage.getDocumentSpace(documentId);
-      if (space == null) {
-        return false;
-      }
-      SpaceSecurityService securityService = getSpaceSecurityService();
-      SpaceSecuritySettings settings = securityService.getSettings(space.getSpaceId());
-      return securityService.isDocumentsKeptInside(settings) || !securityService.canManageDocumentsAccess(space, settings, username);
+      return documentFileStorage.getDocumentSpace(documentId) != null;
     } catch (Exception e) {
-      LOG.warn("Access management of document {} could not be decided: its access list is kept", documentId, e);
+      LOG.warn("The space of document {} could not be read: its access list is kept", documentId, e);
       return true;
     }
   }

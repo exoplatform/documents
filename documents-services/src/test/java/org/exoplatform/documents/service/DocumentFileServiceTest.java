@@ -767,19 +767,28 @@ public class DocumentFileServiceTest {
     verify(documentFileStorage, times(1)).restoreVersion("123", "user", false);
   }
 
+  /**
+   * Every document of a space keeps its current access list through a version
+   * restore, whatever the space's settings and whoever restores (US14): the
+   * version's list may name the document's creator, or lack the entries the
+   * space gave it since. A document outside every space takes its version's
+   * list; one whose space cannot be read keeps its current list. Mutants: the
+   * list kept only while the space keeps its documents inside or for a user
+   * who may not manage access; the answer when undecidable inverted.
+   */
   @Test
-  public void restoreVersionKeepsTheAccessListForAUserTheSpaceRefuses() throws Exception {
-    SpaceSecurityService spaceSecurityService = limitAccessManagement("username", false);
+  public void restoreVersionKeepsTheAccessListOfEveryDocumentOfASpace() throws Exception {
+    SpaceSecurityService spaceSecurityService = limitAccessManagement("username", true);
 
     documentFileService.restoreVersion("123", "username");
     verify(documentFileStorage).restoreVersion("123", "username", true);
+    verify(spaceSecurityService, never()).getSettings(anyLong());
 
-    when(spaceSecurityService.canManageDocumentsAccess(any(), any(), eq("username"))).thenReturn(true);
+    when(documentFileStorage.getDocumentSpace("123")).thenReturn(null);
     documentFileService.restoreVersion("123", "username");
     verify(documentFileStorage).restoreVersion("123", "username", false);
 
-    // undecidable: the list is kept
-    when(spaceSecurityService.getSettings(7L)).thenThrow(new IllegalStateException("unreadable"));
+    when(documentFileStorage.getDocumentSpace("123")).thenThrow(new IllegalStateException("unreadable"));
     documentFileService.restoreVersion("123", "username");
     verify(documentFileStorage, times(2)).restoreVersion("123", "username", true);
   }
@@ -1513,24 +1522,6 @@ public class DocumentFileServiceTest {
 
     when(documentFileStorage.getDocumentSpace("123")).thenThrow(new IllegalStateException("unreadable"));
     assertTrue(documentFileService.isKeptInsideSpace("123"));
-  }
-
-  /**
-   * While the space keeps its documents inside, a restore keeps the current
-   * access list, whoever restores: the version's may hold an entry outside the
-   * space removed since.
-   */
-  @Test
-  public void testRestoreVersionKeepsTheAccessListWhileTheSpaceKeepsItsDocumentsInside() throws Exception {
-    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of());
-
-    documentFileService.restoreVersion("123", "username");
-    verify(documentFileStorage).restoreVersion("123", "username", true);
-    verify(spaceSecurityService, times(1)).getSettings(7L);
-
-    when(spaceSecurityService.isDocumentsKeptInside(any())).thenReturn(false);
-    documentFileService.restoreVersion("123", "username");
-    verify(documentFileStorage).restoreVersion("123", "username", false);
   }
 
   /**

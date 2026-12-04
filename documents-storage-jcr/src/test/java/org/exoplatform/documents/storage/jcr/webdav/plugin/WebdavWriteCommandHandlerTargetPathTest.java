@@ -22,6 +22,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -42,6 +44,11 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.config.RepositoryEntry;
+import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -307,6 +314,7 @@ public class WebdavWriteCommandHandlerTargetPathTest {
   public void testCopyOntoAnExistingNameHoldingAColonReplacesIt() throws Exception {
     NodeImpl colonDocument = givenExistingColonDocument();
     doAnswer(invocation -> arrive(invocation.getArgument(1))).when(workspace).copy(anyString(), anyString());
+    givenTheCopyIsNamedThroughASystemSession();
 
     handler.copy(session, DRIVE + "/S", DRIVE + "/a:b", true, true);
 
@@ -362,6 +370,29 @@ public class WebdavWriteCommandHandlerTargetPathTest {
     when(session.getUserState()).thenReturn(mock(ConversationState.class));
     doAnswer(invocation -> arrive(invocation.getArgument(1))).when(session).move(anyString(), anyString());
     doAnswer(invocation -> arrive(invocation.getArgument(1))).when(workspace).copy(anyString(), anyString());
+  }
+
+  /**
+   * The copy's names and mapping are written through a system session, here
+   * the same mocked session, and the copy lands in a personal drive, outside
+   * every space's: no arrival runs.
+   */
+  private void givenTheCopyIsNamedThroughASystemSession() throws Exception {
+    RepositoryService repositoryService = mock(RepositoryService.class);
+    ManageableRepository repository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName("repository");
+    when(repository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    when(workspace.getName()).thenReturn("collaboration");
+    when(repository.getSystemSession("collaboration")).thenReturn(session);
+    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
+    handler = spy(new WebdavWriteCommandHandler(sessionProviderService,
+                                                repositoryService,
+                                                trashStorage,
+                                                null,
+                                                (PathCommandHandler) ReflectionTestUtils.getField(handler, "pathCommandHandler")));
+    doReturn(guard).when(handler).getDocumentSpaceGuard();
   }
 
   /**
