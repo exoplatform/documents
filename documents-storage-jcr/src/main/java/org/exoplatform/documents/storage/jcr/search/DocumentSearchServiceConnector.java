@@ -712,7 +712,7 @@ public class DocumentSearchServiceConnector {
    * {@link StorageUtils#escapeJsonValue(String)}.
    */
   protected String escapeReservedCharacters(String query) {
-    return StringUtils.isNotEmpty(query) ? query.replaceAll("[" + Pattern.quote("+-=&|><!(){}\\[\\]^\"*?:\\/") + "]",
+    return StringUtils.isNotEmpty(query) ? query.replaceAll("[" + Pattern.quote("+-=&|><!(){}\\[\\]^\"~*?:\\/") + "]",
                                                             Matcher.quoteReplacement("\\") + "$0")
                                          : query;
   }
