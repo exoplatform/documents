@@ -201,6 +201,7 @@ public class WebdavWriteCommandHandler {
       node.setProperty(EXO_TITLE, visibleName);
       pathCommandHandler.saveMapping(session, webDavPath, visibleName, node);
     } else {
+      checkCanWrite(node, webDavPath);
       forceUnlock(node);
       VersionHistoryUtils.createVersion(node);
     }
@@ -283,8 +284,8 @@ public class WebdavWriteCommandHandler {
     checkResourceExists(session, jcrPath);
 
     Node node = (Node) session.getItem(jcrPath);
-    forceUnlock(node);
     if (canRemoveNode(node)) {
+      forceUnlock(node);
       SessionProvider sessionProvider = new SessionProvider(((SessionImpl) session).getUserState());
       try {
         trashStorage.moveToTrash(node, sessionProvider);
@@ -311,6 +312,8 @@ public class WebdavWriteCommandHandler {
     checkResourceExists(session, sourceJcrPath);
     checkCanWriteTarget(session, sourceJcrPath, targetParentJcrPath, webDavTargetPath, true);
     checkTargetNameIsStorable(session, targetVisibleName, webDavTargetPath);
+    // A source locked by another user is refused before an existing target is sent to the trash
+    checkLockedByCaller((Node) session.getItem(sourceJcrPath));
     boolean itemExists = removeExistingTarget(session, sourceJcrPath, targetParentJcrPath, webDavTargetPath, overwrite);
     String targetTechnicalName = pathCommandHandler.allocateTechnicalName(session, targetParentJcrPath, targetVisibleName);
     String targetJcrPath = String.format(PATH_AND_NAME_PATTERN, targetParentJcrPath, targetTechnicalName);
@@ -363,6 +366,7 @@ public class WebdavWriteCommandHandler {
     String jcrPath = pathCommandHandler.resolveToJcrPath(session, webDavPath);
     checkResourceExists(session, jcrPath);
     Node node = (Node) session.getItem(jcrPath);
+    checkCanWrite(node, webDavPath);
     forceUnlock(node);
     if (!node.isNodeType(MIX_VERSIONABLE)) {
       node.addMixin(MIX_VERSIONABLE);
@@ -377,6 +381,7 @@ public class WebdavWriteCommandHandler {
     String jcrPath = pathCommandHandler.resolveToJcrPath(session, webDavPath);
     checkResourceExists(session, jcrPath);
     Node node = session.getRootNode().getNode(TextUtil.relativizePath(jcrPath));
+    checkCanWrite(node, webDavPath);
     forceUnlock(node);
     node.checkin();
   }
@@ -771,8 +776,19 @@ public class WebdavWriteCommandHandler {
     }
   }
 
+  /**
+   * Removes the lock that a write replaces, for the request of the user who
+   * owns it only. Any other user is refused, whatever the rights, and the lock
+   * stays: a request's own session holds no lock token, so the removal goes
+   * through a system session when the session's own unlock is refused, and
+   * that session must never act for a user who does not own the lock. A write
+   * checks the right it needs before calling it.
+   *
+   * @return true when the node was locked and its lock has been removed
+   */
   @SneakyThrows
   private boolean forceUnlock(Node node) {
+    checkLockedByCaller(node);
     if (node.isLocked()) {
       try {
         node.unlock();
@@ -795,6 +811,27 @@ public class WebdavWriteCommandHandler {
       return true;
     } else {
       return false;
+    }
+  }
+
+  /**
+   * Refuses, with a 423 and before anything is changed, a write on a document
+   * that another user has locked.
+   */
+  @SneakyThrows
+  private void checkLockedByCaller(Node node) {
+    if (node.isLocked() && !StringUtils.equals(node.getLock().getLockOwner(), node.getSession().getUserID())) {
+      throw new WebDavException(HttpStatus.SC_LOCKED, "The resource is locked by another user");
+    }
+  }
+
+  /**
+   * Refuses, with a 403, a write on a document the user may not modify, before
+   * the lock that stands in its way is looked at.
+   */
+  private void checkCanWrite(Node node, String webDavPath) throws WebDavException {
+    if (!checkPermission(node, PermissionType.SET_PROPERTY)) {
+      throw new WebDavException(HttpStatus.SC_FORBIDDEN, String.format(RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN, webDavPath));
     }
   }
 
