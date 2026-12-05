@@ -52,6 +52,7 @@ import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.legacy.search.data.SearchResult;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
+import org.exoplatform.documents.storage.jcr.model.DownloadBudget;
 import org.exoplatform.documents.storage.jcr.search.DocumentFileSearchResult;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -1372,25 +1373,52 @@ public class JCRDocumentsUtil {
     return outputStream;
   }
 
+  /**
+   * Copies a document, or the target of a shortcut, under
+   * {@code tempFolderPath}, within the limits of
+   * {@link DownloadBudget#fromConfiguration()}.
+   *
+   * @throws DownloadTooLargeException when the copy passes the limits
+   */
   public static void createFile(Node node,
                                  String symlinkPath,
                                  String sourcePath,
                                  String tempFolderPath,
                                  Node parentNode) throws RepositoryException, IOException {
+    createFile(node, symlinkPath, sourcePath, tempFolderPath, parentNode, DownloadBudget.fromConfiguration());
+  }
+
+  /**
+   * Same as {@link #createFile(Node, String, String, String, Node)}, charging
+   * {@code budget}, which the documents of one download share so that it is
+   * bounded as a whole: each document is one item, a shortcut and its target
+   * included, and every byte copied counts.
+   *
+   * @param budget what the download may still visit and copy
+   * @throws DownloadTooLargeException when the download passes the budget
+   */
+  public static void createFile(Node node,
+                                 String symlinkPath,
+                                 String sourcePath,
+                                 String tempFolderPath,
+                                 Node parentNode,
+                                 DownloadBudget budget) throws RepositoryException, IOException {
     if (node == null) {
       return;
     }
-    createFile(node, symlinkPath, sourcePath, tempFolderPath, getPathWithTitles(parentNode));
+    createFile(node, symlinkPath, sourcePath, tempFolderPath, getPathWithTitles(parentNode), budget);
   }
 
   private static void createFile(Node node,
                                  String symlinkPath,
                                  String sourcePath,
                                  String tempFolderPath,
-                                 String parentPath) throws RepositoryException, IOException {
+                                 String parentPath,
+                                 DownloadBudget budget) throws RepositoryException, IOException {
     if (node == null) {
       return;
     }
+    budget.chargeItem();
     if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
       String sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
       Node sourceNode = getNodeByIdentifier(node.getSession(), sourceID);
@@ -1398,10 +1426,24 @@ public class JCRDocumentsUtil {
       if (sourceNode != null && toTempFolderPath(tempFolderPath, getRelativePath(node, symlinkPath, sourcePath, parentPath)) == null) {
         LOG.warn("Shortcut {} left out of the download: its path is not a path in the download folder", node.getPath());
       } else if (sourceNode != null) {
-        createFile(sourceNode, shortcutPath, getPathWithTitles(sourceNode), tempFolderPath, parentPath);
+        createFile(sourceNode, shortcutPath, getPathWithTitles(sourceNode), tempFolderPath, parentPath, budget);
       }
       return;
     }
+    copyDocument(node, symlinkPath, sourcePath, tempFolderPath, parentPath, budget);
+  }
+
+  /**
+   * Copies the content of a document, charging each chunk written to
+   * {@code budget} before it is written; the node itself is charged by the
+   * caller.
+   */
+  private static void copyDocument(Node node,
+                                   String symlinkPath,
+                                   String sourcePath,
+                                   String tempFolderPath,
+                                   String parentPath,
+                                   DownloadBudget budget) throws RepositoryException, IOException {
     Path filePath = toTempFolderPath(tempFolderPath, getRelativePath(node, symlinkPath, sourcePath, parentPath));
     if (filePath == null) {
       LOG.warn("Document {} left out of the download: its path is not a path in the download folder", node.getPath());
@@ -1413,6 +1455,7 @@ public class JCRDocumentsUtil {
       byte[] buffer = new byte[1024];
       int length;
       while ((length = inputStream.read(buffer)) > 0) {
+        budget.chargeBytes(length);
         outputStream.write(buffer, 0, length);
       }
     }
@@ -1438,10 +1481,33 @@ public class JCRDocumentsUtil {
                                                String sourcePath,
                                                String tempFolderPath,
                                                Node parentNode) throws Exception {
+    createTempFilesAndFolders(node, symlinkPath, sourcePath, tempFolderPath, parentNode, DownloadBudget.fromConfiguration());
+  }
+
+  /**
+   * Same as {@link #createTempFilesAndFolders(Node, String, String, String, Node)},
+   * charging {@code budget}, which a download of several folders shares so that
+   * it is bounded as a whole.
+   *
+   * @param budget what the download may still visit and copy
+   * @throws DownloadTooLargeException when the download passes the budget
+   */
+  public static void createTempFilesAndFolders(Node node,
+                                               String symlinkPath,
+                                               String sourcePath,
+                                               String tempFolderPath,
+                                               Node parentNode,
+                                               DownloadBudget budget) throws Exception {
     if (node == null) {
       return;
     }
-    createTempFilesAndFolders(node, symlinkPath, sourcePath, tempFolderPath, getPathWithTitles(parentNode));
+    createTempFilesAndFolders(node,
+                              symlinkPath,
+                              sourcePath,
+                              tempFolderPath,
+                              getPathWithTitles(parentNode),
+                              null,
+                              budget);
   }
 
   /**
@@ -1468,6 +1534,8 @@ public class JCRDocumentsUtil {
    *
    * @param skipTarget tests the target of a shortcut met in the walk, a target
    *          it accepts is not copied; null skips none
+   * @throws DownloadTooLargeException when the walk passes the limits of
+   *           {@link DownloadBudget#fromConfiguration()}
    */
   public static void createTempFilesAndFolders(Node node,
                                                String symlinkPath,
@@ -1480,9 +1548,26 @@ public class JCRDocumentsUtil {
                               sourcePath,
                               tempFolderPath,
                               parentPath,
+                              skipTarget,
+                              DownloadBudget.fromConfiguration());
+  }
+
+  private static void createTempFilesAndFolders(Node node,
+                                                String symlinkPath,
+                                                String sourcePath,
+                                                String tempFolderPath,
+                                                String parentPath,
+                                                Predicate<Node> skipTarget,
+                                                DownloadBudget budget) throws Exception {
+    createTempFilesAndFolders(node,
+                              symlinkPath,
+                              sourcePath,
+                              tempFolderPath,
+                              parentPath,
                               new HashSet<>(),
                               new HashSet<>(),
-                              skipTarget);
+                              skipTarget,
+                              budget);
   }
 
   /**
@@ -1493,7 +1578,8 @@ public class JCRDocumentsUtil {
    * shortcuts met inside another shortcut's target: each one is copied once for
    * each downloaded folder, at the place of the first such shortcut that has a
    * place in the download. A shortcut whose target {@code skipTarget} accepts
-   * is left out.
+   * is left out. Every node visited is charged to {@code budget}, a shortcut's
+   * target as well as the shortcut.
    */
   private static void createTempFilesAndFolders(Node node,
                                                 String symlinkPath,
@@ -1502,7 +1588,8 @@ public class JCRDocumentsUtil {
                                                 String parentPath,
                                                 Set<String> walkPath,
                                                 Set<String> nestedTargets,
-                                                Predicate<Node> skipTarget) throws Exception {
+                                                Predicate<Node> skipTarget,
+                                                DownloadBudget budget) throws Exception {
     if (node == null) {
       return;
     }
@@ -1511,6 +1598,7 @@ public class JCRDocumentsUtil {
       return;
     }
     try {
+      budget.chargeItem();
       if (JCRDocumentsUtil.isFolder(node)) {
         Path folderPath = toTempFolderPath(tempFolderPath, getRelativePath(node, symlinkPath, sourcePath, parentPath));
         if (folderPath == null) {
@@ -1521,7 +1609,15 @@ public class JCRDocumentsUtil {
         NodeIterator nodeIterator = node.getNodes();
         while (nodeIterator.hasNext()) {
           Node child = nodeIterator.nextNode();
-          createTempFilesAndFolders(child, symlinkPath, sourcePath, tempFolderPath, parentPath, walkPath, nestedTargets, skipTarget);
+          createTempFilesAndFolders(child,
+                                    symlinkPath,
+                                    sourcePath,
+                                    tempFolderPath,
+                                    parentPath,
+                                    walkPath,
+                                    nestedTargets,
+                                    skipTarget,
+                                    budget);
         }
       } else {
         if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
@@ -1542,10 +1638,11 @@ public class JCRDocumentsUtil {
                                       parentPath,
                                       walkPath,
                                       nestedTargets,
-                                      skipTarget);
+                                      skipTarget,
+                                      budget);
           }
         } else {
-          createFile(node, symlinkPath, sourcePath, tempFolderPath, parentPath);
+          copyDocument(node, symlinkPath, sourcePath, tempFolderPath, parentPath, budget);
         }
       }
     } finally {

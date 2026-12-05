@@ -4588,7 +4588,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         return zipFolder(node);
       }
       throw new ObjectNotFoundException("Folder " + folderId + " is not readable by the identity whose rights apply");
-    } catch (ObjectNotFoundException e) {
+    } catch (ObjectNotFoundException | DownloadTooLargeException e) {
       throw e;
     } catch (Exception e) {
       LOG.error("Error while getting folder: {}", folderId, e);

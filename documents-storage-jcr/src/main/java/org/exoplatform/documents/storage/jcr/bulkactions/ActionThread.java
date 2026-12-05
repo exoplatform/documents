@@ -46,8 +46,10 @@ import org.exoplatform.documents.model.AbstractNode;
 import org.exoplatform.documents.model.ActionData;
 import org.exoplatform.documents.model.ActionStatus;
 import org.exoplatform.documents.model.ActionType;
+import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
+import org.exoplatform.documents.storage.jcr.model.DownloadBudget;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.services.jcr.ext.utils.VersionHistoryUtils;
 import org.exoplatform.services.jcr.util.Text;
@@ -543,6 +545,8 @@ public class ActionThread implements Runnable {
     boolean archiveHandedOver = false;
     try {
       boolean hasFolders = items.stream().anyMatch(AbstractNode::isFolder);
+      // the selected items share one budget: the download is bounded as a whole
+      DownloadBudget budget = DownloadBudget.fromConfiguration();
       brodcastEvent();
       try {
         for (Node node : nodes) {
@@ -551,12 +555,15 @@ public class ActionThread implements Runnable {
           }
           parentNode = node.getParent();
           if (hasFolders) {
-            JCRDocumentsUtil.createTempFilesAndFolders(node, "", "", tempFolderPath, parentNode);
+            JCRDocumentsUtil.createTempFilesAndFolders(node, "", "", tempFolderPath, parentNode, budget);
           } else {
-            JCRDocumentsUtil.createFile(node, "", "", tempFolderPath, parentNode);
+            JCRDocumentsUtil.createFile(node, "", "", tempFolderPath, parentNode, budget);
           }
 
         }
+      } catch (DownloadTooLargeException e) {
+        log.warn("Download of the selected items refused: {}", e.getMessage());
+        actionData.setStatus(ActionStatus.FAILED.name());
       } catch (Exception e) {
         log.error("Error when creating temp files for download", e);
         actionData.setStatus(ActionStatus.FAILED.name());

@@ -56,6 +56,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
+import org.slf4j.LoggerFactory;
 
 import org.exoplatform.container.ExoContainer;
 import org.exoplatform.container.ExoContainerContext;
@@ -64,9 +65,17 @@ import org.exoplatform.documents.model.ActionStatus;
 import org.exoplatform.documents.model.AbstractNode;
 import org.exoplatform.documents.model.ActionType;
 import org.exoplatform.documents.model.FileNode;
+import org.exoplatform.documents.model.DownloadTooLargeException;
+import org.exoplatform.documents.model.FolderNode;
+import org.exoplatform.documents.storage.jcr.model.DownloadBudget;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.Identity;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 class BulkDownloadActionTest {
 
@@ -348,7 +357,12 @@ class BulkDownloadActionTest {
 
     try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
       util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
-      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class), anyString(), anyString(), anyString(), any(Node.class)))
+      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                  anyString(),
+                                                  anyString(),
+                                                  anyString(),
+                                                  any(Node.class),
+                                                  any(DownloadBudget.class)))
           .thenThrow(new IOException("cannot copy the document"));
       thread.processAction();
     }
@@ -377,7 +391,12 @@ class BulkDownloadActionTest {
 
     try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
       util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
-      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class), anyString(), anyString(), anyString(), any(Node.class)))
+      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                  anyString(),
+                                                  anyString(),
+                                                  anyString(),
+                                                  any(Node.class),
+                                                  any(DownloadBudget.class)))
           .thenThrow(new IOException("cannot copy the document"));
       newThread(replaced, List.of(item), listener).processAction();
     }
@@ -386,6 +405,61 @@ class BulkDownloadActionTest {
     assertNull(replaced.getDownloadZipPath());
     assertEquals(before, archivesInTempDirectory());
     assertEquals(ActionStatus.STARTED.name(), current.getStatus());
+  }
+
+  /**
+   * The selected folders are walked with one budget, so that the limits bound
+   * the download as a whole: the budget itself is pinned in
+   * {@code JCRDocumentsUtilTest}.
+   */
+  @Test
+  void theFoldersOfADownloadAreWalkedWithOneBudget() throws Exception {
+    FolderNode first = new FolderNode();
+    first.setId("1");
+    FolderNode second = new FolderNode();
+    second.setId("2");
+
+    List<DownloadBudget> budgets = budgetsChargedByADownloadOf(List.of(first, second));
+
+    assertEquals(2, budgets.size());
+    assertSame(budgets.get(0), budgets.get(1));
+  }
+
+  /**
+   * The documents selected with no folder among them are copied with one
+   * budget as well.
+   */
+  @Test
+  void theDocumentsOfADownloadAreCopiedWithOneBudget() throws Exception {
+    FileNode first = new FileNode();
+    first.setId("1");
+    FileNode second = new FileNode();
+    second.setId("2");
+
+    List<DownloadBudget> budgets = budgetsChargedByADownloadOf(List.of(first, second));
+
+    assertEquals(2, budgets.size());
+    assertSame(budgets.get(0), budgets.get(1));
+  }
+
+  /**
+   * A download past the limits fails, builds no archive and is logged by one
+   * warning that names the limit reached, with no stack trace.
+   */
+  @Test
+  void aDownloadOfDocumentsPastTheLimitsFailsWithOneWarningAndNoArchive() throws Exception {
+    FileNode item = new FileNode();
+    item.setId("1");
+
+    assertRefusedDownloadFailsWithOneWarning(item);
+  }
+
+  @Test
+  void aDownloadOfFoldersPastTheLimitsFailsWithOneWarningAndNoArchive() throws Exception {
+    FolderNode item = new FolderNode();
+    item.setId("1");
+
+    assertRefusedDownloadFailsWithOneWarning(item);
   }
 
   @Test
@@ -400,7 +474,12 @@ class BulkDownloadActionTest {
 
     try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
       util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
-      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class), anyString(), anyString(), anyString(), any(Node.class)))
+      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                  anyString(),
+                                                  anyString(),
+                                                  anyString(),
+                                                  any(Node.class),
+                                                  any(DownloadBudget.class)))
           .thenAnswer(invocation -> {
             download.setStatus(ActionStatus.CANCELED.name());
             return null;
@@ -426,7 +505,12 @@ class BulkDownloadActionTest {
     try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
       util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
       // a copy at the root of the download folder and one in a sub-folder
-      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class), anyString(), anyString(), anyString(), any(Node.class)))
+      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                  anyString(),
+                                                  anyString(),
+                                                  anyString(),
+                                                  any(Node.class),
+                                                  any(DownloadBudget.class)))
           .thenAnswer(invocation -> {
             Path folder = Path.of((String) invocation.getArgument(3));
             Files.writeString(folder.resolve("copy.txt"), "content");
@@ -450,6 +534,83 @@ class BulkDownloadActionTest {
     String tempFolderPath = (String) folder.get(thread);
     assertNotNull(tempFolderPath);
     assertFalse(Files.exists(Path.of(tempFolderPath)));
+  }
+
+  private List<DownloadBudget> budgetsChargedByADownloadOf(List<AbstractNode> items) throws Exception {
+    ActionData download = startDownload("7", "alice");
+    ActionThread thread = newThread(download, items);
+    Node node = mock(Node.class);
+    when(node.getParent()).thenReturn(mock(Node.class));
+    List<DownloadBudget> budgets = new ArrayList<>();
+
+    try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
+      util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
+      util.when(() -> JCRDocumentsUtil.createTempFilesAndFolders(any(Node.class),
+                                                                 anyString(),
+                                                                 anyString(),
+                                                                 anyString(),
+                                                                 any(Node.class),
+                                                                 any(DownloadBudget.class)))
+          .thenAnswer(invocation -> {
+            budgets.add(invocation.getArgument(5));
+            return null;
+          });
+      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                  anyString(),
+                                                  anyString(),
+                                                  anyString(),
+                                                  any(Node.class),
+                                                  any(DownloadBudget.class)))
+          .thenAnswer(invocation -> {
+            budgets.add(invocation.getArgument(5));
+            return null;
+          });
+      thread.processAction();
+    }
+    return budgets;
+  }
+
+  private void assertRefusedDownloadFailsWithOneWarning(AbstractNode item) throws Exception {
+    ActionData download = startDownload("7", "alice");
+    ActionThread thread = newThread(download, List.of(item));
+    Node node = mock(Node.class);
+    when(node.getParent()).thenReturn(mock(Node.class));
+    Set<String> before = archivesInTempDirectory();
+    DownloadTooLargeException refusal = new DownloadTooLargeException("The download visits more than 5 items");
+    Logger logger = (Logger) LoggerFactory.getLogger(ActionThread.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+
+    try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
+      util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
+      util.when(() -> JCRDocumentsUtil.createTempFilesAndFolders(any(Node.class),
+                                                                 anyString(),
+                                                                 anyString(),
+                                                                 anyString(),
+                                                                 any(Node.class),
+                                                                 any(DownloadBudget.class)))
+          .thenThrow(refusal);
+      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                  anyString(),
+                                                  anyString(),
+                                                  anyString(),
+                                                  any(Node.class),
+                                                  any(DownloadBudget.class)))
+          .thenThrow(refusal);
+      thread.processAction();
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertEquals(ActionStatus.FAILED.name(), download.getStatus());
+    assertNull(download.getDownloadZipPath());
+    assertEquals(before, archivesInTempDirectory());
+    List<ILoggingEvent> problems = appender.list.stream().filter(event -> event.getLevel().isGreaterOrEqual(Level.WARN)).toList();
+    assertEquals(1, problems.size(), problems::toString);
+    assertEquals(Level.WARN, problems.get(0).getLevel());
+    assertTrue(problems.get(0).getFormattedMessage().contains("more than 5 items"), problems.get(0).getFormattedMessage());
+    assertNull(problems.get(0).getThrowableProxy(), "a refusal is logged without a stack trace");
   }
 
   @SuppressWarnings("unchecked")

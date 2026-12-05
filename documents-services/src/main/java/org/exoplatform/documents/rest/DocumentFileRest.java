@@ -76,6 +76,7 @@ import org.exoplatform.documents.model.DocumentGroupsSize;
 import org.exoplatform.documents.model.DocumentNodeFilter;
 import org.exoplatform.documents.model.DocumentTimelineFilter;
 import org.exoplatform.documents.model.DownloadItem;
+import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.model.PublicDocumentInfo;
 import org.exoplatform.documents.model.TrashElementNode;
@@ -1647,6 +1648,9 @@ public class DocumentFileRest implements ResourceContainer {
     } catch (ObjectNotFoundException e) {
       LOG.debug("Public link of document {} cannot be downloaded", nodeId, e);
       return Response.status(Status.NOT_FOUND).cacheControl(NO_STORE_CACHE_CONTROL).build();
+    } catch (DownloadTooLargeException e) {
+      LOG.warn("Download of document {} refused: {}", nodeId, e.getMessage());
+      return Response.serverError().cacheControl(NO_STORE_CACHE_CONTROL).build();
     } catch (Exception e) {
       LOG.error("Error while downloading document", e);
       return Response.serverError().cacheControl(NO_STORE_CACHE_CONTROL).build();
