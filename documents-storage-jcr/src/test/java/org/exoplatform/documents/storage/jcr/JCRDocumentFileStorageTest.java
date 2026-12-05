@@ -6127,8 +6127,10 @@ public class JCRDocumentFileStorageTest {
   /**
    * A document the caller refuses takes no place in the limit: the next rows
    * are read in its place, so the limit counts the kept matches, and the
-   * caller is asked once per document (EXO-95282). Mutants: the refused
-   * match kept; the refusal applied after the limit.
+   * caller is asked once per document, a refused document reached again
+   * through a shortcut included (EXO-95282). Mutants: the refused match kept;
+   * the refusal applied after the limit; the refused documents not
+   * remembered.
    *
    * @throws Exception never
    */
@@ -6139,7 +6141,17 @@ public class JCRDocumentFileStorageTest {
     ExtendedNode third = nameLookupFolder(userSession, "/Groups/spaces/f2_support/Documents/c/workflow", "c", aclIdentity);
     ExtendedNode first = nameLookupFolder(userSession, "/Groups/spaces/f2_support/Documents/a/workflow", "a", aclIdentity);
     ExtendedNode second = nameLookupFolder(userSession, "/Groups/spaces/f2_support/Documents/b/workflow", "b", aclIdentity);
-    nameLookupRows(userSession, third, first, second);
+    // a second row of the refused document, between its own row and the next document's
+    ExtendedNode shortcut = mock(ExtendedNode.class);
+    when(shortcut.getPath()).thenReturn("/Groups/spaces/f2_support/Documents/a2/workflow");
+    when(shortcut.getIdentifier()).thenReturn("shortcut");
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    when(shortcut.getSession()).thenReturn(userSession);
+    Property targetId = mock(Property.class);
+    when(targetId.getString()).thenReturn("a");
+    when(shortcut.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(targetId);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "shortcut")).thenReturn(shortcut);
+    nameLookupRows(userSession, third, first, shortcut, second);
     nameLookupSpace("f2_support", "f2_support", 200L);
     List<String> asked = new ArrayList<>();
 
