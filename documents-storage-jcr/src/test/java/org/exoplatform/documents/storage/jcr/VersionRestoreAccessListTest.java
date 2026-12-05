@@ -44,6 +44,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -371,6 +372,28 @@ class VersionRestoreAccessListTest {
     ((ExtendedNode) file).setPermissions(permissions);
     systemSession.save();
     return file;
+  }
+
+  /**
+   * A version names, in its frozen node, the id Documents gives its file: the
+   * id {@code getNodeByIdentifier} finds the file by, so a version's scope is
+   * its file's. Run against the engine, since the resolvers' tests stub that
+   * id (EXO-95282).
+   * Mutant: the version's own id returned instead of its frozen node's file
+   * id.
+   *
+   * @throws Exception never
+   */
+  @Test
+  void aVersionNamesTheIdItsFileIsFoundBy() throws Exception {
+    Node document = addVersionedFile("version-of.txt");
+    Version firstVersion = document.checkin();
+    document.checkout();
+
+    String documentId = storage.getVersionDocumentId(firstVersion.getUUID());
+
+    assertEquals(((ExtendedNode) document).getIdentifier(), documentId);
+    assertEquals(document.getPath(), JCRDocumentsUtil.getNodeByIdentifier(systemSession, documentId).getPath());
   }
 
   private static Node addVersionedFile(String name) throws Exception {

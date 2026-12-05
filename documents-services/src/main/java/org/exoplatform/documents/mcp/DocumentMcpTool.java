@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -220,10 +221,10 @@ public class DocumentMcpTool implements McpToolPlugin {
                                                                        "The destination folder %s isn't in the space this call is limited to. Pick a folder of that space (get_root_folder_by_space, get_documents_by_folder_id).";
 
   private static final String      MSG_SCOPE_UNREADABLE   =
-                                                          "The space this call is limited to can't be read, so it can't rename, move, copy, link, duplicate, hide or version a document";
+                                                          "The space this call is limited to can't be read, so it can't rename, move, copy, link, duplicate, hide, version, delete, share or publicly link a document";
 
   private static final String      MSG_SYSTEM_NODE        =
-                                                          "The document %s was created by the platform for the space; a digital worker can't rename, move, copy, link, duplicate, hide or version it.";
+                                                          "The document %s was created by the platform for the space; a digital worker can't rename, move, copy, link, duplicate, hide, version, delete, share or publicly link it.";
 
   private static final String      MSG_HIDE_FOLDER_ONLY   =
                                                           "Only a folder can be hidden or shown; %s is a file.";
@@ -348,6 +349,33 @@ public class DocumentMcpTool implements McpToolPlugin {
   /** The refusal of a call that gives no space where one is required. */
   private static final String      MSG_SPACE_REQUIRED     =
                                                           "Pass the space: its space_name (the space's name) or its space_id; get_my_spaces lists your spaces.";
+
+  /** The refusal of a tool whose call's space can't be read, by tool name. */
+  private static final String      MSG_TOOL_SCOPE_UNREADABLE          =
+                                                                      "Not executed: the space this run is limited to can't be read, so '%s' can't run. Answer from what you already have.";
+
+  /** The refusal of another space in a search limited to a space. */
+  private static final String      MSG_SEARCH_OUTSIDE_SCOPE           =
+                                                                      "Not executed: while this run is limited to the space with id %s, search_documents searches that space only. Call it again without space_id and space_name.";
+
+  /** The refusal of a parent folder outside the space a search is limited to. */
+  private static final String      MSG_PARENT_OUTSIDE_SCOPE_SPACE     =
+                                                                      "The folder %s isn't in the space this call is limited to. Search without parent_folder_id, or pick a folder of that space (get_root_folder_by_space, list_folder_children).";
+
+  /** The refusal of a space recipient in a share limited to a space. */
+  private static final String      MSG_SHARE_SPACE_OUTSIDE_SCOPE      =
+                                                                      "Not executed: while this run is limited to the space with id %s, a document can be shared with a member of that space only, never with a space.";
+
+  /** The refusal of a recipient who isn't a member of the space a share is limited to. */
+  private static final String      MSG_SHARE_USER_OUTSIDE_SCOPE       =
+                                                                      "Not executed: while this run is limited to the space with id %s, a document can be shared with a member of that space only, and '%s' isn't one.";
+
+  /** The refusal of a version that belongs to no file. */
+  private static final String      MSG_VERSION_NOT_FOUND              =
+                                                                      "The version %s isn't a version of any file. Call list_document_versions with the file's document_id to get its version_id.";
+
+  /** The tool searching documents, named in its refusals. */
+  private static final String      SEARCH_DOCUMENTS                   = "search_documents";
 
   /**
    * The refusal of a space name naming another space than the one the call is
@@ -608,16 +636,77 @@ public class DocumentMcpTool implements McpToolPlugin {
     if (spaceId == null) {
       return;
     }
-    Long destinationSpaceId = new DocumentSpaceScopeResolver(documentFileService, spaceService).spaceOf(destinationFolderId);
-    if (!spaceId.equals(destinationSpaceId)) {
-      throw new IllegalAccessException(MSG_DESTINATION_OUTSIDE_SCOPE_SPACE.formatted(destinationFolderId));
+    checkFolderInSpace(spaceId, destinationFolderId, MSG_DESTINATION_OUTSIDE_SCOPE_SPACE);
+  }
+
+  /**
+   * Checks a folder a call limited to a space names besides its node is in
+   * that space, by the mapping the {@value DocumentSpaceScopeResolver#NAME}
+   * resolver gives: the space scope checks one node only.
+   *
+   * @param spaceId the space the call is limited to
+   * @param folderId the folder
+   * @param refusal the refusal, formatted with the folder id
+   * @throws IllegalAccessException when the folder isn't in the space
+   */
+  private void checkFolderInSpace(Long spaceId, String folderId, String refusal) throws IllegalAccessException {
+    Long folderSpaceId = new DocumentSpaceScopeResolver(documentFileService, spaceService).spaceOf(folderId);
+    if (!spaceId.equals(folderSpaceId)) {
+      throw new IllegalAccessException(refusal.formatted(folderId));
     }
   }
 
   /**
+   * @param toolName the tool the call runs, named in the refusal
+   * @return the space the call is limited to, null when it isn't
+   * @throws IllegalAccessException when the call's space can't be read
+   */
+  private Long getReadableScopeSpaceId(String toolName) throws IllegalAccessException {
+    try {
+      return getScopeSpaceId();
+    } catch (IllegalStateException e) {
+      throw new IllegalAccessException(MSG_TOOL_SCOPE_UNREADABLE.formatted(toolName));
+    }
+  }
+
+  /**
+   * Tells which space a search covers. A call that isn't limited to a space
+   * searches the space it names, by its id or by its name, or none. A call
+   * limited to a space always searches that space, whatever the call names:
+   * another space's id, any space name and a parent folder outside the space
+   * are refused, and one whose space can't be read is refused too.
+   *
+   * @param spaceId the space's id, null or not positive when not given
+   * @param spaceName the space's name, blank when not given
+   * @param parentFolderId the folder to search under, blank when not given
+   * @return the space's id, null when the call names none and isn't limited
+   * @throws ObjectNotFoundException when no space of the user carries the name
+   * @throws IllegalAccessException when a call limited to a space names
+   *           another space, a space name or a folder outside it, or its
+   *           space can't be read
+   * @throws IllegalArgumentException when both a space id and a name are
+   *           given, or several of the user's spaces carry the name
+   */
+  private Long resolveSearchedSpaceId(Long spaceId,
+                                      String spaceName,
+                                      String parentFolderId) throws ObjectNotFoundException, IllegalAccessException {
+    Long scopeSpaceId = getReadableScopeSpaceId(SEARCH_DOCUMENTS);
+    if (scopeSpaceId == null) {
+      return resolveSpaceId(spaceId, spaceName, SEARCH_DOCUMENTS);
+    } else if (spaceId != null && spaceId > 0 && !scopeSpaceId.equals(spaceId) || StringUtils.isNotBlank(spaceName)) {
+      throw new IllegalAccessException(MSG_SEARCH_OUTSIDE_SCOPE.formatted(scopeSpaceId));
+    }
+    if (StringUtils.isNotBlank(parentFolderId)) {
+      checkFolderInSpace(scopeSpaceId, parentFolderId, MSG_PARENT_OUTSIDE_SCOPE_SPACE);
+    }
+    return scopeSpaceId;
+  }
+
+  /**
    * Checks a call limited to a space may rename, move, copy, link, duplicate,
-   * hide or version a node, as the Documents application lets a space member
-   * who isn't an administrator do: not a node the platform created for the space (creator
+   * hide, version, trash, share, publicly link or restore a version of a
+   * node, as the Documents application lets a space member who isn't an
+   * administrator do: not a node the platform created for the space (creator
    * {@value #SYSTEM_USER}), and, for a visibility change, a folder only. A call
    * that isn't limited is not checked; one whose space can't be read is
    * refused.
@@ -1427,7 +1516,8 @@ public class DocumentMcpTool implements McpToolPlugin {
    * Searches the documents the user can read, optionally in one space, given
    * by its id or by its name (at most one of them), or under one folder. With
    * neither a query nor a date, it lists the files of that scope, the most
-   * recent first.
+   * recent first. A call limited to a space searches that space only
+   * ({@link #resolveSearchedSpaceId}).
    *
    * @param query the full-text query, blank for none
    * @param name the exact name of the files and folders to find, compared
@@ -1478,17 +1568,72 @@ public class DocumentMcpTool implements McpToolPlugin {
       filter.setSortField(DocumentSortField.MODIFIED_DATE);
       filter.setAscending(false);
     }
-    Long searchedSpaceId = resolveSpaceId(spaceId, spaceName, "search_documents");
+    Long searchedSpaceId = resolveSearchedSpaceId(spaceId, spaceName, parentFolderId);
     if (StringUtils.isNotBlank(parentFolderId)) {
       filter.setParentFolderId(parentFolderId);
     } else if (searchedSpaceId != null) {
       filter.setOwnerId(getViewableSpaceIdentityId(searchedSpaceId));
     }
+    keepToScopeDrive(filter);
     List<FileNode> files = documentFileService.search(filter,
                                                       getCurrentUserAclIdentity(),
                                                       getInteger(offset, DEFAULT_OFFSET),
                                                       getInteger(limit, DEFAULT_LIMIT));
     return files.stream().map(file -> (DocumentModel) toDocumentFileModel(file)).toList();
+  }
+
+  /**
+   * Keeps the search of a call limited to a space to that space's drive, as
+   * {@link #getFolderTree} keeps its folders: a search under the drive would
+   * also reach the targets of the shortcuts it holds, which may lie in another
+   * space's or a user's drive, and a file found there would name what the
+   * space's members may not read and could not then be opened in the space.
+   * A search from the drive's root finds all the drive's own files, so a
+   * shortcut to one of them loses nothing there; under a parent folder, a
+   * shortcut to another folder of the same drive is not followed either.
+   * The storage drops those targets before it pages, so a page is never cut
+   * short. A call that isn't limited follows every shortcut.
+   *
+   * @param filter the search's filter
+   * @throws IllegalAccessException when the call's space can't be read
+   */
+  private void keepToScopeDrive(DocumentTimelineFilter filter) throws IllegalAccessException {
+    if (getReadableScopeSpaceId(SEARCH_DOCUMENTS) != null) {
+      filter.setExcludeShortcutTargets(true);
+    }
+  }
+
+  /**
+   * Finds the name matches of a call: for a call limited to a space, only
+   * those the {@value DocumentSpaceScopeResolver#NAME} resolver places in
+   * that space, as every tool that then reads a match by its id does, since
+   * the lookup answers a shortcut of the drive as its target, which may lie
+   * in another drive. The lookup skips the other matches before it applies
+   * the limit, so they take no place in it. A call that isn't limited keeps
+   * every match.
+   *
+   * @param name the exact name
+   * @param ownerId the identity id of the one drive searched, null for every
+   *          drive
+   * @param size the most matches
+   * @return the matches the call may name, in the order of their path
+   * @throws ObjectNotFoundException when the drive's owner doesn't exist
+   * @throws IllegalAccessException when the call's space can't be read
+   */
+  private List<DocumentNameMatch> findScopeSpaceMatches(String name,
+                                                        Long ownerId,
+                                                        int size) throws ObjectNotFoundException,
+                                                                  IllegalAccessException {
+    Long scopeSpaceId = getReadableScopeSpaceId(SEARCH_DOCUMENTS);
+    if (scopeSpaceId == null) {
+      return documentFileService.findDocumentsByName(name, ownerId, getCurrentUserIdentityId(), size);
+    }
+    DocumentSpaceScopeResolver resolver = new DocumentSpaceScopeResolver(documentFileService, spaceService);
+    return documentFileService.findDocumentsByName(name,
+                                                   ownerId,
+                                                   getCurrentUserIdentityId(),
+                                                   size,
+                                                   documentId -> scopeSpaceId.equals(resolver.spaceOf(documentId)));
   }
 
   /**
@@ -1533,13 +1678,10 @@ public class DocumentMcpTool implements McpToolPlugin {
     if (StringUtils.isNotBlank(updatedSince)) {
       throw new IllegalArgumentException(MSG_NAME_THEN_CHANGES);
     }
-    Long searchedSpaceId = resolveSpaceId(spaceId, spaceName, "search_documents");
+    Long searchedSpaceId = resolveSearchedSpaceId(spaceId, spaceName, null);
     Long ownerId = searchedSpaceId == null ? null : getViewableSpaceIdentityId(searchedSpaceId);
     int size = Math.min(Math.max(getInteger(limit, MAX_NAME_MATCHES), 1), MAX_NAME_MATCHES);
-    List<DocumentNameMatch> matches = documentFileService.findDocumentsByName(name.trim(),
-                                                                              ownerId,
-                                                                              getCurrentUserIdentityId(),
-                                                                              size);
+    List<DocumentNameMatch> matches = findScopeSpaceMatches(name.trim(), ownerId, size);
     if (matches.isEmpty()) {
       List<DocumentModel> titled = searchNameAsText(name.trim(), ownerId, size);
       return titled.isEmpty() ? lookUpNameInOtherData(name.trim(), searchedSpaceId, size) : titled;
@@ -1561,9 +1703,12 @@ public class DocumentMcpTool implements McpToolPlugin {
    * @param ownerId the identity id of the one drive searched, null for every
    *          drive
    * @param size the most hits
-   * @return the hits, files only, each of type {@link #TYPE_FILE}
+   * @return the hits, files only, each of type {@link #TYPE_FILE}; for a
+   *         call limited to a space, those of its drive only
+   *         ({@link #keepToScopeDrive})
+   * @throws IllegalAccessException when the call's space can't be read
    */
-  private List<DocumentModel> searchNameAsText(String name, Long ownerId, int size) {
+  private List<DocumentModel> searchNameAsText(String name, Long ownerId, int size) throws IllegalAccessException {
     String text = toTitleSearch(name);
     if (text.isEmpty()) {
       return List.of();
@@ -1573,6 +1718,7 @@ public class DocumentMcpTool implements McpToolPlugin {
     if (ownerId != null) {
       filter.setOwnerId(ownerId);
     }
+    keepToScopeDrive(filter);
     List<FileNode> files = documentFileService.search(filter, getCurrentUserAclIdentity(), DEFAULT_OFFSET, size);
     return files.stream().map(file -> {
       DocumentModel model = toDocumentFileModel(file);
@@ -2041,18 +2187,36 @@ public class DocumentMcpTool implements McpToolPlugin {
                      .toList();
   }
 
+  /**
+   * Reads the tree of the folders under a folder. The tree follows a folder
+   * shortcut to the folder it stands for, wherever that lies: in a call
+   * limited to a space, a folder outside that space's drive is left out, with
+   * the folders under it, so the tree names that space's folders only.
+   *
+   * @param folderId the folder at the root of the tree
+   * @param withChildren true, or null, to read every level, false for one
+   * @return the tree
+   * @throws ObjectNotFoundException when the folder or the call's space
+   *           doesn't exist
+   * @throws IllegalAccessException when the user can't read the folder or
+   *           the call's space, or the call's space can't be read
+   */
   public List<DocumentTreeItemModel> getFolderTree(String folderId,
                                                    Boolean withChildren) throws ObjectNotFoundException,
                                                                          IllegalAccessException {
     checkFolderIdParameter(folderId);
     checkFolderIsNotAName(folderId);
+    Long scopeSpaceId = getReadableScopeSpaceId("get_folder_tree");
+    String drivePath = scopeSpaceId == null ? null
+                                            : documentFileService.getSpaceRootFolder(scopeSpaceId, getCurrentUserAclIdentity())
+                                                                 .getPath();
     List<FullTreeItem> tree = documentFileService.getFullTreeData(getOwnerId(folderId),
                                                                   folderId,
                                                                   null,
                                                                   getCurrentUserIdentityId(),
                                                                   withChildren == null || withChildren.booleanValue(),
                                                                   false);
-    return tree.stream().map(this::toTreeItemModel).toList();
+    return tree.stream().map(item -> toTreeItemModel(item, drivePath)).filter(Objects::nonNull).toList();
   }
 
   public List<DocumentVersionModel> listDocumentVersions(String documentId) throws IllegalAccessException,
@@ -2676,8 +2840,20 @@ public class DocumentMcpTool implements McpToolPlugin {
     return requireResolvedChild(parentFolderId, beforeIds, expectedName, kind, "duplicated");
   }
 
+  /**
+   * Moves a document or a folder to the trash, as the current user. A call
+   * limited to a space can't trash a node the platform created for the space
+   * ({@link #checkScopedChange}).
+   *
+   * @param documentId the node
+   * @throws IllegalAccessException when the user can't read the node, or a
+   *           call limited to a space names a node the platform created, or
+   *           its space can't be read
+   * @throws ObjectNotFoundException when the node doesn't exist
+   */
   public void deleteDocument(String documentId) throws IllegalAccessException, ObjectNotFoundException {
     AbstractNode document = checkCanAccessDocument(documentId);
+    checkScopedChange(documentId, false);
     // delay = 0: move to trash immediately. favorite = true: also drop the file
     // from the user's favorites (storage cleanup uses object type "file"), so a
     // trashed favorite doesn't linger in the favorites view.
@@ -2705,9 +2881,34 @@ public class DocumentMcpTool implements McpToolPlugin {
     }
   }
 
-  public DocumentVersionModel restoreDocumentVersion(String versionId) {
+  /**
+   * Makes a version of a file its current content again, as the current
+   * user. In a call limited to a space, the space scope checks the version's
+   * file is in that space ({@link DocumentVersionSpaceScopeResolver}), and the
+   * file must be one the user reads and not one the platform created for the
+   * space ({@link #checkScopedChange}).
+   *
+   * @param versionId the version
+   * @return the new current version
+   * @throws IllegalAccessException when a call limited to a space names a
+   *           version of a file the user can't read or the platform created,
+   *           or its space can't be read
+   * @throws ObjectNotFoundException when a call limited to a space names a
+   *           version of no file
+   * @throws IllegalArgumentException when the version is blank
+   */
+  public DocumentVersionModel restoreDocumentVersion(String versionId) throws IllegalAccessException,
+                                                                       ObjectNotFoundException {
     if (StringUtils.isBlank(versionId)) {
       throw new IllegalArgumentException("The 'versionId' parameter is mandatory. Call list_document_versions first to get a version_id.");
+    }
+    if (isLimitedToASpace()) {
+      String documentId = documentFileService.getVersionDocumentId(versionId);
+      if (documentId == null) {
+        throw new ObjectNotFoundException(MSG_VERSION_NOT_FOUND.formatted(versionId));
+      }
+      checkCanAccessDocument(documentId);
+      checkScopedChange(documentId, false);
     }
     FileVersion version = documentFileService.restoreVersion(versionId, getCurrentUserName());
     return toVersionModel(version);
@@ -2838,7 +3039,9 @@ public class DocumentMcpTool implements McpToolPlugin {
   /**
    * Creates (or refreshes) an anonymous public share link for a document so it
    * can be downloaded without signing in, optionally protected by a password
-   * and/or an expiration date. Requires edit permission on the document.
+   * and/or an expiration date. Requires edit permission on the document. In a
+   * call limited to a space, a node the platform created for the space is not
+   * linked, as the Documents application keeps that action from a member.
    *
    * @param documentId the id of the file to share publicly (get it from the read
    *          tools)
@@ -2853,6 +3056,7 @@ public class DocumentMcpTool implements McpToolPlugin {
                                                   Long expirationDate) throws IllegalAccessException,
                                                                        ObjectNotFoundException {
     checkCanAccessDocument(documentId);
+    checkScopedChange(documentId, false);
     long userIdentityId = getCurrentUserIdentityId();
     if (!documentFileService.hasEditPermissionOnDocument(documentId, userIdentityId)) {
       throw new IllegalAccessException("You are not allowed to edit the document %s, so you cannot create a public link for it."
@@ -2925,25 +3129,54 @@ public class DocumentMcpTool implements McpToolPlugin {
   }
 
   /**
-   * Shares a document with another user or with a space: the recipient is GRANTED
-   * read access to the file and gets it in their "Shared" folder. Provide exactly
-   * one of <code>username</code>, <code>spaceId</code> or <code>spaceName</code>.
-   * Requires edit permission on the document.
+   * Checks a share limited to a space stays in that space: the document is
+   * not one the platform created for the space ({@link #checkScopedChange}),
+   * and the recipient is a member of the space, or one of the platform's
+   * super managers of spaces, never a space. A share that isn't limited is
+   * not checked; one whose space can't be read is refused.
    *
-   * @param documentId the id of the file to share (get it from the read tools)
-   * @param username the username to share the document with (mutually exclusive
-   *          with spaceId and spaceName)
-   * @param spaceId the id of the space to share the document with (mutually
-   *          exclusive with username and spaceName)
-   * @param spaceName the name of the space to share the document with, one of
-   *          the spaces the user is a member of (mutually exclusive with
-   *          username and spaceId)
-   * @param notify whether to notify the recipient; defaults to true
-   * @throws IllegalAccessException when the user can't edit the document
-   * @throws ObjectNotFoundException when the document, the user or the space
-   *           doesn't exist, or no space of the user carries the name
-   * @throws IllegalArgumentException when not exactly one recipient is given,
-   *           or several of the user's spaces carry the name
+   * @param documentId the shared document
+   * @param username the recipient, blank when a space is
+   * @param hasSpace true when the recipient is a space
+   * @throws IllegalAccessException when the share is limited to a space and
+   *           the document was created by the platform, the recipient is a
+   *           space or not a member of the space, or its space can't be read
+   * @throws ObjectNotFoundException when the document doesn't exist
+   */
+  private void checkScopedShare(String documentId, String username, boolean hasSpace) throws IllegalAccessException,
+                                                                                      ObjectNotFoundException {
+    Long scopeSpaceId = getReadableScopeSpaceId("share_document");
+    if (scopeSpaceId == null) {
+      return;
+    }
+    checkScopedChange(documentId, false);
+    if (hasSpace) {
+      throw new IllegalAccessException(MSG_SHARE_SPACE_OUTSIDE_SCOPE.formatted(scopeSpaceId));
+    }
+    String recipient = username.trim();
+    Space space = spaceService.getSpaceById(String.valueOf(scopeSpaceId));
+    if (space == null || !spaceService.isMember(space, recipient) && !spaceService.isSuperManager(space, recipient)) {
+      throw new IllegalAccessException(MSG_SHARE_USER_OUTSIDE_SCOPE.formatted(scopeSpaceId, recipient));
+    }
+  }
+
+  /**
+   * Shares a document with a user or a space, as the current user, who must
+   * be able to edit it: the recipient is granted read access and finds it in
+   * their « Shared » folder. A share limited to a space goes to a member of
+   * that space only ({@link #checkScopedShare}).
+   *
+   * @param documentId the document
+   * @param username the recipient user, blank when a space is
+   * @param spaceId the recipient space's id, null when not given
+   * @param spaceName the recipient space's name, blank when not given
+   * @param notify false to leave the recipient unnotified, true or null to
+   *          notify them
+   * @throws IllegalAccessException when the user can't read or edit the
+   *           document, or a share limited to a space leaves it
+   * @throws ObjectNotFoundException when the document or the recipient
+   *           doesn't exist
+   * @throws IllegalArgumentException when not exactly one recipient is given
    */
   public void shareDocument(String documentId,
                             String username,
@@ -2956,6 +3189,7 @@ public class DocumentMcpTool implements McpToolPlugin {
     if (hasUser == hasSpace) {
       throw new IllegalArgumentException("Provide exactly one recipient: either 'username', 'space_id' or 'space_name', not several and not none.");
     }
+    checkScopedShare(documentId, username, hasSpace);
     if (!documentFileService.hasEditPermissionOnDocument(documentId, getCurrentUserIdentityId())) {
       throw new IllegalAccessException("You are not allowed to edit the document %s, so you cannot share it.".formatted(documentId));
     }
@@ -3464,13 +3698,33 @@ public class DocumentMcpTool implements McpToolPlugin {
     return documentFileService.getRootFolderOwnerId(documentId);
   }
 
-  private DocumentTreeItemModel toTreeItemModel(FullTreeItem item) {
+  /**
+   * @param item a folder of a tree
+   * @param drivePath the path of the drive the tree is kept to, null for
+   *          none
+   * @return the folder and the folders under it that lie in that drive, null
+   *         when the folder lies outside it
+   */
+  private DocumentTreeItemModel toTreeItemModel(FullTreeItem item, String drivePath) {
+    if (drivePath != null && !isInDrive(item.getPath(), drivePath)) {
+      return null;
+    }
     List<DocumentTreeItemModel> children = item.getChildren() == null ? null
                                                                       : item.getChildren()
                                                                             .stream()
-                                                                            .map(this::toTreeItemModel)
+                                                                            .map(child -> toTreeItemModel(child, drivePath))
+                                                                            .filter(Objects::nonNull)
                                                                             .toList();
     return new DocumentTreeItemModel(item.getId(), item.getName(), item.getPath(), children);
+  }
+
+  /**
+   * @param path a node path
+   * @param drivePath the path of a drive's root folder
+   * @return true when the path is the drive's root folder or lies under it
+   */
+  static boolean isInDrive(String path, String drivePath) {
+    return path != null && (path.equals(drivePath) || path.startsWith(drivePath + "/"));
   }
 
   private DocumentVersionModel toVersionModel(FileVersion version) {

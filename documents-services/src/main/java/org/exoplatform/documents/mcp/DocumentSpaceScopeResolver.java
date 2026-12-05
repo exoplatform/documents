@@ -22,6 +22,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
+import org.exoplatform.documents.model.AbstractNode;
 import org.exoplatform.documents.service.DocumentFileService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
@@ -48,6 +49,9 @@ public class DocumentSpaceScopeResolver implements SpaceScopeResolver {
 
   /** Logger. */
   private static final Log           LOG     = ExoLogger.getLogger(DocumentSpaceScopeResolver.class);
+
+  /** The creator of the nodes the platform makes for a space. */
+  private static final String        SYSTEM_USER = "__system";
 
   /** A node id, as the space scope hands it over. */
   private static final Pattern       NODE_ID = Pattern.compile("[0-9a-f]{32}");
@@ -95,6 +99,43 @@ public class DocumentSpaceScopeResolver implements SpaceScopeResolver {
     } catch (RuntimeException e) {
       LOG.debug("The space of document '{}' couldn't be read", objectId, e);
       return null;
+    }
+  }
+
+  /**
+   * Tells whether a person could change the node in person, as the Documents
+   * application lets them: its own edit check, read with that person's own
+   * rights whoever the thread's user is
+   * ({@link DocumentFileService#hasEditPermissionOnDocumentAsIdentity}), and
+   * never a node the platform created for the space (creator
+   * {@value #SYSTEM_USER}), which the application keeps from a space member
+   * who isn't an administrator. The node must lie in a space's drive itself
+   * ({@link #spaceOf}): the lookup by id answers a shortcut or a share link as
+   * its target, while the edit check reads the shortcut node.
+   *
+   * @param objectId the node id
+   * @param userName the person a digital worker would make the write for
+   * @return true when the person could change the node, false when not, for
+   *         a node the platform created, a shortcut or a share link, a node
+   *         in no space's drive, a missing node, an id that isn't a node id,
+   *         a blank person, or a check that fails
+   */
+  @Override
+  public Boolean canEdit(String objectId, String userName) {
+    if (objectId == null || !NODE_ID.matcher(objectId).matches() || StringUtils.isBlank(userName)) {
+      return false;
+    }
+    if (spaceOf(objectId) == null) {
+      return false;
+    }
+    try {
+      AbstractNode node = documentFileService.getDocumentById(objectId);
+      return node != null && !SYSTEM_USER.equals(node.getCreatorUserName())
+             && documentFileService.hasEditPermissionOnDocumentAsIdentity(objectId,
+                                                                          documentFileService.getAclUserIdentity(userName));
+    } catch (IllegalAccessException | RuntimeException e) {
+      LOG.debug("Whether '{}' may change document '{}' couldn't be told", userName, objectId, e);
+      return false;
     }
   }
 

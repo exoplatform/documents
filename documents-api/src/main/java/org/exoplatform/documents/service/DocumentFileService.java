@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import javax.jcr.RepositoryException;
 
@@ -144,6 +145,33 @@ public interface DocumentFileService {
   }
 
   /**
+   * Finds the files and the folders of a name as
+   * {@link #findDocumentsByName(String, Long, long, int)} does, keeping only
+   * the documents the caller accepts: a document it refuses takes no place in
+   * the limit, so the limit counts the kept matches.
+   *
+   * @param name the exact name, compared without case
+   * @param ownerId the identity id of the one drive's owner (space or user) to
+   *          search, null for every drive the user can read
+   * @param authenticatedUserId current user identity id
+   * @param limit the most kept matches, ordered by their path
+   * @param keepDocumentId tells, for the id of a match's document (a shortcut
+   *          answered as its target's id), whether the match is kept
+   * @return the kept matches, in the order of their path
+   * @throws ObjectNotFoundException when the owner doesn't exist
+   * @throws IllegalAccessException when the user's identity can't be resolved
+   * @throws IllegalArgumentException when the name is blank, too long or holds a control character
+   */
+  default List<DocumentNameMatch> findDocumentsByName(String name,
+                                                      Long ownerId,
+                                                      long authenticatedUserId,
+                                                      int limit,
+                                                      Predicate<String> keepDocumentId) throws ObjectNotFoundException,
+                                                                                         IllegalAccessException {
+    throw new UnsupportedOperationException();
+  }
+
+  /**
    * Tells which space drive holds a node itself, read as the system. A
    * shortcut or a share link ({@code exo:symlink}) isn't the node it points
    * to: it holds nothing of its own, so it belongs to no space here.
@@ -156,6 +184,33 @@ public interface DocumentFileService {
    *         place), or can't be read
    */
   String getDocumentSpaceGroupId(String documentId);
+
+  /**
+   * Tells which space drive a node of the trash was deleted from, read as the
+   * system: the drive its original location lies in. Only a node moved to
+   * the trash itself carries that location.
+   *
+   * @param documentId the node id
+   * @return the group id ({@code /spaces/<name>}) of the space whose
+   *         {@code Documents} drive the node was deleted from, or null when
+   *         the node is missing, isn't a node moved to the trash, is a
+   *         shortcut or a share link, was deleted from anywhere else, or
+   *         can't be read
+   */
+  default String getTrashedDocumentSpaceGroupId(String documentId) {
+    return null;
+  }
+
+  /**
+   * Tells which file a version is a version of, read as the system.
+   *
+   * @param versionId the version's id
+   * @return the id of the file the version belongs to, or null when no
+   *         version has that id, or it can't be read
+   */
+  default String getVersionDocumentId(String versionId) {
+    return null;
+  }
 
   /**
    * Retrieves a file content by its identifier.
@@ -1124,6 +1179,23 @@ public interface DocumentFileService {
    */
   boolean hasEditPermissionOnDocument(String nodeId,
                                       org.exoplatform.services.security.Identity aclIdentity);
+
+  /**
+   * Tells whether the given identity may edit a node, read with that
+   * identity's own rights whoever the current thread's user is: for a check
+   * made on behalf of a person other than the request's user, which
+   * {@link #hasEditPermissionOnDocument(String, org.exoplatform.services.security.Identity)}
+   * answers as the thread's user.
+   *
+   * @param nodeId the node id
+   * @param aclIdentity the identity whose right is asked
+   * @return true when that identity can read the node and edit it, false
+   *         otherwise
+   */
+  default boolean hasEditPermissionOnDocumentAsIdentity(String nodeId,
+                                                        org.exoplatform.services.security.Identity aclIdentity) {
+    return false;
+  }
 
   /**
    * Import list of documents from an uploaded zip
