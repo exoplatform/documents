@@ -48,6 +48,8 @@ public interface ExternalDownloadService {
    *           is unknown, deleted or disabled, or the creator cannot read the
    *           folder
    * @throws IOException when the zip cannot be built or read
+   * @throws org.exoplatform.documents.model.DownloadTooLargeException when the
+   *           download passes the limits of the platform
    */
   InputStream downloadZippedFolder(String folderId) throws IOException, ObjectNotFoundException;
 

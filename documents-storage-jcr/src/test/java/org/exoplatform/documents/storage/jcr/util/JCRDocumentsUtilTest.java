@@ -67,17 +67,21 @@ import javax.jcr.version.VersionHistory;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 import org.junit.runner.RunWith;
 import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
+import org.exoplatform.commons.utils.PropertyManager;
 import org.exoplatform.documents.model.AbstractNode;
+import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.model.FileNode;
 import org.exoplatform.documents.model.FileVersion;
 import org.exoplatform.documents.model.TrashElementNode;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
+import org.exoplatform.documents.storage.jcr.model.DownloadBudget;
 import org.exoplatform.services.jcr.access.AccessControlList;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -1002,6 +1006,325 @@ public class JCRDocumentsUtilTest {
     } finally {
       logger.detachAppender(appender);
       JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+  }
+
+  /**
+   * A download is refused once its walk has visited more nodes than the item
+   * limit allows, through every overload the download callers use.
+   */
+  @Test(timeout = 30000)
+  public void createTempFilesAndFoldersRefusesAWalkPastTheItemLimit() throws Throwable {
+    ExtendedNode root = folderNode("rootId", "", null);
+    ExtendedNode documents = folderNode("documentsId", "Documents", root);
+    // 1 + 10 * (1 folder + 10 files) = 111 nodes
+    ExtendedNode top = folderWithSubfolders(10, 10, documents);
+    List<ThrowingRunnable> walks = new ArrayList<>();
+    Path[] tempFolders = new Path[3];
+    for (int i = 0; i < tempFolders.length; i++) {
+      tempFolders[i] = Files.createTempDirectory("walk-test");
+    }
+    walks.add(() -> JCRDocumentsUtil.createTempFilesAndFolders(top, "", "", tempFolders[0].toString(), documents));
+    walks.add(() -> JCRDocumentsUtil.createTempFilesAndFolders(top, "", "", tempFolders[1].toString(), "/Documents"));
+    walks.add(() -> JCRDocumentsUtil.createTempFilesAndFolders(top, "", "", tempFolders[2].toString(), "/Documents", null));
+    try {
+      withDownloadLimits("50", "", () -> {
+        for (int i = 0; i < walks.size(); i++) {
+          DownloadTooLargeException refusal = assertThrows("overload " + i, DownloadTooLargeException.class, walks.get(i));
+          assertTrue(refusal.getMessage(), refusal.getMessage().contains("50 items"));
+          // the walk stops where it is refused: it has copied no more than the nodes it was let visit
+          assertTrue("overload " + i, filesUnder(tempFolders[i]).size() <= 50);
+        }
+      });
+    } finally {
+      for (Path tempFolder : tempFolders) {
+        JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+      }
+    }
+  }
+
+  /**
+   * The limit is passed by one node more, never by the last one it allows.
+   */
+  @Test(timeout = 30000)
+  public void createTempFilesAndFoldersAllowsAWalkOfExactlyTheItemLimit() throws Throwable {
+    ExtendedNode root = folderNode("rootId", "", null);
+    ExtendedNode documents = folderNode("documentsId", "Documents", root);
+    // 1 + 2 * (1 folder + 3 files) = 9 nodes
+    ExtendedNode top = folderWithSubfolders(2, 3, documents);
+
+    Path tempFolder = Files.createTempDirectory("walk-test");
+    try {
+      withDownloadLimits("9", "", () -> {
+        JCRDocumentsUtil.createTempFilesAndFolders(top, "", "", tempFolder.toString(), documents);
+        assertEquals(6, filesUnder(tempFolder).size());
+      });
+      withDownloadLimits("8", "", () -> assertThrows(DownloadTooLargeException.class,
+                                                     () -> JCRDocumentsUtil.createTempFilesAndFolders(top,
+                                                                                                      "",
+                                                                                                      "",
+                                                                                                      tempFolder.toString(),
+                                                                                                      documents)));
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+  }
+
+  /**
+   * A shortcut and its target each count as one item of the walk.
+   */
+  @Test(timeout = 30000)
+  public void createTempFilesAndFoldersChargesAShortcutAndItsTargetEachAsAnItem() throws Throwable {
+    ExtendedSession session = mock(ExtendedSession.class);
+    ExtendedNode root = folderNode("rootId", "", null);
+    ExtendedNode documents = folderNode("documentsId", "Documents", root);
+    ExtendedNode top = folderNode("topId", "Top", documents);
+    ExtendedNode target = fileNode("targetId", "target.txt", documents);
+    childrenOf(top, shortcutNode("linkId", "link", top, target, session));
+
+    Path tempFolder = Files.createTempDirectory("walk-test");
+    try {
+      // the folder, the shortcut and its target
+      withDownloadLimits("3", "", () -> {
+        JCRDocumentsUtil.createTempFilesAndFolders(top, "", "", tempFolder.toString(), documents);
+        assertEquals(Set.of("Top/link"), filesUnder(tempFolder));
+      });
+      withDownloadLimits("2", "", () -> assertThrows(DownloadTooLargeException.class,
+                                                     () -> JCRDocumentsUtil.createTempFilesAndFolders(top,
+                                                                                                      "",
+                                                                                                      "",
+                                                                                                      tempFolder.toString(),
+                                                                                                      documents)));
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+  }
+
+  /**
+   * The copy stops at the size limit: no more than it allows is written.
+   */
+  @Test(timeout = 30000)
+  public void createTempFilesAndFoldersRefusesAWalkPastTheSizeLimit() throws Throwable {
+    ExtendedNode root = folderNode("rootId", "", null);
+    ExtendedNode documents = folderNode("documentsId", "Documents", root);
+    ExtendedNode top = folderNode("topId", "Top", documents);
+    String content = "x".repeat(600 * 1024);
+    childrenOf(top, fileNode("f1Id", "big1.txt", content, top), fileNode("f2Id", "big2.txt", content, top));
+
+    Path tempFolder = Files.createTempDirectory("walk-test");
+    try {
+      withDownloadLimits("", "1", () -> {
+        DownloadTooLargeException refusal = assertThrows(DownloadTooLargeException.class,
+                                                         () -> JCRDocumentsUtil.createTempFilesAndFolders(top,
+                                                                                                          "",
+                                                                                                          "",
+                                                                                                          tempFolder.toString(),
+                                                                                                          documents));
+        assertTrue(refusal.getMessage(), refusal.getMessage().contains("1 MB"));
+        assertTrue("no more is written than the limit allows", bytesUnder(tempFolder) <= 1024 * 1024);
+      });
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+  }
+
+  /**
+   * The size limit is passed by one byte more, never by the last one it allows.
+   */
+  @Test(timeout = 30000)
+  public void createTempFilesAndFoldersAllowsAWalkOfExactlyTheSizeLimit() throws Throwable {
+    ExtendedNode documents = folderNode("documentsId", "Documents", null);
+    ExtendedNode top = folderNode("topId", "Top", documents);
+    childrenOf(top, fileNode("fId", "exact.txt", "x".repeat(1024 * 1024), top));
+    ExtendedNode over = folderNode("overId", "Over", documents);
+    childrenOf(over, fileNode("gId", "over.txt", "x".repeat(1024 * 1024 + 1), over));
+
+    Path tempFolder = Files.createTempDirectory("walk-test");
+    try {
+      withDownloadLimits("", "1", () -> {
+        JCRDocumentsUtil.createTempFilesAndFolders(top, "", "", tempFolder.toString(), documents);
+        assertEquals(1024 * 1024, bytesUnder(tempFolder));
+        assertThrows(DownloadTooLargeException.class,
+                     () -> JCRDocumentsUtil.createTempFilesAndFolders(over, "", "", tempFolder.toString(), documents));
+      });
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+  }
+
+  /**
+   * The folders of one bulk download share their budget: each is within the
+   * limit alone, and the download as a whole is refused past it.
+   */
+  @Test(timeout = 30000)
+  public void createTempFilesAndFoldersBoundsFoldersThatShareABudgetAsAWhole() throws Throwable {
+    ExtendedNode documents = folderNode("documentsId", "Documents", null);
+    ExtendedNode folderA = folderNode("aId", "A", documents);
+    ExtendedNode folderB = folderNode("bId", "B", documents);
+    childrenOf(folderA, fileNode("a1Id", "a1.txt", folderA), fileNode("a2Id", "a2.txt", folderA));
+    childrenOf(folderB, fileNode("b1Id", "b1.txt", folderB), fileNode("b2Id", "b2.txt", folderB));
+
+    Path tempFolder = Files.createTempDirectory("walk-test");
+    try {
+      withDownloadLimits("4", "", () -> {
+        // 3 nodes each: alone, each folder is within the limit
+        JCRDocumentsUtil.createTempFilesAndFolders(folderA, "", "", tempFolder.toString(), documents);
+        JCRDocumentsUtil.createTempFilesAndFolders(folderB, "", "", tempFolder.toString(), documents);
+        assertEquals(4, filesUnder(tempFolder).size());
+
+        DownloadBudget shared = DownloadBudget.fromConfiguration();
+        JCRDocumentsUtil.createTempFilesAndFolders(folderA, "", "", tempFolder.toString(), documents, shared);
+        assertThrows(DownloadTooLargeException.class,
+                     () -> JCRDocumentsUtil.createTempFilesAndFolders(folderB, "", "", tempFolder.toString(), documents, shared));
+      });
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+  }
+
+  /**
+   * The documents of one bulk download, with no folder among them, share one
+   * budget: each is one item, its bytes count, and the download as a whole is
+   * refused past either limit, before the copy that passes it is written.
+   */
+  @Test(timeout = 30000)
+  public void createFileBoundsTheDocumentsThatShareABudgetAsAWhole() throws Throwable {
+    ExtendedNode documents = folderNode("documentsId", "Documents", null);
+    String content = "x".repeat(600 * 1024);
+    ExtendedNode file1 = fileNode("f1Id", "one.txt", content, documents);
+    ExtendedNode file2 = fileNode("f2Id", "two.txt", content, documents);
+    ExtendedNode file3 = fileNode("f3Id", "three.txt", content, documents);
+
+    Path tempFolder = Files.createTempDirectory("walk-test");
+    try {
+      withDownloadLimits("2", "", () -> {
+        DownloadBudget shared = DownloadBudget.fromConfiguration();
+        JCRDocumentsUtil.createFile(file1, "", "", tempFolder.toString(), documents, shared);
+        JCRDocumentsUtil.createFile(file2, "", "", tempFolder.toString(), documents, shared);
+        DownloadTooLargeException refusal = assertThrows(DownloadTooLargeException.class,
+                                                         () -> JCRDocumentsUtil.createFile(file3,
+                                                                                           "",
+                                                                                           "",
+                                                                                           tempFolder.toString(),
+                                                                                           documents,
+                                                                                           shared));
+        assertTrue(refusal.getMessage(), refusal.getMessage().contains("2 items"));
+        assertEquals(Set.of("one.txt", "two.txt"), filesUnder(tempFolder));
+      });
+      withDownloadLimits("", "1", () -> {
+        DownloadBudget shared = DownloadBudget.fromConfiguration();
+        JCRDocumentsUtil.createFile(file1, "", "", tempFolder.toString(), documents, shared);
+        DownloadTooLargeException refusal = assertThrows(DownloadTooLargeException.class,
+                                                         () -> JCRDocumentsUtil.createFile(file2,
+                                                                                           "",
+                                                                                           "",
+                                                                                           tempFolder.toString(),
+                                                                                           documents,
+                                                                                           shared));
+        assertTrue(refusal.getMessage(), refusal.getMessage().contains("1 MB"));
+        assertTrue("no more is written than the limit allows", bytesUnder(tempFolder) <= 1024 * 1024);
+      });
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+  }
+
+  /**
+   * A shortcut and its target each count as one item of the documents' budget.
+   */
+  @Test(timeout = 30000)
+  public void createFileChargesAShortcutAndItsTargetEachAsAnItem() throws Throwable {
+    ExtendedSession session = mock(ExtendedSession.class);
+    ExtendedNode documents = folderNode("documentsId", "Documents", null);
+    ExtendedNode folderD = folderNode("dId", "D", documents);
+    ExtendedNode file = fileNode("fId", "c.txt", "content", documents);
+    ExtendedNode shortcut = shortcutNode("l1Id", "link", folderD, file, session);
+
+    Path tempFolder = Files.createTempDirectory("walk-test");
+    try {
+      withDownloadLimits("2", "", () -> {
+        JCRDocumentsUtil.createFile(shortcut, "", "", tempFolder.toString(), folderD, DownloadBudget.fromConfiguration());
+        assertEquals(Set.of("link"), filesUnder(tempFolder));
+      });
+      withDownloadLimits("1", "", () -> assertThrows(DownloadTooLargeException.class,
+                                                     () -> JCRDocumentsUtil.createFile(shortcut,
+                                                                                       "",
+                                                                                       "",
+                                                                                       tempFolder.toString(),
+                                                                                       folderD,
+                                                                                       DownloadBudget.fromConfiguration())));
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+  }
+
+  /**
+   * A copy asked with no budget is bounded by the configured limits.
+   */
+  @Test(timeout = 30000)
+  public void createFileWithNoBudgetIsBoundedByTheConfiguredLimits() throws Throwable {
+    ExtendedSession session = mock(ExtendedSession.class);
+    ExtendedNode documents = folderNode("documentsId", "Documents", null);
+    ExtendedNode big = fileNode("fId", "big.txt", "x".repeat(2 * 1024 * 1024), documents);
+    ExtendedNode small = fileNode("sId", "small.txt", "content", documents);
+    ExtendedNode shortcut = shortcutNode("lId", "link", documents, small, session);
+
+    Path tempFolder = Files.createTempDirectory("walk-test");
+    try {
+      withDownloadLimits("", "1", () -> assertThrows(DownloadTooLargeException.class,
+                                                     () -> JCRDocumentsUtil.createFile(big,
+                                                                                       "",
+                                                                                       "",
+                                                                                       tempFolder.toString(),
+                                                                                       documents)));
+      withDownloadLimits("1", "", () -> assertThrows(DownloadTooLargeException.class,
+                                                     () -> JCRDocumentsUtil.createFile(shortcut,
+                                                                                       "",
+                                                                                       "",
+                                                                                       tempFolder.toString(),
+                                                                                       documents)));
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+  }
+
+  /**
+   * A folder holding {@code subfolders} sub-folders of {@code files} files each.
+   */
+  private static ExtendedNode folderWithSubfolders(int subfolders, int files, ExtendedNode documents) throws RepositoryException {
+    ExtendedNode top = folderNode("topId", "Top", documents);
+    Node[] folders = new Node[subfolders];
+    for (int i = 0; i < subfolders; i++) {
+      ExtendedNode folder = folderNode("folder" + i + "Id", "folder" + i, top);
+      Node[] children = new Node[files];
+      for (int j = 0; j < files; j++) {
+        children[j] = fileNode("file" + i + "-" + j + "Id", "file" + j + ".txt", folder);
+      }
+      childrenOf(folder, children);
+      folders[i] = folder;
+    }
+    childrenOf(top, folders);
+    return top;
+  }
+
+  /**
+   * Runs {@code body} with the download limits set, an empty value leaving the
+   * default, and resets them.
+   */
+  private static void withDownloadLimits(String maxItems, String maxSizeMb, ThrowingRunnable body) throws Throwable {
+    PropertyManager.setProperty(DownloadBudget.MAX_ITEMS_PROPERTY, maxItems);
+    PropertyManager.setProperty(DownloadBudget.MAX_SIZE_MB_PROPERTY, maxSizeMb);
+    try {
+      body.run();
+    } finally {
+      PropertyManager.setProperty(DownloadBudget.MAX_ITEMS_PROPERTY, "");
+      PropertyManager.setProperty(DownloadBudget.MAX_SIZE_MB_PROPERTY, "");
+    }
+  }
+
+  private static long bytesUnder(Path folder) throws IOException {
+    try (Stream<Path> paths = Files.walk(folder)) {
+      return paths.filter(Files::isRegularFile).mapToLong(path -> path.toFile().length()).sum();
     }
   }
 
