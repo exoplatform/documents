@@ -94,7 +94,8 @@ public class WebDavHttpMethodDispatcher {
                                      HttpServletResponse httpResponse,
                                      WebDavException e) throws IOException {
     if (e.getHttpError() != HttpStatus.SC_NOT_FOUND
-        && e.getHttpError() != HttpStatus.SC_FORBIDDEN) {
+        && e.getHttpError() != HttpStatus.SC_FORBIDDEN
+        && e.getHttpError() != HttpStatus.SC_LOCKED) {
       LOG.warn("Bad Request sent to WebDav using method '{}' and URI '{}'",
                httpRequest.getMethod(),
                httpRequest.getRequestURI(),
