@@ -4050,6 +4050,21 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                                      Long ownerId,
                                                      Identity aclIdentity,
                                                      int limit) throws ObjectNotFoundException {
+    return findDocumentsByName(name, ownerId, aclIdentity, limit, documentId -> true);
+  }
+
+  /**
+   * {@inheritDoc} The lookup runs as
+   * {@link #findDocumentsByName(String, Long, Identity, int)} describes; a
+   * document the caller refuses is asked about once, and the next rows are
+   * read in its place, within the same {@link #MAX_NAME_ROWS} rows per drive.
+   */
+  @Override
+  public List<DocumentNameMatch> findDocumentsByName(String name,
+                                                     Long ownerId,
+                                                     Identity aclIdentity,
+                                                     int limit,
+                                                     Predicate<String> keepDocumentId) throws ObjectNotFoundException {
     if (StringUtils.isBlank(name)) {
       throw new IllegalArgumentException("A name is mandatory");
     } else if (name.length() > MAX_NAME_LENGTH) {
@@ -4119,6 +4134,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       Map<String, Long> spaceIdentityIds = new HashMap<>();
       Map<String, DocumentNameMatch> matches = new LinkedHashMap<>();
       Set<String> shortcutMatchIds = new HashSet<>();
+      Set<String> refusedIds = new HashSet<>();
       for (Node node : rows.values()) {
         if (matches.size() >= limit) {
           break;
@@ -4131,16 +4147,22 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                               userPublicPath,
                                               userDriveOwnerId,
                                               spaceIdentityIds);
-        if (match != null) {
-          String documentId = match.document().getId();
-          boolean shortcut = node.isNodeType(EXO_SYMLINK);
-          if (!matches.containsKey(documentId) || (shortcutMatchIds.contains(documentId) && !shortcut)) {
-            matches.put(documentId, match);
-            if (shortcut) {
-              shortcutMatchIds.add(documentId);
-            } else {
-              shortcutMatchIds.remove(documentId);
-            }
+        String documentId = match == null ? null : match.document().getId();
+        if (documentId == null || refusedIds.contains(documentId)) {
+          continue;
+        }
+        // a refused document takes no place in the limit: the next rows are read instead
+        if (!matches.containsKey(documentId) && !keepDocumentId.test(documentId)) {
+          refusedIds.add(documentId);
+          continue;
+        }
+        boolean shortcut = node.isNodeType(EXO_SYMLINK);
+        if (!matches.containsKey(documentId) || (shortcutMatchIds.contains(documentId) && !shortcut)) {
+          matches.put(documentId, match);
+          if (shortcut) {
+            shortcutMatchIds.add(documentId);
+          } else {
+            shortcutMatchIds.remove(documentId);
           }
         }
       }
@@ -4384,9 +4406,11 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
       Node node = getNodeByIdentifier(session, documentId);
       if (node == null || node.isNodeType(NodeTypeConstants.EXO_SYMLINK) || node.isNodeType(NodeTypeConstants.TAXONOMY_LINK)
-          || !node.hasProperty(NodeTypeConstants.RESTORE_PATH)) {
+          || !node.hasProperty(NodeTypeConstants.RESTORE_PATH) || !trashStorage.isInTrash(node)) {
         // only a node moved to the trash carries its original location, and a
-        // restore removes it (TrashStorageImpl#removeMixinRestoreLocation)
+        // restore removes it (TrashStorageImpl#removeMixinRestoreLocation); a
+        // node outside the trash that still carries one is not deleted, the
+        // same test restoreFromTrash applies before it restores a node
         return null;
       }
       return spaceGroupIdOfDrivePath(node.getProperty(NodeTypeConstants.RESTORE_PATH).getString());

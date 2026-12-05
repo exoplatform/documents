@@ -1604,23 +1604,36 @@ public class DocumentMcpTool implements McpToolPlugin {
   }
 
   /**
-   * Keeps, for a call limited to a space, the name matches the
-   * {@value DocumentSpaceScopeResolver#NAME} resolver places in that space,
-   * as every tool that then reads a match by its id does: the lookup answers
-   * a shortcut of the drive as its target, which may lie in another drive. A
-   * call that isn't limited keeps every match.
+   * Finds the name matches of a call: for a call limited to a space, only
+   * those the {@value DocumentSpaceScopeResolver#NAME} resolver places in
+   * that space, as every tool that then reads a match by its id does, since
+   * the lookup answers a shortcut of the drive as its target, which may lie
+   * in another drive. The lookup skips the other matches before it applies
+   * the limit, so they take no place in it. A call that isn't limited keeps
+   * every match.
    *
-   * @param matches the matches the name lookup found
-   * @return the matches the call may name
+   * @param name the exact name
+   * @param ownerId the identity id of the one drive searched, null for every
+   *          drive
+   * @param size the most matches
+   * @return the matches the call may name, in the order of their path
+   * @throws ObjectNotFoundException when the drive's owner doesn't exist
    * @throws IllegalAccessException when the call's space can't be read
    */
-  private List<DocumentNameMatch> keepScopeSpaceMatches(List<DocumentNameMatch> matches) throws IllegalAccessException {
+  private List<DocumentNameMatch> findScopeSpaceMatches(String name,
+                                                        Long ownerId,
+                                                        int size) throws ObjectNotFoundException,
+                                                                  IllegalAccessException {
     Long scopeSpaceId = getReadableScopeSpaceId(SEARCH_DOCUMENTS);
-    if (scopeSpaceId == null || matches.isEmpty()) {
-      return matches;
+    if (scopeSpaceId == null) {
+      return documentFileService.findDocumentsByName(name, ownerId, getCurrentUserIdentityId(), size);
     }
     DocumentSpaceScopeResolver resolver = new DocumentSpaceScopeResolver(documentFileService, spaceService);
-    return matches.stream().filter(match -> scopeSpaceId.equals(resolver.spaceOf(match.document().getId()))).toList();
+    return documentFileService.findDocumentsByName(name,
+                                                   ownerId,
+                                                   getCurrentUserIdentityId(),
+                                                   size,
+                                                   documentId -> scopeSpaceId.equals(resolver.spaceOf(documentId)));
   }
 
   /**
@@ -1668,10 +1681,7 @@ public class DocumentMcpTool implements McpToolPlugin {
     Long searchedSpaceId = resolveSearchedSpaceId(spaceId, spaceName, null);
     Long ownerId = searchedSpaceId == null ? null : getViewableSpaceIdentityId(searchedSpaceId);
     int size = Math.min(Math.max(getInteger(limit, MAX_NAME_MATCHES), 1), MAX_NAME_MATCHES);
-    List<DocumentNameMatch> matches = keepScopeSpaceMatches(documentFileService.findDocumentsByName(name.trim(),
-                                                                                                    ownerId,
-                                                                                                    getCurrentUserIdentityId(),
-                                                                                                    size));
+    List<DocumentNameMatch> matches = findScopeSpaceMatches(name.trim(), ownerId, size);
     if (matches.isEmpty()) {
       List<DocumentModel> titled = searchNameAsText(name.trim(), ownerId, size);
       return titled.isEmpty() ? lookUpNameInOtherData(name.trim(), searchedSpaceId, size) : titled;

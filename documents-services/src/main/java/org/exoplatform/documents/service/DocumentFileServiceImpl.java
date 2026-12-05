@@ -25,6 +25,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
@@ -1288,6 +1289,23 @@ public class DocumentFileServiceImpl implements DocumentFileService {
                                                      long authenticatedUserId,
                                                      int limit) throws ObjectNotFoundException, IllegalAccessException {
     return documentFileStorage.findDocumentsByName(name, ownerId, getAclUserIdentity(authenticatedUserId), limit);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public List<DocumentNameMatch> findDocumentsByName(String name,
+                                                     Long ownerId,
+                                                     long authenticatedUserId,
+                                                     int limit,
+                                                     Predicate<String> keepDocumentId) throws ObjectNotFoundException,
+                                                                                        IllegalAccessException {
+    return documentFileStorage.findDocumentsByName(name,
+                                                   ownerId,
+                                                   getAclUserIdentity(authenticatedUserId),
+                                                   limit,
+                                                   keepDocumentId);
   }
 
   @Override

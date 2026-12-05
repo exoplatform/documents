@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import javax.jcr.RepositoryException;
 
@@ -140,6 +141,33 @@ public interface DocumentFileService {
                                                       Long ownerId,
                                                       long authenticatedUserId,
                                                       int limit) throws ObjectNotFoundException, IllegalAccessException {
+    throw new UnsupportedOperationException();
+  }
+
+  /**
+   * Finds the files and the folders of a name as
+   * {@link #findDocumentsByName(String, Long, long, int)} does, keeping only
+   * the documents the caller accepts: a document it refuses takes no place in
+   * the limit, so the limit counts the kept matches.
+   *
+   * @param name the exact name, compared without case
+   * @param ownerId the identity id of the one drive's owner (space or user) to
+   *          search, null for every drive the user can read
+   * @param authenticatedUserId current user identity id
+   * @param limit the most kept matches, ordered by their path
+   * @param keepDocumentId tells, for the id of a match's document (a shortcut
+   *          answered as its target's id), whether the match is kept
+   * @return the kept matches, in the order of their path
+   * @throws ObjectNotFoundException when the owner doesn't exist
+   * @throws IllegalAccessException when the user's identity can't be resolved
+   * @throws IllegalArgumentException when the name is blank, too long or holds a control character
+   */
+  default List<DocumentNameMatch> findDocumentsByName(String name,
+                                                      Long ownerId,
+                                                      long authenticatedUserId,
+                                                      int limit,
+                                                      Predicate<String> keepDocumentId) throws ObjectNotFoundException,
+                                                                                         IllegalAccessException {
     throw new UnsupportedOperationException();
   }
 

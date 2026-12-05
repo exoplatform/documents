@@ -38,6 +38,7 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.commons.utils.PropertyManager;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.model.*;
+import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
@@ -3553,22 +3554,40 @@ public class JCRDocumentFileStorageTest {
   /**
    * A node moved to the trash tells the space it was deleted from, read from
    * its original location as the system; a node with no original location (not
-   * in the trash, or restored since), a shortcut, a share link, a node trashed
-   * from a personal drive, a missing node and a failing repository tell none,
-   * and the session is closed each time (EXO-95280).
+   * in the trash, or restored since), a node outside the trash that still
+   * carries one, a shortcut, a share link, a node trashed from a personal
+   * drive, a missing node and a failing repository tell none, and the session
+   * is closed each time (EXO-95280).
    * Mutants: the original location not read (the current path read instead);
-   * the location check removed; the shortcut checks removed; a failure let
-   * through; the session left open.
+   * the location check removed; the trash check removed; the shortcut checks
+   * removed; a failure let through; the session left open.
    *
    * @throws Exception never
    */
   @Test
   public void trashedDocumentSpaceGroupIdIsTheSpaceItWasDeletedFrom() throws Exception {
     Session session = systemSessionForSpaceGroupId();
+    TrashStorage trashStorage = mock(TrashStorage.class);
+    when(trashStorage.isInTrash(any())).thenAnswer(invocation -> ((Node) invocation.getArgument(0)).getPath()
+                                                                                                    .startsWith("/Trash/"));
+    JCRDocumentFileStorage storage = new JCRDocumentFileStorage(nodeHierarchyCreator,
+                                                                repositoryService,
+                                                                documentSearchServiceConnector,
+                                                                identityManager,
+                                                                spaceService,
+                                                                listenerService,
+                                                                uploadService,
+                                                                identityRegistry,
+                                                                activityManager,
+                                                                bulkStorageActionService,
+                                                                documentService,
+                                                                trashStorage);
     Node trashed = trashedNode("/Groups/spaces/team/Documents/reports/q3.txt");
     Node personal = trashedNode("/Users/j___/jo___/john/Private/Documents/a");
     Node notTrashed = mock(Node.class);
     when(notTrashed.getPath()).thenReturn("/Groups/spaces/team/Documents/q3.txt");
+    Node staleLocation = trashedNode("/Groups/spaces/team/Documents/reports/q3.txt");
+    when(staleLocation.getPath()).thenReturn("/Groups/spaces/other/Documents/q3.txt");
     Node shortcut = trashedNode("/Groups/spaces/team/Documents/Shared/q3.txt");
     when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
     Node link = trashedNode("/Groups/spaces/team/Documents/links/q3.txt");
@@ -3578,18 +3597,20 @@ public class JCRDocumentFileStorageTest {
     JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "trashed")).thenReturn(trashed);
     JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "personal")).thenReturn(personal);
     JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "notTrashed")).thenReturn(notTrashed);
+    JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "staleLocation")).thenReturn(staleLocation);
     JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "shortcut")).thenReturn(shortcut);
     JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "link")).thenReturn(link);
     JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "failing")).thenReturn(failing);
 
-    assertEquals("/spaces/team", jcrDocumentFileStorage.getTrashedDocumentSpaceGroupId("trashed"));
-    assertNull(jcrDocumentFileStorage.getTrashedDocumentSpaceGroupId("personal"));
-    assertNull(jcrDocumentFileStorage.getTrashedDocumentSpaceGroupId("notTrashed"));
-    assertNull(jcrDocumentFileStorage.getTrashedDocumentSpaceGroupId("shortcut"));
-    assertNull(jcrDocumentFileStorage.getTrashedDocumentSpaceGroupId("link"));
-    assertNull(jcrDocumentFileStorage.getTrashedDocumentSpaceGroupId("missing"));
-    assertNull(jcrDocumentFileStorage.getTrashedDocumentSpaceGroupId("failing"));
-    verify(sessionProviderOfSpaceGroupId, times(7)).close();
+    assertEquals("/spaces/team", storage.getTrashedDocumentSpaceGroupId("trashed"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("personal"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("notTrashed"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("staleLocation"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("shortcut"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("link"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("missing"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("failing"));
+    verify(sessionProviderOfSpaceGroupId, times(8)).close();
   }
 
   /**
@@ -6101,6 +6122,34 @@ public class JCRDocumentFileStorageTest {
     assertEquals("/a", matches.get(0).folderPath());
     // a row past the limit is never read as a document
     JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "c"), never());
+  }
+
+  /**
+   * A document the caller refuses takes no place in the limit: the next rows
+   * are read in its place, so the limit counts the kept matches, and the
+   * caller is asked once per document (EXO-95282). Mutants: the refused
+   * match kept; the refusal applied after the limit.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void findDocumentsByNameSkipsARefusedDocumentBeforeTheLimit() throws Exception {
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("john");
+    Session userSession = nameLookupSession(aclIdentity);
+    ExtendedNode third = nameLookupFolder(userSession, "/Groups/spaces/f2_support/Documents/c/workflow", "c", aclIdentity);
+    ExtendedNode first = nameLookupFolder(userSession, "/Groups/spaces/f2_support/Documents/a/workflow", "a", aclIdentity);
+    ExtendedNode second = nameLookupFolder(userSession, "/Groups/spaces/f2_support/Documents/b/workflow", "b", aclIdentity);
+    nameLookupRows(userSession, third, first, second);
+    nameLookupSpace("f2_support", "f2_support", 200L);
+    List<String> asked = new ArrayList<>();
+
+    List<DocumentNameMatch> matches = jcrDocumentFileStorage.findDocumentsByName("workflow", null, aclIdentity, 2, documentId -> {
+      asked.add(documentId);
+      return !"a".equals(documentId);
+    });
+
+    assertEquals(List.of("b", "c"), matches.stream().map(match -> match.document().getId()).toList());
+    assertEquals(List.of("a", "b", "c"), asked);
   }
 
   /**

@@ -43,6 +43,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -5175,9 +5176,10 @@ public class DocumentMcpToolTest {
                  () -> documentMcpTool.searchDocuments(null, "budget.pdf", 13L, null, null, null, null, null, null));
     verify(documentFileService, never()).search(any(DocumentTimelineFilter.class), any(), anyInt(), anyInt());
     verify(documentFileService, never()).findDocumentsByName(any(), any(), anyLong(), anyInt());
+    verify(documentFileService, never()).findDocumentsByName(any(), any(), anyLong(), anyInt(), any());
 
     documentMcpTool.searchDocuments(null, "budget.pdf", null, null, null, null, null, null, null);
-    verify(documentFileService).findDocumentsByName(eq("budget.pdf"), eq(512L), eq(USER_IDENTITY_ID), anyInt());
+    verify(documentFileService).findDocumentsByName(eq("budget.pdf"), eq(512L), eq(USER_IDENTITY_ID), anyInt(), any());
 
     scopeSpaceId = null;
     scopeUnreadable = true;
@@ -5196,12 +5198,14 @@ public class DocumentMcpToolTest {
    * In a call limited to a space, a search names the files of that space only:
    * a search by query, or by a name found as text, asks the storage not to
    * follow the drive's shortcuts, whose targets may lie in another drive, and
-   * a name match the lookup answers through such a shortcut is dropped when
-   * its file lies in another space; a call that isn't limited follows every
-   * shortcut and keeps every match (EXO-95282).
+   * the name lookup skips a match it answers through such a shortcut when its
+   * file lies in another space, before the limit, so the match takes no
+   * place in it; a call that isn't limited follows every shortcut and keeps
+   * every match (EXO-95282).
    * Mutants: the query search left to follow shortcuts, the name's text
    * search left to, an unlimited call kept from them, a name match of
-   * another space kept, every name match dropped.
+   * another space kept, every name match dropped, a scoped lookup left
+   * unfiltered.
    *
    * @throws Exception never
    */
@@ -5233,9 +5237,14 @@ public class DocumentMcpToolTest {
     Space other = new Space();
     other.setId("13");
     when(spaceService.getSpaceByGroupId("/spaces/other")).thenReturn(other);
-    when(documentFileService.findDocumentsByName(eq("budget.pdf"), any(), anyLong(), anyInt()))
-        .thenReturn(List.of(new DocumentNameMatch(fileNode(inSpace, "application/pdf"), 512L, "/contracts"),
-                            new DocumentNameMatch(fileNode(elsewhere, "application/pdf"), 512L, "/links")));
+    List<DocumentNameMatch> found = List.of(new DocumentNameMatch(fileNode(inSpace, "application/pdf"), 512L, "/contracts"),
+                                            new DocumentNameMatch(fileNode(elsewhere, "application/pdf"), 512L, "/links"));
+    when(documentFileService.findDocumentsByName(eq("budget.pdf"), any(), anyLong(), anyInt())).thenReturn(found);
+    when(documentFileService.findDocumentsByName(eq("budget.pdf"), any(), anyLong(), anyInt(), any()))
+        .thenAnswer(invocation -> {
+          Predicate<String> keep = invocation.getArgument(4);
+          return found.stream().filter(match -> keep.test(match.document().getId())).toList();
+        });
 
     scopeSpaceId = 12L;
     assertEquals(List.of(inSpace),
