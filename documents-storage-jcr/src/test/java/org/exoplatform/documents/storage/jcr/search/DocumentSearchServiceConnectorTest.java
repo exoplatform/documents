@@ -24,7 +24,11 @@ import static org.mockito.Mockito.*;
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.Consumer;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -45,8 +49,10 @@ import org.exoplatform.documents.model.DocumentFolderFilter;
 import org.exoplatform.documents.model.DocumentNodeFilter;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.manager.IdentityManager;
 
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -249,7 +255,7 @@ public class DocumentSearchServiceConnectorTest {
     String escapedReservedCharacters = documentSearchServiceConnector.escapeReservedCharacters("test escaped-query");
     escapedQueryWithAndOperator = documentSearchServiceConnector.buildEscapedQueryWithAndOperator(escapedReservedCharacters);
     //then
-    assertEquals("test* AND \\\\*escaped\\\\-query\\\\", escapedQueryWithAndOperator);
+    assertEquals("test* AND \\*escaped\\-query\\", escapedQueryWithAndOperator);
 
   }
 
@@ -303,19 +309,415 @@ public class DocumentSearchServiceConnectorTest {
   }
 
   /**
-   * Parses the query with a strict parser, which refuses what the search
-   * engine refuses, such as a trailing comma. The path filter is the last
-   * clause of the query's filter, a should over one clause per folder and one
-   * for the files.
+   * The request is valid JSON and holds the query text built for the searched
+   * term as its query string, whatever characters the term holds: a quote, a
+   * backslash or a control character stays inside the string. Each row is a
+   * term, the query text of the search, and the query text of the extended
+   * search, whose two branches (a single word holding a character of the query
+   * syntax, any other term) each get a row.
+   */
+  @Test
+  public void searchWritesATermHoldingAQuoteABackslashOrAControlCharacterInsideItsQueryString() {
+    String[][] cases = {
+        { "a\"b", "(a\\\"b OR *a\\\"b*)", "\\*a\\\"b\\*" },
+        { "say \"hi\"", "(say OR *say*) AND (\\\"hi\\\" OR *\\\"hi\\\"*)", "*say* AND \\*\\\"hi\\\"\\*" },
+        { "\"hi\" say", "(\\\"hi\\\" OR *\\\"hi\\\"*) AND (say OR *say*)", "*\\\"hi\\\"\\* AND *say*" },
+        { "end\\", "(end\\\\ OR *end\\\\*)", "\\*end\\\\\\*" },
+        { "a\tb", "(a\tb OR *a\tb*)", "*a\tb*" },
+        // two white space characters in a row at the start of a word: the second one is escaped
+        { "\u2003\u2003x", "(\u2003\\\u2003x OR *\u2003\\\u2003x*)", "*\u2003\u2003x*" },
+    };
+    DocumentSearchServiceConnector connector = newConnector();
+    for (String[] row : cases) {
+      assertQueryString(connector, row[0], false, row[1]);
+      assertQueryString(connector, row[0], true, row[2]);
+    }
+  }
+
+  /**
+   * A term holding the name of a placeholder of the request template stays
+   * text: no value is written into it, whatever the order the placeholders
+   * are filled in.
+   */
+  @Test
+  public void searchWritesATermHoldingAPlaceholderNameAsTyped() {
+    String term = "@permissions@ x@limit@@offset@ @workspace@";
+    DocumentSearchServiceConnector connector = newConnector();
+    assertQueryString(connector,
+                      term,
+                      false,
+                      "(@permissions@ OR *@permissions@*) AND (x@limit@@offset@ OR *x@limit@@offset@*)"
+                                                                      + " AND (@workspace@ OR *@workspace@*)");
+    assertQueryString(connector, term, true, "*@permissions@* AND *x@limit@@offset@* AND *@workspace@*");
+  }
+
+  /**
+   * A searched folder, or the target of a shortcut under it, holding the name
+   * of a placeholder of the request template stays as typed.
+   */
+  @Test
+  public void searchWritesAFolderAndAShortcutTargetHoldingAPlaceholderNameAsTheyAre() {
+    Identity userIdentity = mock(Identity.class);
+    when(userIdentity.getUserId()).thenReturn("bob");
+    when(userIdentity.getMemberships()).thenReturn(new ArrayList<>());
+    DocumentNodeFilter filter = new DocumentFolderFilter(null, null, 1L, null);
+    filter.setQuery("test");
+    String drivePath = "/Users/b___/bob/Private";
+    String sharedFolderPath = "/Users/a___/alice/Private/Documents/x@limit@";
+    String sharedFilePath = "/Users/a___/alice/Private/Documents/y@workspace@@offset@.docx";
+    when(client.sendRequest(anyString(), eq(ES_INDEX))).thenReturn(searchResult);
+    DocumentSearchServiceConnector documentSearchServiceConnector = new DocumentSearchServiceConnector(configurationManager,
+                                                                                                       identityManager,
+                                                                                                       client,
+                                                                                                       getParams());
+
+    documentSearchServiceConnector.search(userIdentity,
+                                          WORKSPACE,
+                                          List.of(drivePath, sharedFolderPath),
+                                          List.of(sharedFilePath),
+                                          filter,
+                                          0,
+                                          10,
+                                          "title",
+                                          "ASC");
+
+    ArgumentCaptor<String> query = ArgumentCaptor.forClass(String.class);
+    verify(client).sendRequest(query.capture(), eq(ES_INDEX));
+    JsonNode root = parseStrictly(query.getValue());
+    assertRequestIsIntact(root);
+    JsonNode pathClauses = getPathFilterClauses(query.getValue());
+    assertEquals(3, pathClauses.size());
+    assertEquals(drivePath + "/", getPrefixValue(pathClauses, 0));
+    assertEquals(sharedFolderPath + "/", getPrefixValue(pathClauses, 1));
+    JsonNode filePaths = pathClauses.get(2).path("terms").path("path");
+    assertEquals(1, filePaths.size());
+    assertEquals(sharedFilePath, filePaths.get(0).asString());
+  }
+
+  /**
+   * An unknown name adds no mime type to the request: with no other file type,
+   * the search is not restricted by type.
+   */
+  @Test
+  public void searchIgnoresAFileTypeThatIsNoneOfTheFileTypes() {
+    DocumentSearchServiceConnector connector = newConnector();
+    for (String unknown : new String[] { "search_query_term", "log", "ASTERISK_STR", "index,client", "a\"b", "images2" }) {
+      JsonNode root = sendSearch(connector, "bob", new ArrayList<>(), filter -> filter.setFileTypes(unknown));
+      assertRequestIsIntact(root);
+    }
+
+    JsonNode root = sendSearch(connector,
+                               "bob",
+                               new ArrayList<>(),
+                               filter -> filter.setFileTypes("log,images,search_query_term"));
+    assertRequestIsIntact(root, "bob", 2, 6);
+    assertEquals(List.of("image/bmp", "image/jpeg", "image/webp", "image/png", "image/gif", "image/avif", "image/tiff"),
+                 getFileTypeMimeTypes(root));
+  }
+
+  /**
+   * The names of the file types the clients send, in either case, restrict
+   * the search to the mime types each stands for, in the order they are given.
+   */
+  @Test
+  public void searchRestrictsToTheMimeTypesOfTheFileTypes() {
+    DocumentSearchServiceConnector connector = newConnector();
+    JsonNode root = sendSearch(connector, "bob", new ArrayList<>(), filter -> filter.setFileTypes("pdfs,ARCHIVES,videos"));
+    assertRequestIsIntact(root, "bob", 2, 6);
+    assertEquals(List.of("application/pdf",
+                         "application/zip",
+                         "application/vnd.rar",
+                         "video/x-msvideo",
+                         "video/mp4",
+                         "video/mpeg",
+                         "video/ogg",
+                         "video/webm",
+                         "video/3gpp"),
+                 getFileTypeMimeTypes(root));
+
+    root = sendSearch(connector, "bob", new ArrayList<>(), filter -> filter.setFileTypes("documents,sheets,presentations"));
+    assertEquals(List.of("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                         "application/msword",
+                         "application/rtf",
+                         "application/vnd.oasis.opendocument.text",
+                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                         "application/vnd.oasis.opendocument.spreadsheet",
+                         "officedocument.spreadsheetml.sheet",
+                         "application/vnd.ms-excel",
+                         "text/csv",
+                         "application/vnd.ms-powerpoint",
+                         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                         "application/vnd.oasis.opendocument.presentation"),
+                 getFileTypeMimeTypes(root));
+  }
+
+  /**
+   * The names of the file types are read in either case, whatever the language
+   * of the server.
+   */
+  @Test
+  public void searchReadsTheNamesOfTheFileTypesWhateverTheLanguageOfTheServer() {
+    Locale defaultLocale = Locale.getDefault();
+    try {
+      Locale.setDefault(Locale.forLanguageTag("tr"));
+      JsonNode root = sendSearch(newConnector(), "bob", new ArrayList<>(), filter -> filter.setFileTypes("images"));
+      assertRequestIsIntact(root, "bob", 2, 6);
+      assertEquals(7, getFileTypeMimeTypes(root).size());
+    } finally {
+      Locale.setDefault(defaultLocale);
+    }
+  }
+
+  /**
+   * A mime type given to the filter itself is written as it is, whatever
+   * characters it holds.
+   */
+  @Test
+  public void searchWritesAMimeTypeHoldingAQuoteOrABackslashAsItIs() {
+    DocumentSearchServiceConnector connector = newConnector();
+    JsonNode root = sendSearch(connector,
+                               "bob",
+                               new ArrayList<>(),
+                               filter -> filter.setMimeTypes(List.of("image/png", "x\"y\\z")));
+    assertRequestIsIntact(root, "bob", 2, 6);
+    assertEquals(List.of("image/png", "x\"y\\z"), getFileTypeMimeTypes(root));
+  }
+
+  /**
+   * The viewer's name is written into the permission filter as it is, with or
+   * without memberships, whatever characters it holds.
+   */
+  @Test
+  public void searchWritesAViewerNameHoldingAQuoteOrABackslashAsItIs() {
+    DocumentSearchServiceConnector connector = newConnector();
+    String userId = "bo\"b\\";
+    JsonNode root = sendSearch(connector, userId, new ArrayList<>(), filter -> {
+    });
+    assertRequestIsIntact(root, userId, 2, 5);
+
+    root = sendSearch(connector, userId, List.of(new MembershipEntry("/platform/users", "member")), filter -> {
+    });
+    assertRequestIsIntact(root, userId, 3, 5);
+  }
+
+  /**
+   * The request that reads the indexed text of a document is valid JSON and
+   * holds the document id as given.
+   */
+  @Test
+  public void readingTheIndexedTextWritesTheDocumentIdAsGiven() {
+    DocumentSearchServiceConnector connector = newConnector();
+    when(client.sendRequest(anyString(), eq(ES_INDEX))).thenReturn("{}");
+    String[] ids = { "1234", "a\"b", "x\\", "a\\\"b", "a\tb" };
+    ArgumentCaptor<String> query = ArgumentCaptor.forClass(String.class);
+    for (int i = 0; i < ids.length; i++) {
+      connector.getFileContentAsText(ids[i]);
+
+      verify(client, times(i + 1)).sendRequest(query.capture(), eq(ES_INDEX));
+      JsonNode root = parseStrictly(query.getValue());
+      assertEquals("Id " + ids[i], Set.of("size", "_source", "query"), fieldNames(root));
+      assertEquals(1, root.path("size").asInt());
+      assertEquals(Set.of("match"), fieldNames(root.path("query")));
+      assertEquals(Set.of("_id"), fieldNames(root.path("query").path("match")));
+      assertEquals("Id " + ids[i], ids[i], root.path("query").path("match").path("_id").asString());
+    }
+  }
+
+  /**
+   * The group, and a membership type other than any, of each membership of the
+   * viewer are written into the permission filter's regular expression as
+   * literal values: what the regular expression would read as its own syntax
+   * in them is escaped, and a name with none of those characters is written as
+   * it is. A membership of any type stays a wildcard on the type. The match is
+   * not run on a search engine here: the written expressions were only checked
+   * against Lucene's regular expression grammar, outside the build.
+   */
+  @Test
+  public void searchWritesEachMembershipAsAnAlternativeThatMatchesItOnly() {
+    DocumentSearchServiceConnector connector = newConnector();
+    List<MembershipEntry> memberships = List.of(new MembershipEntry("/platform/users", "member"),
+                                                new MembershipEntry("/platform/administrators", "*"),
+                                                new MembershipEntry("/spaces/a.b|c(d)*", "member"),
+                                                new MembershipEntry("/spaces/x\"y\\z", "*"),
+                                                new MembershipEntry("/spaces/[e]{2}+?~<1>&@#", "manager"),
+                                                new MembershipEntry("/spaces/z", "m|n"));
+
+    JsonNode root = sendSearch(connector, "bob", memberships, filter -> {
+    });
+
+    assertRequestIsIntact(root, "bob", 3, 5);
+    JsonNode permissions = root.path("query")
+                               .path("bool")
+                               .path("filter")
+                               .get(0)
+                               .path("bool")
+                               .path("must")
+                               .get(0)
+                               .path("bool")
+                               .path("should");
+    assertEquals(Set.of("regexp"), fieldNames(permissions.get(2)));
+    List<String> alternatives = splitAlternatives(permissions.get(2).path("regexp").path("permissions").asString());
+    assertEquals(10, alternatives.size());
+    assertEquals(Set.of("member:/platform/users",
+                        "*:/platform/users",
+                        ".*:/platform/administrators",
+                        "member:/spaces/a\\.b\\|c\\(d\\)\\*",
+                        "*:/spaces/a\\.b\\|c\\(d\\)\\*",
+                        ".*:/spaces/x\\\"y\\\\z",
+                        "manager:/spaces/\\[e\\]\\{2\\}\\+\\?\\~\\<1\\>\\&\\@\\#",
+                        "*:/spaces/\\[e\\]\\{2\\}\\+\\?\\~\\<1\\>\\&\\@\\#",
+                        "m\\|n:/spaces/z",
+                        "*:/spaces/z"),
+                 new HashSet<>(alternatives));
+  }
+
+  /**
+   * Splits a regular expression on the bars that separate its alternatives,
+   * not on a bar that is escaped.
+   */
+  private List<String> splitAlternatives(String regexp) {
+    List<String> alternatives = new ArrayList<>();
+    StringBuilder current = new StringBuilder();
+    for (int i = 0; i < regexp.length(); i++) {
+      char c = regexp.charAt(i);
+      if (c == '\\' && i + 1 < regexp.length()) {
+        current.append(c).append(regexp.charAt(++i));
+      } else if (c == '|') {
+        alternatives.add(current.toString());
+        current.setLength(0);
+      } else {
+        current.append(c);
+      }
+    }
+    alternatives.add(current.toString());
+    return alternatives;
+  }
+
+  private List<String> getFileTypeMimeTypes(JsonNode root) {
+    JsonNode fileTypeClause = root.path("query").path("bool").path("filter").get(0).path("bool").path("must").get(1);
+    List<String> mimeTypes = new ArrayList<>();
+    fileTypeClause.path("bool").path("should").get(0).path("terms").path("fileType").forEach(type -> mimeTypes.add(type.asString()));
+    return mimeTypes;
+  }
+
+  /**
+   * Sends a search of the term and checks that the request holds the
+   * permission filter, the workspace and the paging the search was given, and
+   * the given query text as the term's query string.
+   */
+  private void assertQueryString(DocumentSearchServiceConnector connector,
+                                 String term,
+                                 boolean extendedSearch,
+                                 String expectedQueryString) {
+    JsonNode root = sendSearch(connector, "bob", new ArrayList<>(), filter -> {
+      filter.setQuery(term);
+      filter.setExtendedSearch(extendedSearch);
+    });
+    assertRequestIsIntact(root);
+    JsonNode queryString = root.path("query").path("bool").path("must").path("query_string");
+    assertEquals("Term " + term + (extendedSearch ? " (extended)" : ""),
+                 expectedQueryString,
+                 queryString.path("query").asString());
+  }
+
+  /**
+   * Sends a search of the viewer, over the filter the given function sets up
+   * from a filter of the term "test", and returns the request it built,
+   * parsed.
+   */
+  private JsonNode sendSearch(DocumentSearchServiceConnector connector,
+                              String userId,
+                              List<MembershipEntry> memberships,
+                              Consumer<DocumentNodeFilter> filterSetup) {
+    Identity userIdentity = mock(Identity.class);
+    when(userIdentity.getUserId()).thenReturn(userId);
+    when(userIdentity.getMemberships()).thenReturn(memberships);
+    DocumentNodeFilter filter = new DocumentFolderFilter(null, null, 1L, null);
+    filter.setQuery("test");
+    filterSetup.accept(filter);
+    when(client.sendRequest(anyString(), eq(ES_INDEX))).thenReturn(searchResult);
+
+    connector.search(userIdentity, WORKSPACE, "/Users/b___/bob/Private", filter, 0, 10, "title", "ASC");
+
+    ArgumentCaptor<String> query = ArgumentCaptor.forClass(String.class);
+    verify(client, atLeastOnce()).sendRequest(query.capture(), eq(ES_INDEX));
+    return parseStrictly(query.getValue());
+  }
+
+  /**
+   * Parses the request with a strict parser: a trailing comma, a control
+   * character in a string and a key written twice in one object are refused.
+   */
+  private JsonNode parseStrictly(String request) {
+    JsonNode root;
+    try {
+      root = JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build().readTree(request);
+    } catch (RuntimeException e) {
+      throw new AssertionError("The search request is not a valid JSON document: " + request, e);
+    }
+    assertTrue("The search request is not a JSON object: " + request, root.isObject());
+    return root;
+  }
+
+  /**
+   * The request holds nothing but its own clauses, for a viewer named bob with
+   * no membership and no file type: a term clause and a filter under the
+   * query, the permission filter of the viewer, the workspace, the paging and
+   * the sort the search was given.
+   */
+  private void assertRequestIsIntact(JsonNode root) {
+    assertRequestIsIntact(root, "bob", 2, 5);
+  }
+
+  /**
+   * The request holds nothing but its own clauses: the term clause, the
+   * filter with the given number of clauses, the first of which is the
+   * permission filter of the viewer, that has the given number of clauses, the
+   * workspace, the paging and the sort the search was given.
+   */
+  private void assertRequestIsIntact(JsonNode root, String userId, int permissionClauses, int filterClauses) {
+    assertEquals(0, root.path("from").asInt());
+    assertEquals(10, root.path("size").asInt());
+    assertEquals("ASC", root.path("sort").get(0).path("title.raw").path("order").asString());
+    JsonNode bool = root.path("query").path("bool");
+    assertEquals(Set.of("must", "filter"), fieldNames(bool));
+    assertEquals(Set.of("query_string"), fieldNames(bool.path("must")));
+    assertEquals(Set.of("fields", "query"), fieldNames(bool.path("must").path("query_string")));
+    JsonNode filters = bool.path("filter");
+    assertEquals(1, filters.size());
+    JsonNode musts = filters.get(0).path("bool").path("must");
+    assertEquals(filterClauses, musts.size());
+    JsonNode permissions = musts.get(0).path("bool").path("should");
+    assertEquals(permissionClauses, permissions.size());
+    assertEquals(userId, permissions.get(0).path("term").path("permissions").asString());
+    assertEquals(IdentityConstants.ANY, permissions.get(1).path("term").path("permissions").asString());
+    assertEquals(WORKSPACE,
+                 musts.get(musts.size() - 2).path("bool").path("should").get(0).path("term").path("workspace").asString());
+  }
+
+  private Set<String> fieldNames(JsonNode node) {
+    Set<String> names = new HashSet<>();
+    node.propertyNames().forEach(names::add);
+    return names;
+  }
+
+  /**
+   * Reads the path filter from the request, parsed with {@link #parseStrictly}.
+   * The path filter is the last clause of the query's filter, a should over one
+   * clause per folder and one for the files.
    */
   private JsonNode getPathFilterClauses(String query) {
-    JsonNode root = JsonMapper.builder().build().readTree(query);
+    JsonNode root = parseStrictly(query);
     JsonNode musts = root.path("query").path("bool").path("filter").get(0).path("bool").path("must");
     return musts.get(musts.size() - 1).path("bool").path("should");
   }
 
   private String getPrefixValue(JsonNode pathClauses, int index) {
     return pathClauses.get(index).path("prefix").path("path").path("value").asString();
+  }
+
+  private DocumentSearchServiceConnector newConnector() {
+    return new DocumentSearchServiceConnector(configurationManager, identityManager, client, getParams());
   }
 
   private InitParams getParams() {

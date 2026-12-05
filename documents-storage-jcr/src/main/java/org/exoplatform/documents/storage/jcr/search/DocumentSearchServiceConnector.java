@@ -47,6 +47,7 @@ import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
+import org.exoplatform.social.core.storage.impl.StorageUtils;
 import org.exoplatform.social.metadata.favorite.FavoriteService;
 
 public class DocumentSearchServiceConnector {
@@ -126,24 +127,48 @@ public class DocumentSearchServiceConnector {
 
   public static final String ASTERISK_STR      = "*";
 
-  private static final String          IMAGES                   =
-                                                  "\"image/bmp\",\"image/jpeg\",\"image/webp\",\"image/png\",\"image/gif\",\"image/avif\",\"image/tiff\"";
+  /**
+   * The file types a search is restricted to, by the name the clients send
+   * (upper case), and the mime types each stands for.
+   */
+  private static final Map<String, List<String>> FILE_TYPE_MIME_TYPES =
+                                                                      Map.of("IMAGES",
+                                                                             List.of("image/bmp",
+                                                                                     "image/jpeg",
+                                                                                     "image/webp",
+                                                                                     "image/png",
+                                                                                     "image/gif",
+                                                                                     "image/avif",
+                                                                                     "image/tiff"),
+                                                                             "SHEETS",
+                                                                             List.of("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                                                                     "application/vnd.oasis.opendocument.spreadsheet",
+                                                                                     "officedocument.spreadsheetml.sheet",
+                                                                                     "application/vnd.ms-excel",
+                                                                                     "text/csv"),
+                                                                             "PRESENTATIONS",
+                                                                             List.of("application/vnd.ms-powerpoint",
+                                                                                     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                                                                     "application/vnd.oasis.opendocument.presentation"),
+                                                                             "PDFS",
+                                                                             List.of("application/pdf"),
+                                                                             "ARCHIVES",
+                                                                             List.of("application/zip", "application/vnd.rar"),
+                                                                             "VIDEOS",
+                                                                             List.of("video/x-msvideo",
+                                                                                     "video/mp4",
+                                                                                     "video/mpeg",
+                                                                                     "video/ogg",
+                                                                                     "video/webm",
+                                                                                     "video/3gpp"),
+                                                                             "DOCUMENTS",
+                                                                             List.of("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                                                                     "application/msword",
+                                                                                     "application/rtf",
+                                                                                     "application/vnd.oasis.opendocument.text"));
 
-  private static final String          SHEETS                   =
-                                                  "\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\",\"application/vnd.oasis.opendocument.spreadsheet\",\"officedocument.spreadsheetml.sheet\",\"application/vnd.ms-excel\",\"text/csv\"";
-
-  private static final String          PRESENTATIONS            =
-                                                         "\"application/vnd.ms-powerpoint\",\"application/vnd.openxmlformats-officedocument.presentationml.presentation\",\"application/vnd.oasis.opendocument.presentation\"";
-
-  private static final String          PDFS                     = "\"application/pdf\"";
-
-  private static final String          ARCHIVES                 = "\"application/zip\",\"application/vnd.rar\"";
-
-  private static final String          VIDEOS                   =
-                                                  "\"video/x-msvideo\",\"video/mp4\",\"video/mpeg\",\"video/ogg\",\"video/webm\",\"video/3gpp\"";
-
-  private static final String          DOCUMENTS                =
-                                                     "\"application/vnd.openxmlformats-officedocument.wordprocessingml.document\",\"application/msword\",\"application/rtf\",\"application/vnd.oasis.opendocument.text\"";
+  /** The characters the search engine's regular expressions give a meaning to. */
+  private static final Pattern                    REGEXP_METACHARACTERS = Pattern.compile("[.?+*|{}\\[\\]()\"\\\\#@&<>~]");
 
   private final ConfigurationManager   configurationManager;
 
@@ -262,7 +287,7 @@ public class DocumentSearchServiceConnector {
 
   @SuppressWarnings("rawtypes")
   public String getFileContentAsText(String documentId) { // NOSONAR
-    String jsonResponse = this.client.sendRequest(SEARCH_DOCUMENT_BY_ID_PATTERN.formatted(documentId), this.index);
+    String jsonResponse = this.client.sendRequest(SEARCH_DOCUMENT_BY_ID_PATTERN.formatted(StorageUtils.escapeJsonValue(documentId)), this.index);
     JSONParser parser = new JSONParser();
     Map json;
     try {
@@ -354,20 +379,22 @@ public class DocumentSearchServiceConnector {
     String termQuery = buildTermQueryStatement(filter.getQuery(), BooleanUtils.isTrue(filter.isExtendedSearch()));
     String favoriteQuery = buildFavoriteQueryStatement(metadataFilters.get(FavoriteService.METADATA_TYPE.getName()));
     String categoryQuery = buildCategoryIdQueryStatement(filter);
-    return retrieveSearchQuery().replace("@term_query@", termQuery)
-                                .replace("@favorite_query@", favoriteQuery)
-                                .replace("@category_query@", categoryQuery)
-                                .replace("@permissions@", getPermissionFilter(userIdentity))
-                                .replace("@fileTypes_query@", getFileTypesQuery(filter))
-                                .replace("@size_query@", getSizeQuery(filter))
-                                .replace("@date_query@", getDatesQuery(filter))
-                                .replace("@path_filter@", buildPathFilter(folderPaths, filePaths))
-                                .replace("@workspace@", workspace)
-                                .replace("@size_agg@", getSizeAgg(getTotalSize))
-                                .replace("@sort_field@", sortField)
-                                .replace("@sort_direction@", sortDirection)
-                                .replace("@offset@", String.valueOf(offset))
-                                .replace("@limit@", getLimit(limit));
+    // Filled in one pass, so that no inserted value is scanned for placeholders again.
+    return StorageUtils.fillQueryTemplate(retrieveSearchQuery(),
+                                          Map.ofEntries(Map.entry("term_query", termQuery),
+                                                        Map.entry("favorite_query", favoriteQuery),
+                                                        Map.entry("category_query", categoryQuery),
+                                                        Map.entry("permissions", getPermissionFilter(userIdentity)),
+                                                        Map.entry("fileTypes_query", getFileTypesQuery(filter)),
+                                                        Map.entry("size_query", getSizeQuery(filter)),
+                                                        Map.entry("date_query", getDatesQuery(filter)),
+                                                        Map.entry("path_filter", buildPathFilter(folderPaths, filePaths)),
+                                                        Map.entry("workspace", workspace),
+                                                        Map.entry("size_agg", getSizeAgg(getTotalSize)),
+                                                        Map.entry("sort_field", sortField),
+                                                        Map.entry("sort_direction", sortDirection),
+                                                        Map.entry("offset", String.valueOf(offset)),
+                                                        Map.entry("limit", getLimit(limit))));
   }
 
   private String buildPathFilter(List<String> folderPaths, List<String> filePaths) {
@@ -435,12 +462,12 @@ public class DocumentSearchServiceConnector {
     if (CollectionUtils.isEmpty(types) && StringUtils.isNotEmpty(filter.getFileTypes())) {
       types = new ArrayList<>();
       for (String type : filter.getFileTypes().split(",")) {
-        try {
-          String fileType = this.getClass().getDeclaredField(type.toUpperCase()).get(0).toString();
-          fileType = fileType.replaceAll("^\"|\"$", "").toString();
-          types.add(fileType);
-        } catch (Exception e) {
-          LOG.warn("Cannot get list of mimeTypes related to type {}", type, e);
+        List<String> mimeTypes = FILE_TYPE_MIME_TYPES.get(type.toUpperCase(Locale.ROOT));
+        if (mimeTypes == null) {
+          // a name that is none of the file types adds no mime type: with no other, the search is not restricted by type
+          LOG.debug("Ignoring the unknown file type {}", type);
+        } else {
+          types.addAll(mimeTypes);
         }
       }
     }
@@ -451,7 +478,7 @@ public class DocumentSearchServiceConnector {
           "          {\n" +
           "           \"terms\":{\n" +
           "               \"fileType\":[\n" +
-          String.format("\"%s\"", StringUtils.join(types, "\",\"")) +
+          types.stream().map(type -> "\"" + StorageUtils.escapeJsonValue(type) + "\"").collect(Collectors.joining(",")) +
           "]\n" +
           "            }\n" +
           "         }\n" +
@@ -524,11 +551,13 @@ public class DocumentSearchServiceConnector {
   private String getPermissionFilter(org.exoplatform.services.security.Identity userIdentity) {
     StringBuilder permissionSB = new StringBuilder();
     Set<String> membershipSet = getUserMemberships(userIdentity);
+    String userId = StorageUtils.escapeJsonValue(userIdentity.getUserId());
     if (!membershipSet.isEmpty()) {
-      String memberships = StringUtils.join(membershipSet.toArray(new String[membershipSet.size()]), "|");
+      String memberships = StorageUtils.escapeJsonValue(StringUtils.join(membershipSet.toArray(new String[membershipSet.size()]),
+                                                                         "|"));
       permissionSB.append("{\n")
                   .append("  \"term\" : { \"permissions\" : \"")
-                  .append(userIdentity.getUserId())
+                  .append(userId)
                   .append("\" }\n")
                   .append("},\n")
                   .append("{\n")
@@ -544,7 +573,7 @@ public class DocumentSearchServiceConnector {
     } else {
       permissionSB.append("{\n")
                   .append("  \"term\" : { \"permissions\" : \"")
-                  .append(userIdentity.getUserId())
+                  .append(userId)
                   .append("\" }\n")
                   .append("},\n")
                   .append("{\n")
@@ -566,14 +595,23 @@ public class DocumentSearchServiceConnector {
     }
     Set<String> entries = new HashSet<>();
     for (MembershipEntry entry : userIdentity.getMemberships()) {
+      String group = quoteRegexp(entry.getGroup());
       if (entry.getMembershipType().equals(MembershipEntry.ANY_TYPE)) {
-        entries.add(entry.toString().replace("*", ".*"));
+        entries.add(".*:" + group);
       } else {
-        entries.add(entry.toString());
-        entries.add("*:" + entry.getGroup());
+        entries.add(quoteRegexp(entry.getMembershipType()) + ":" + group);
+        entries.add("*:" + group);
       }
     }
     return entries;
+  }
+
+  /**
+   * Escapes the characters of a membership type or of a group that a regular
+   * expression would read as its own syntax, so that it matches itself only.
+   */
+  private static String quoteRegexp(String value) {
+    return REGEXP_METACHARACTERS.matcher(value).replaceAll("\\\\$0");
   }
 
   protected Collection<DocumentFileSearchResult> buildResult(String jsonResponse) {
@@ -668,9 +706,14 @@ public class DocumentSearchServiceConnector {
     return (String) hitSource.get("title");
   }
 
+  /**
+   * Escapes the characters of the query syntax with one backslash each. The
+   * result is query text, not JSON: it is written into the request through
+   * {@link StorageUtils#escapeJsonValue(String)}.
+   */
   protected String escapeReservedCharacters(String query) {
     return StringUtils.isNotEmpty(query) ? query.replaceAll("[" + Pattern.quote("+-=&|><!(){}\\[\\]^\"*?:\\/") + "]",
-                                                            Matcher.quoteReplacement("\\\\") + "$0")
+                                                            Matcher.quoteReplacement("\\") + "$0")
                                          : query;
   }
 
@@ -703,9 +746,13 @@ public class DocumentSearchServiceConnector {
             inputSplittedValue.append(")");
           }
         }
-      return SEARCH_QUERY_TERM.replace(QUERY_TAG_TERM, inputSplittedValue.toString());
+      return SEARCH_QUERY_TERM.replace(QUERY_TAG_TERM, StorageUtils.escapeJsonValue(inputSplittedValue.toString()));
     }
-    return isEscapedReservedCharactersTerm && ! isEscapedQueryWithAndOperator ? EXTENDED_SEARCH_QUERY_TERM.replace("*", "\\\\*").replace(QUERY_TAG_TERM, term ) : EXTENDED_SEARCH_QUERY_TERM.replace(QUERY_TAG_TERM, escapedQueryWithAndOperator);
+    if (isEscapedReservedCharactersTerm && !isEscapedQueryWithAndOperator) {
+      // the template is JSON text: "\\*" is the escaped asterisk of the query
+      return EXTENDED_SEARCH_QUERY_TERM.replace("*", "\\\\*").replace(QUERY_TAG_TERM, StorageUtils.escapeJsonValue(term));
+    }
+    return EXTENDED_SEARCH_QUERY_TERM.replace(QUERY_TAG_TERM, StorageUtils.escapeJsonValue(escapedQueryWithAndOperator));
   }
 
   private String retrieveSearchQuery() {
@@ -781,19 +828,19 @@ public class DocumentSearchServiceConnector {
         Matcher nextMatcher = regex.matcher(queryParts.get(j));
         escapedQueryWithAndOperator.append(queryParts.get(i));
         if (matcher.find()){
-          escapedQueryWithAndOperator.append("\\\\* AND ");
+          escapedQueryWithAndOperator.append("\\* AND ");
         } else {
           escapedQueryWithAndOperator.append("* AND ");
         }
         if (nextMatcher.find()) {
-          escapedQueryWithAndOperator.append("\\\\*");
+          escapedQueryWithAndOperator.append("\\*");
         } else {
           escapedQueryWithAndOperator.append("*");
         }
         if (j == queryParts.size() - 1) {
           escapedQueryWithAndOperator.append(queryParts.get(j));
           if (nextMatcher.find()){
-            escapedQueryWithAndOperator.append("\\\\");
+            escapedQueryWithAndOperator.append("\\");
           }
         }
       }
@@ -810,7 +857,7 @@ public class DocumentSearchServiceConnector {
     for (char c : inputValue.toCharArray()) {
       if (!(Character.isLetterOrDigit(c) || !Character.isWhitespace(c))) {
         if ( j!=0 ) {
-          result.append("\\\\").append(c);
+          result.append("\\").append(c);
         } else if ( i==0 ) {
           result.append(c);
           j++;
