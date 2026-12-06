@@ -17,10 +17,12 @@
 package org.exoplatform.documents.mcp;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -32,7 +34,9 @@ import org.junit.Test;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
+import org.exoplatform.documents.model.FileNode;
 import org.exoplatform.documents.service.DocumentFileService;
+import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
@@ -151,6 +155,66 @@ public class DocumentSpaceScopeResolverTest {
     assertNull(resolver.spaceOf(NODE_ID.substring(1)));
     assertNull(resolver.spaceOf(NODE_ID.substring(1) + "g"));
     verify(documentFileService, never()).getDocumentSpaceGroupId(anyString());
+  }
+
+  /**
+   * Who may change a node in person: a user with the edit right on a node a
+   * user created; never on a node the platform created for the space
+   * (creator {@code __system}), without the right, for a shortcut or a node
+   * in no space's drive, a missing node, a blank user, an id that isn't a
+   * node id, or when a lookup fails (EXO-95280).
+   * The right is read with the person's own identity, never through the
+   * check that acts as the thread's user.
+   * Mutants: the creator check removed, the right not read, the right read
+   * for another user or as the thread's user, a failing lookup let through,
+   * the id check removed, the space check removed.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void onlyAUserWithTheEditRightChangesANodeAUserCreated() throws Exception {
+    Identity mary = new Identity("mary");
+    Identity john = new Identity("john");
+    when(documentFileService.getAclUserIdentity("mary")).thenReturn(mary);
+    when(documentFileService.getAclUserIdentity("john")).thenReturn(john);
+    FileNode file = new FileNode();
+    file.setId(NODE_ID);
+    file.setCreatorUserName("mary");
+    when(documentFileService.getDocumentById(NODE_ID)).thenReturn(file);
+    when(documentFileService.hasEditPermissionOnDocumentAsIdentity(NODE_ID, mary)).thenReturn(true);
+    when(documentFileService.hasEditPermissionOnDocumentAsIdentity(NODE_ID, john)).thenReturn(false);
+    // the check that acts as the thread's user would answer yes for anyone
+    when(documentFileService.hasEditPermissionOnDocument(eq(NODE_ID), any(Identity.class))).thenReturn(true);
+    Space space = new Space();
+    space.setId("12");
+    when(documentFileService.getDocumentSpaceGroupId(NODE_ID)).thenReturn("/spaces/team");
+    when(spaceService.getSpaceByGroupId("/spaces/team")).thenReturn(space);
+
+    assertTrue(resolver.canEdit(NODE_ID, "mary"));
+    assertFalse(resolver.canEdit(NODE_ID, "john"));
+    assertFalse(resolver.canEdit(NODE_ID, " "));
+    assertFalse(resolver.canEdit(NODE_ID, null));
+    assertFalse(resolver.canEdit(NODE_ID.toUpperCase(), "mary"));
+    assertFalse(resolver.canEdit(null, "mary"));
+
+    file.setCreatorUserName("__system");
+    assertFalse(resolver.canEdit(NODE_ID, "mary"));
+    file.setCreatorUserName("mary");
+
+    // a shortcut is read by id as its target, yet lies in no space's drive itself
+    when(documentFileService.getDocumentSpaceGroupId(NODE_ID)).thenReturn(null);
+    assertFalse(resolver.canEdit(NODE_ID, "mary"));
+    when(documentFileService.getDocumentSpaceGroupId(NODE_ID)).thenReturn("/spaces/team");
+
+    when(documentFileService.getDocumentById(NODE_ID)).thenReturn(null);
+    assertFalse(resolver.canEdit(NODE_ID, "mary"));
+
+    when(documentFileService.getDocumentById(NODE_ID)).thenThrow(new IllegalStateException("repository down"));
+    assertFalse(resolver.canEdit(NODE_ID, "mary"));
+    doReturn(file).when(documentFileService).getDocumentById(NODE_ID);
+    file.setCreatorUserName("mary");
+    when(documentFileService.getAclUserIdentity("mary")).thenThrow(new IllegalAccessException("no such user"));
+    assertFalse(resolver.canEdit(NODE_ID, "mary"));
   }
 
 }
