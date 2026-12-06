@@ -296,7 +296,7 @@ public class ArrivalRetryService {
       return removeRecords(nodeId, records.keySet()) ? NodeRetryResult.HANDLED : NodeRetryResult.LEFT_RECORDED;
     }
     Predicate<Map<String, List<String>>> keptBySpace = list -> getDocumentArrival().isKeptBySpace(list, node.space());
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(kept, keptBySpace);
+    ArrivalRetryPlan plan = ArrivalRecordFold.fold(kept, node.owner(), keptBySpace);
     Set<String> waited = getWaitedAncestors(nodeId, kept);
     Map<String, String> nearer = new HashMap<>();
     Set<String> landingFolderIds = getLandingFolderIds(kept);
@@ -590,7 +590,7 @@ public class ArrivalRetryService {
                                                                             repositoryService.getCurrentRepository());
       ExtendedNode stored = (ExtendedNode) session.getNodeByIdentifier(node.id());
       Map<String, List<String>> current = getDocumentSpaceGuard().getAccessList(stored);
-      if (!isSameList(current, plan.expectedList())) {
+      if (!ArrivalRecordFold.isSameList(current, plan.expectedList())) {
         if (plan.versionRestoresOnly()) {
           warnChangedList(node, current);
           return true;
@@ -911,23 +911,6 @@ public class ArrivalRetryService {
 
   private static boolean isAtOrBelow(String path, String root) {
     return root != null && (path.equals(root) || path.startsWith(root + "/"));
-  }
-
-  /**
-   * Compares two lists identity by identity, whatever the order of their
-   * permissions; null, a node with no list of its own, equals only null
-   */
-  private static boolean isSameList(Map<String, List<String>> first, Map<String, List<String>> second) {
-    return Objects.equals(asSets(first), asSets(second));
-  }
-
-  private static Map<String, Set<String>> asSets(Map<String, List<String>> list) {
-    if (list == null) {
-      return null; // NOSONAR a node with no list of its own is told apart from an empty list
-    }
-    Map<String, Set<String>> sets = new HashMap<>();
-    list.forEach((identity, permissions) -> sets.put(identity, new HashSet<>(permissions)));
-    return sets;
   }
 
   protected DocumentArrival getDocumentArrival() {

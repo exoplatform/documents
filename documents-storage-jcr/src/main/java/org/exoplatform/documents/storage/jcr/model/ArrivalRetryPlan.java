@@ -29,7 +29,8 @@ import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
  *
  * @param kind how the node is handled
  * @param startingList for {@link ArrivalRetryPlanKind#FOLD}, the list the
- *          first record started from
+ *          first record started from, or the list another writer left before
+ *          a later record
  * @param steps for {@link ArrivalRetryPlanKind#FOLD}, the rules the records
  *          apply, in their stamps' order
  * @param expectedList the list the node must still hold to be written: the one

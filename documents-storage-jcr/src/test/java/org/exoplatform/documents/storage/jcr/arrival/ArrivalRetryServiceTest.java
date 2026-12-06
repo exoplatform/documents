@@ -805,7 +805,7 @@ class ArrivalRetryServiceTest {
 
   @Test
   void testAVersionRestoreWithNoBeforeThenAnArrivalTakeTheOwnListAway() throws Exception {
-    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, ARRIVED));
     record("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));
     ExtendedNode node = node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
 
@@ -832,7 +832,7 @@ class ArrivalRetryServiceTest {
 
   @Test
   void testAVersionRestoreWithNoBeforeThenAnArrivalOnAChangedListGetTheCurrentListTest() throws Exception {
-    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, ARRIVED));
     record("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));
     node("n1", DRIVE, CHANGED, "/Groups/spaces/team/doc");
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, CHANGED));
@@ -898,7 +898,7 @@ class ArrivalRetryServiceTest {
    */
   @Test
   void testADropAlreadyDoneBeforeAnArrivalIsClearedWithNoWrite() throws Exception {
-    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, BROUGHT));
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, ARRIVED));
     record("n1:ARRIVAL:2", arrival("n1", ARRIVED, "folder"));
     node("n1", DRIVE, null, "/Groups/spaces/team/doc");
 
@@ -1443,7 +1443,7 @@ class ArrivalRetryServiceTest {
   @Test
   void testAFailureRecordedAfterTheSelectionIsFoldedAtTheNodesTurn() throws Exception {
     record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
-    recordedAfterSelection.put("n1:VERSION_RESTORE:2", versionRestore("n1", BEFORE, BROUGHT));
+    recordedAfterSelection.put("n1:VERSION_RESTORE:2", versionRestore("n1", ARRIVED, BROUGHT));
     node("n1", DRIVE, BROUGHT, "/Groups/spaces/team/doc");
     when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, BROUGHT));
 
@@ -1453,6 +1453,47 @@ class ArrivalRetryServiceTest {
     assertEquals(BROUGHT, request().expectedList());
     verify(recorder).remove("n1:ARRIVAL:1");
     verify(recorder).remove("n1:VERSION_RESTORE:2");
+  }
+
+  /**
+   * A list the creator saved through the drawer between a failed arrival and a
+   * failed version restore, giving the managers every right, is the one the
+   * retry starts from, 480367's rule applied: mary, whom the save took away,
+   * does not come back. Kills the fold started from the arrival's list.
+   */
+  @Test
+  void testAListSavedBetweenTwoFailuresIsWhatTheRetryStartsFrom() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", CHANGED, "folder"));
+    record("n1:VERSION_RESTORE:2", versionRestore("n1", SAVED, BROUGHT));
+    node("n1", DRIVE, BROUGHT, "/Groups/spaces/team/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, BROUGHT));
+
+    assertTrue(service.retryNode("n1"));
+
+    assertEquals(SAVED, request().startingList());
+    assertEquals(List.of(NodeArrivalStep.memberKeep()), request().steps());
+    assertEquals(BROUGHT, request().expectedList());
+  }
+
+  /**
+   * A restore whose merge waited took its creator's entry away after recording
+   * its list: a version restore found the list without it, which the retry
+   * reads as no change, the node's creator telling the entry apart. Kills the
+   * fold given no owner.
+   */
+  @Test
+  void testARestoreThatTookItsCreatorsEntryAwayIsNoChangeForTheRetry() throws Exception {
+    Map<String, List<String>> withoutCreator = Map.of("mary", List.of("read"));
+    record("n1:RESTORE:1", restore("n1", CHANGED, "landing", null));
+    record("n1:VERSION_RESTORE:2", versionRestore("n1", withoutCreator, BROUGHT));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("n1", DRIVE, BROUGHT, "/Groups/spaces/team/landing/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, BROUGHT));
+
+    assertTrue(service.retryNode("n1"));
+
+    assertEquals(CHANGED, request().startingList());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request().steps());
   }
 
   @Test

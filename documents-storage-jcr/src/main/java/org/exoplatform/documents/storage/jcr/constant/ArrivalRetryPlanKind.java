@@ -22,9 +22,9 @@ package org.exoplatform.documents.storage.jcr.constant;
 public enum ArrivalRetryPlanKind {
 
   /**
-   * The records are folded from the list the first of them started from, and
-   * the result written while the node's list is still the one the last failure
-   * left
+   * The records are folded from the list the first of them started from, or
+   * from the list another writer left before a later one, and the result
+   * written while the node's list is still the one the last failure left
    */
   FOLD,
 
