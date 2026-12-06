@@ -18,6 +18,7 @@ package org.exoplatform.documents.storage.jcr.bulkactions;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -79,6 +80,8 @@ class ActionThreadSessionTest {
 
   private BulkStorageActionService          bulkStorageActionService;
 
+  private UploadService                     uploadService;
+
   private SessionImpl                       ownSession;
 
   private MockedStatic<PortalContainer>     portalContainer;
@@ -92,6 +95,7 @@ class ActionThreadSessionTest {
     repositoryService = mock(RepositoryService.class);
     jcrDeleteFileStorage = mock(JCRDeleteFileStorage.class);
     bulkStorageActionService = mock(BulkStorageActionService.class);
+    uploadService = mock(UploadService.class);
     ownSession = mock(SessionImpl.class);
     doAnswer(invocation -> {
       loggedOut.set(true);
@@ -150,6 +154,18 @@ class ActionThreadSessionTest {
     assertEquals(ActionStatus.FAILED.name(), actionData.getStatus());
     verify(ownSession, times(1)).logout();
     verify(bulkStorageActionService).removeActionData(actionData);
+    verify(uploadService).removeUploadResource("1");
+  }
+
+  @Test
+  void theRequestLifecycleEndsWhenTheLogoutFails() throws Exception {
+    ActionData actionData = action(ActionType.DELETE);
+    doThrow(new IllegalStateException("down")).when(ownSession).logout();
+    ActionThread thread = deleteThread(actionData);
+
+    assertThrows(IllegalStateException.class, thread::run);
+
+    requestLifeCycle.verify(RequestLifeCycle::end);
   }
 
   @Test
@@ -179,7 +195,54 @@ class ActionThreadSessionTest {
     assertEquals(ActionStatus.FAILED.name(), actionData.getStatus());
     verify(ownSession, never()).logout();
     verify(bulkStorageActionService).removeActionData(actionData);
+    verify(uploadService).removeUploadResource("1");
     requestLifeCycle.verify(RequestLifeCycle::end);
+  }
+
+  @Test
+  void anImportThatCannotStartFreesItsPlaceWhateverItsUploadService() throws Exception {
+    ActionData actionData = action(ActionType.IMPORT_ZIP);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.openUserSession(repositoryService, identity))
+                    .thenThrow(new RepositoryException("down"));
+    ActionThread thread = new ActionThread(mock(DocumentFileStorage.class),
+                                           null,
+                                           bulkStorageActionService,
+                                           mock(ListenerService.class),
+                                           null,
+                                           actionData,
+                                           "parent-id",
+                                           null,
+                                           repositoryService,
+                                           null,
+                                           IDENTITY_ID);
+
+    thread.run();
+
+    assertEquals(ActionStatus.FAILED.name(), actionData.getStatus());
+    verify(bulkStorageActionService).removeActionData(actionData);
+  }
+
+  @Test
+  void anImportThatCannotStartRemovesItsUploadWhateverItsActionService() throws Exception {
+    ActionData actionData = action(ActionType.IMPORT_ZIP);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.openUserSession(repositoryService, identity))
+                    .thenThrow(new RepositoryException("down"));
+    ActionThread thread = new ActionThread(mock(DocumentFileStorage.class),
+                                           null,
+                                           null,
+                                           mock(ListenerService.class),
+                                           uploadService,
+                                           actionData,
+                                           "parent-id",
+                                           null,
+                                           repositoryService,
+                                           null,
+                                           IDENTITY_ID);
+
+    thread.run();
+
+    assertEquals(ActionStatus.FAILED.name(), actionData.getStatus());
+    verify(uploadService).removeUploadResource("1");
   }
 
   @Test
@@ -192,6 +255,7 @@ class ActionThreadSessionTest {
 
     assertEquals(ActionStatus.FAILED.name(), actionData.getStatus());
     verify(bulkStorageActionService, never()).removeActionData(actionData);
+    verify(uploadService, never()).removeUploadResource(any());
   }
 
   @Test
@@ -238,7 +302,7 @@ class ActionThreadSessionTest {
                             jcrDeleteFileStorage,
                             bulkStorageActionService,
                             mock(ListenerService.class),
-                            null,
+                            uploadService,
                             actionData,
                             null,
                             null,
@@ -252,7 +316,7 @@ class ActionThreadSessionTest {
                             null,
                             bulkStorageActionService,
                             mock(ListenerService.class),
-                            mock(UploadService.class),
+                            uploadService,
                             actionData,
                             parentId,
                             null,

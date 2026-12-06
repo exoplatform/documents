@@ -264,13 +264,16 @@ public class ActionThread implements Runnable {
       actionData.setStatus(ActionStatus.FAILED.name());
       brodcastEvent();
       // an import that could not open its session or read its folder never starts:
-      // it frees its place in the uploads limit
+      // it frees its upload and its place in the uploads limit
       releaseImport();
     } finally {
-      if (ownSession != null) {
-        ownSession.logout();
+      try {
+        if (ownSession != null) {
+          ownSession.logout();
+        }
+      } finally {
+        RequestLifeCycle.end();
       }
-      RequestLifeCycle.end();
     }
   }
 
@@ -286,8 +289,13 @@ public class ActionThread implements Runnable {
   }
 
   private void releaseImport() {
-    if (ActionType.IMPORT_ZIP.name().equals(actionData.getActionType()) && bulkStorageActionService != null) {
-      bulkStorageActionService.removeActionData(actionData);
+    if (ActionType.IMPORT_ZIP.name().equals(actionData.getActionType())) {
+      if (uploadService != null) {
+        uploadService.removeUploadResource(actionData.getActionId());
+      }
+      if (bulkStorageActionService != null) {
+        bulkStorageActionService.removeActionData(actionData);
+      }
     }
   }
 

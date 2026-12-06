@@ -37,6 +37,7 @@ import javax.ws.rs.DefaultValue;
 import javax.ws.rs.GET;
 import javax.ws.rs.HEAD;
 import javax.ws.rs.HeaderParam;
+import javax.ws.rs.HttpMethod;
 import javax.ws.rs.POST;
 import javax.ws.rs.PUT;
 import javax.ws.rs.Path;
@@ -1978,6 +1979,10 @@ public class DocumentFileRest implements ResourceContainer {
         }
         builder.lastModified(new Date(lastUpdated));
         builder.tag(eTag);
+        if (HttpMethod.HEAD.equals(request.getMethod())) {
+          // the runtime drops the entity of a HEAD response: the content is never read, nor closed
+          closeContent(file);
+        }
       } else {
         // not modified: no content is sent, and the one the storage opened is released
         closeContent(file);
