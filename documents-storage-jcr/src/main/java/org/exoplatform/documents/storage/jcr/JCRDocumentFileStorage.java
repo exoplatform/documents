@@ -74,6 +74,7 @@ import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
 import org.exoplatform.documents.storage.jcr.util.ContentSource;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.JCRSQLUtil;
+import org.exoplatform.documents.storage.jcr.util.NodeNameUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.documents.storage.jcr.util.SessionBoundInputStream;
 import org.exoplatform.documents.storage.jcr.util.Utils;
@@ -2581,12 +2582,13 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * @return the name the copy's node is added under: lower-cased for an
    *         in-place copy, then URL-decoded, then lower-cased for an
    *         {@code nt:folder}, so a percent-escape of an upper-case letter is
-   *         lower-cased too
+   *         lower-cased too, then {@code %25} for a name that is {@code %}
+   *         alone ({@link NodeNameUtil#appNodeName})
    * @throws UnsupportedEncodingException never, UTF-8 being supported
    */
   private static String addedName(String name, boolean inPlace, boolean folder) throws UnsupportedEncodingException {
     String decoded = URLDecoder.decode(inPlace ? name.toLowerCase() : name, "UTF-8");
-    return folder ? decoded.toLowerCase() : decoded;
+    return NodeNameUtil.appNodeName(folder ? decoded.toLowerCase() : decoded);
   }
 
   private void addProperties(Node oldNode, Node newNode, String title) throws RepositoryException {

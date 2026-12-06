@@ -36,7 +36,7 @@ class JCRSQLUtilTest {
 
   private static final String       DRIVE = "/Users/u___/us___/use___/user/Private";
 
-  /** Names a folder can carry, as stored: quotes, a percent sign or an underscore inside a name, accents, spaces, encoded brackets. */
+  /** Names a folder can carry, as stored. */
   private static final List<String> NAMES = List.of("it's",
                                                     "Bob's team's docs",
                                                     "a''b",
