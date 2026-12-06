@@ -25,6 +25,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
@@ -1091,6 +1092,14 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     return documentFileStorage.hasEditPermissions(nodeId, aclIdentity);
   }
 
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public boolean hasEditPermissionOnDocumentAsIdentity(String nodeId, org.exoplatform.services.security.Identity aclIdentity) {
+    return documentFileStorage.hasEditPermissionsAsIdentity(nodeId, aclIdentity);
+  }
+
   @Override
   public void importFiles(String ownerId,
                           String folderId,
@@ -1260,6 +1269,22 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     return documentFileStorage.getDocumentSpaceGroupId(documentId);
   }
 
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public String getTrashedDocumentSpaceGroupId(String documentId) {
+    return documentFileStorage.getTrashedDocumentSpaceGroupId(documentId);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public String getVersionDocumentId(String versionId) {
+    return documentFileStorage.getVersionDocumentId(versionId);
+  }
+
   @Override
   public String getDocumentPathInDrive(String documentId,
                                        long ownerId,
@@ -1276,6 +1301,23 @@ public class DocumentFileServiceImpl implements DocumentFileService {
                                                      long authenticatedUserId,
                                                      int limit) throws ObjectNotFoundException, IllegalAccessException {
     return documentFileStorage.findDocumentsByName(name, ownerId, getAclUserIdentity(authenticatedUserId), limit);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public List<DocumentNameMatch> findDocumentsByName(String name,
+                                                     Long ownerId,
+                                                     long authenticatedUserId,
+                                                     int limit,
+                                                     Predicate<String> keepDocumentId) throws ObjectNotFoundException,
+                                                                                        IllegalAccessException {
+    return documentFileStorage.findDocumentsByName(name,
+                                                   ownerId,
+                                                   getAclUserIdentity(authenticatedUserId),
+                                                   limit,
+                                                   keepDocumentId);
   }
 
   @Override

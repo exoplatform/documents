@@ -1466,6 +1466,59 @@ public class JCRDocumentFileStorageTest {
   }
 
   /**
+   * A search whose filter excludes shortcut targets searches the folder only:
+   * no shortcut under it is walked, so no file of another drive is searched
+   * and the engine pages the folder's own files (EXO-95282).
+   * Mutant: the exclusion ignored.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void aSearchExcludingShortcutTargetsWalksNoShortcut() throws Exception {
+    org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = mock(RepositoryEntry.class);
+    Session userSession = mock(Session.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity)).thenReturn(sessionProvider);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryEntry.getDefaultWorkspaceName()).thenReturn("collaboration");
+    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(userSession);
+    String spaceFolderPath = "/Groups/spaces/legal/Documents/Contracts";
+    Node spaceFolder = mock(Node.class);
+    when(spaceFolder.getPath()).thenReturn(spaceFolderPath);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "spaceFolderId")).thenReturn(spaceFolder);
+    Workspace workspace = mock(Workspace.class);
+    QueryManager queryManager = mock(QueryManager.class);
+    when(userSession.getWorkspace()).thenReturn(workspace);
+    when(workspace.getQueryManager()).thenReturn(queryManager);
+    // a walk, were one made, finds no shortcut: the test fails on the walk itself
+    QueryImpl symlinksQuery = mock(QueryImpl.class);
+    QueryResult noSymlinkResult = mock(QueryResult.class);
+    when(queryManager.createQuery(anyString(), anyString())).thenReturn(symlinksQuery);
+    when(symlinksQuery.execute()).thenReturn(noSymlinkResult);
+    when(noSymlinkResult.getNodes()).thenReturn(mock(NodeIterator.class));
+
+    DocumentTimelineFilter filter = new DocumentTimelineFilter();
+    filter.setQuery("hello");
+    filter.setParentFolderId("spaceFolderId");
+    filter.setExcludeShortcutTargets(true);
+    jcrDocumentFileStorage.search(filter, identity, 0, 10);
+
+    verify(queryManager, never()).createQuery(anyString(), anyString());
+    verify(documentSearchServiceConnector).search(identity,
+                                                  "collaboration",
+                                                  List.of(spaceFolderPath),
+                                                  List.of(),
+                                                  filter,
+                                                  0,
+                                                  10,
+                                                  "_score",
+                                                  "DESC");
+  }
+
+  /**
    * The Documents app's timeline view searches the owner's drive when a query
    * is typed: the file a shortcut of that drive points to, which stays in its
    * owner's drive, is searched too.
@@ -3362,6 +3415,41 @@ public class JCRDocumentFileStorageTest {
     return systemSessionProvider;
   }
 
+  /**
+   * The edit right asked for an identity is read in a session of that
+   * identity, never in the session of the current thread's user, and the
+   * session is closed; a node the identity can't read, a node it can't edit,
+   * a missing identity and a failing check answer false (EXO-95282).
+   * Mutants: the session taken from getUserSessionProvider, the session left
+   * open, the edit right not read, a failing check let through.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void anIdentitysEditRightIsReadInASessionOfThatIdentity() throws Exception {
+    JCR_DOCUMENTS_UTIL.clearInvocations();
+    org.exoplatform.services.security.Identity mary = new org.exoplatform.services.security.Identity("mary");
+    Session marySession = mock(Session.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.openUserSession(repositoryService, mary)).thenReturn(marySession);
+    Node editable = mock(Node.class);
+    Node readOnly = mock(Node.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(marySession, "editable")).thenReturn(editable);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(marySession, "readOnly")).thenReturn(readOnly);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.hasEditPermission(marySession, editable)).thenReturn(true);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.hasEditPermission(marySession, readOnly)).thenReturn(false);
+
+    assertTrue(jcrDocumentFileStorage.hasEditPermissionsAsIdentity("editable", mary));
+    assertFalse(jcrDocumentFileStorage.hasEditPermissionsAsIdentity("readOnly", mary));
+    assertFalse(jcrDocumentFileStorage.hasEditPermissionsAsIdentity("unreadable", mary));
+    verify(marySession, times(3)).logout();
+    JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.getUserSessionProvider(any(), any()), never());
+
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(marySession, "failing"))
+                      .thenThrow(new IllegalStateException("repository down"));
+    assertFalse(jcrDocumentFileStorage.hasEditPermissionsAsIdentity("failing", mary));
+    assertFalse(jcrDocumentFileStorage.hasEditPermissionsAsIdentity("editable", null));
+  }
+
   @Test
   public void downloadFolder() throws Exception {
     org.exoplatform.services.security.Identity identity = new org.exoplatform.services.security.Identity("mary");
@@ -3920,6 +4008,121 @@ public class JCRDocumentFileStorageTest {
   }
 
   private SessionProvider sessionProviderOfSpaceGroupId;
+
+  /**
+   * A node moved to the trash tells the space it was deleted from, read from
+   * its original location as the system; a node with no original location (not
+   * in the trash, or restored since), a node outside the trash that still
+   * carries one, a shortcut, a share link, a node trashed from a personal
+   * drive, a missing node and a failing repository tell none, and the session
+   * is closed each time (EXO-95280).
+   * Mutants: the original location not read (the current path read instead);
+   * the location check removed; the trash check removed; the shortcut checks
+   * removed; a failure let through; the session left open.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void trashedDocumentSpaceGroupIdIsTheSpaceItWasDeletedFrom() throws Exception {
+    Session session = systemSessionForSpaceGroupId();
+    TrashStorage trashStorage = mock(TrashStorage.class);
+    when(trashStorage.isInTrash(any())).thenAnswer(invocation -> ((Node) invocation.getArgument(0)).getPath()
+                                                                                                    .startsWith("/Trash/"));
+    JCRDocumentFileStorage storage = new JCRDocumentFileStorage(nodeHierarchyCreator,
+                                                                repositoryService,
+                                                                documentSearchServiceConnector,
+                                                                identityManager,
+                                                                spaceService,
+                                                                listenerService,
+                                                                uploadService,
+                                                                identityRegistry,
+                                                                activityManager,
+                                                                bulkStorageActionService,
+                                                                documentService,
+                                                                trashStorage);
+    Node trashed = trashedNode("/Groups/spaces/team/Documents/reports/q3.txt");
+    Node personal = trashedNode("/Users/j___/jo___/john/Private/Documents/a");
+    Node notTrashed = mock(Node.class);
+    when(notTrashed.getPath()).thenReturn("/Groups/spaces/team/Documents/q3.txt");
+    Node staleLocation = trashedNode("/Groups/spaces/team/Documents/reports/q3.txt");
+    when(staleLocation.getPath()).thenReturn("/Groups/spaces/other/Documents/q3.txt");
+    Node shortcut = trashedNode("/Groups/spaces/team/Documents/Shared/q3.txt");
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    Node link = trashedNode("/Groups/spaces/team/Documents/links/q3.txt");
+    when(link.isNodeType(NodeTypeConstants.TAXONOMY_LINK)).thenReturn(true);
+    Node failing = mock(Node.class);
+    when(failing.hasProperty(NodeTypeConstants.RESTORE_PATH)).thenThrow(new RepositoryException("down"));
+    JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "trashed")).thenReturn(trashed);
+    JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "personal")).thenReturn(personal);
+    JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "notTrashed")).thenReturn(notTrashed);
+    JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "staleLocation")).thenReturn(staleLocation);
+    JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "shortcut")).thenReturn(shortcut);
+    JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "link")).thenReturn(link);
+    JCR_DOCUMENTS_UTIL.when(() -> getNodeByIdentifier(session, "failing")).thenReturn(failing);
+
+    assertEquals("/spaces/team", storage.getTrashedDocumentSpaceGroupId("trashed"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("personal"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("notTrashed"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("staleLocation"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("shortcut"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("link"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("missing"));
+    assertNull(storage.getTrashedDocumentSpaceGroupId("failing"));
+    verify(sessionProviderOfSpaceGroupId, times(8)).close();
+  }
+
+  /**
+   * A version tells the file it is a copy of, read as the system from its
+   * frozen node; a node that isn't a version, a missing node, a blank id, a
+   * version with no file id and a failing repository tell none, and the
+   * session is closed each time it was opened (EXO-95280). The version is
+   * looked up by its UUID, as {@code restoreVersion} looks it up.
+   * Mutants: the frozen node check removed; the version's own id returned; a
+   * failure let through; the session left open.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void versionDocumentIdIsTheFileTheVersionCopies() throws Exception {
+    Session session = systemSessionForSpaceGroupId();
+    Node version = mock(Node.class);
+    Node frozen = mock(Node.class);
+    when(version.hasNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(true);
+    when(version.getNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(frozen);
+    UTILS.when(() -> Utils.getStringProperty(frozen, NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn("file-1");
+    Node file = mock(Node.class);
+    Node emptyVersion = mock(Node.class);
+    Node emptyFrozen = mock(Node.class);
+    when(emptyVersion.hasNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(true);
+    when(emptyVersion.getNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(emptyFrozen);
+    UTILS.when(() -> Utils.getStringProperty(emptyFrozen, NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn(" ");
+    Node failing = mock(Node.class);
+    when(failing.hasNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenThrow(new RepositoryException("down"));
+    when(session.getNodeByUUID("version-1")).thenReturn(version);
+    when(session.getNodeByUUID("file-1")).thenReturn(file);
+    when(session.getNodeByUUID("version-2")).thenReturn(emptyVersion);
+    when(session.getNodeByUUID("failing")).thenReturn(failing);
+    when(session.getNodeByUUID("missing")).thenThrow(new ItemNotFoundException("missing"));
+
+    assertEquals("file-1", jcrDocumentFileStorage.getVersionDocumentId("version-1"));
+    assertNull(jcrDocumentFileStorage.getVersionDocumentId("file-1"));
+    assertNull(jcrDocumentFileStorage.getVersionDocumentId("version-2"));
+    assertNull(jcrDocumentFileStorage.getVersionDocumentId("missing"));
+    assertNull(jcrDocumentFileStorage.getVersionDocumentId("failing"));
+    verify(sessionProviderOfSpaceGroupId, times(5)).close();
+    assertNull(jcrDocumentFileStorage.getVersionDocumentId(" "));
+    verify(sessionProviderOfSpaceGroupId, times(5)).close();
+  }
+
+  private Node trashedNode(String originalPath) throws Exception {
+    Node node = mock(Node.class);
+    Property restorePath = mock(Property.class);
+    when(node.getPath()).thenReturn("/Trash/q3.txt");
+    when(node.hasProperty(NodeTypeConstants.RESTORE_PATH)).thenReturn(true);
+    when(node.getProperty(NodeTypeConstants.RESTORE_PATH)).thenReturn(restorePath);
+    when(restorePath.getString()).thenReturn(originalPath);
+    return node;
+  }
 
   /**
    * @return the system session the space group id is read with
@@ -7430,6 +7633,46 @@ public class JCRDocumentFileStorageTest {
     assertEquals("/a", matches.get(0).folderPath());
     // a row past the limit is never read as a document
     JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "c"), never());
+  }
+
+  /**
+   * A document the caller refuses takes no place in the limit: the next rows
+   * are read in its place, so the limit counts the kept matches, and the
+   * caller is asked once per document, a refused document reached again
+   * through a shortcut included (EXO-95282). Mutants: the refused match kept;
+   * the refusal applied after the limit; the refused documents not
+   * remembered.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void findDocumentsByNameSkipsARefusedDocumentBeforeTheLimit() throws Exception {
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("john");
+    Session userSession = nameLookupSession(aclIdentity);
+    ExtendedNode third = nameLookupFolder(userSession, "/Groups/spaces/f2_support/Documents/c/workflow", "c", aclIdentity);
+    ExtendedNode first = nameLookupFolder(userSession, "/Groups/spaces/f2_support/Documents/a/workflow", "a", aclIdentity);
+    ExtendedNode second = nameLookupFolder(userSession, "/Groups/spaces/f2_support/Documents/b/workflow", "b", aclIdentity);
+    // a second row of the refused document, between its own row and the next document's
+    ExtendedNode shortcut = mock(ExtendedNode.class);
+    when(shortcut.getPath()).thenReturn("/Groups/spaces/f2_support/Documents/a2/workflow");
+    when(shortcut.getIdentifier()).thenReturn("shortcut");
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    when(shortcut.getSession()).thenReturn(userSession);
+    Property targetId = mock(Property.class);
+    when(targetId.getString()).thenReturn("a");
+    when(shortcut.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(targetId);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "shortcut")).thenReturn(shortcut);
+    nameLookupRows(userSession, third, first, shortcut, second);
+    nameLookupSpace("f2_support", "f2_support", 200L);
+    List<String> asked = new ArrayList<>();
+
+    List<DocumentNameMatch> matches = jcrDocumentFileStorage.findDocumentsByName("workflow", null, aclIdentity, 2, documentId -> {
+      asked.add(documentId);
+      return !"a".equals(documentId);
+    });
+
+    assertEquals(List.of("b", "c"), matches.stream().map(match -> match.document().getId()).toList());
+    assertEquals(List.of("a", "b", "c"), asked);
   }
 
   /**

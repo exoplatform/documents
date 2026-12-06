@@ -203,7 +203,9 @@ public class DocumentToolDefinitionsTest {
             // the name lookup's first text (EXO-95137)
             "d2f7cb52b8ca1620446925ac96cf831d92e8ee0563a9cdff62ba2710083cac44",
             // the name lookup with its text search only, before the other add-ons' data (EXO-95443)
-            "8d6306652b20b0c79a9b10b82ca24e8f1f468ab32c776c02afbb3d107dc23480")
+            "8d6306652b20b0c79a9b10b82ca24e8f1f468ab32c776c02afbb3d107dc23480",
+            // the name lookup with the other add-ons' data, before the space scope's sentence (EXO-95282)
+            "d79714dadb08a5ce4e37986bc197db76cde209a54d7c3567c2fd4d2885eb5cdc")
         .forEach(digest -> assertTrue(digest + " not in " + replaced, replaced.contains(digest)));
     Map<String, Object> current = new TreeMap<>();
     current.put("description", description);

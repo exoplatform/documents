@@ -64,11 +64,27 @@ import tools.jackson.databind.json.JsonMapper;
  * checks is in the same space, a new version from inline content only, and
  * the node's visibility (which may also mark some of a folder's direct
  * children, all in the same space).
+ * <p>
+ * A digital worker (EXO-95280, EXO-95282) also
+ * searches its space's documents, reads a folder tree of its space, and
+ * trashes, restores from the trash, restores a version of, shares with a
+ * member and publicly links a node of its space: the search's space is the
+ * call's, filled by the scope; the tree is pruned to the space's drive, a
+ * share goes to the space's members only, both checked by
+ * {@code DocumentMcpTool}; a trashed node is placed by the space it was
+ * deleted from ({@link TrashedDocumentSpaceScopeResolver}), a version by its
+ * file's ({@link DocumentVersionSpaceScopeResolver}); and trashing, sharing
+ * and linking need an asker who could do it in person ({@code editor}).
  */
 public class DocumentToolDefinitionSpaceScopeTest {
 
   /** The role each space-scoped write declares in {@code space_role}. */
   private static final Map<String, String> SPACE_ROLES = Map.ofEntries(Map.entry("add_document_version", "redactor"),
+                                                                       Map.entry("create_public_link", "editor"),
+                                                                       Map.entry("delete_document", "editor"),
+                                                                       Map.entry("restore_document_version", "editor"),
+                                                                       Map.entry("share_document", "editor"),
+                                                                       Map.entry("undo_delete_document", "manager"),
                                                                        Map.entry("copy_document", "redactor"),
                                                                        Map.entry("create_document", "redactor"),
                                                                        Map.entry("create_document_from_template", "redactor"),
@@ -81,6 +97,8 @@ public class DocumentToolDefinitionSpaceScopeTest {
                                                                        Map.entry("update_document_description", "redactor"));
 
   private static final String      ROOT_BY_SPACE  = "get_root_folder_by_space";
+
+  private static final String      SEARCH         = "search_documents";
 
   private static final String      NODE_ID        = "be0688cd7f00010134384ab7e1b15a48";
 
@@ -103,6 +121,7 @@ public class DocumentToolDefinitionSpaceScopeTest {
                                                                       Map.entry("get_document_permissions", List.of("document_id")),
                                                                       Map.entry("get_document_access", List.of("document_id")),
                                                                       Map.entry("get_documents_by_folder_id", List.of("folder_id", "files_only", "folders_only", "offset", "limit")),
+                                                                      Map.entry("get_folder_tree", List.of("folder_id", "with_children")),
                                                                       Map.entry("list_folder_children", List.of("folder_id", "offset", "limit", "updated_since")));
 
   /**
@@ -152,44 +171,52 @@ public class DocumentToolDefinitionSpaceScopeTest {
                                                                            List.of("url", "attachment_object_type", "attachment_object_id", "upload_id"));
 
   /**
+   * The writes the space scope covers: the resolver, the object
+   * argument, then the accepted arguments. Trashing a node also trashes its
+   * shortcuts and shares in other places, as the Documents application does;
+   * a share's recipient {@code DocumentMcpTool} checks is a member of the
+   * space.
+   */
+  private static final Map<String, List<String>> RULED_WRITES =
+                                                               Map.of("delete_document",
+                                                                      List.of(DocumentSpaceScopeResolver.NAME, "document_id"),
+                                                                      "undo_delete_document",
+                                                                      List.of(TrashedDocumentSpaceScopeResolver.NAME, "document_id"),
+                                                                      "restore_document_version",
+                                                                      List.of(DocumentVersionSpaceScopeResolver.NAME, "version_id"),
+                                                                      "share_document",
+                                                                      List.of(DocumentSpaceScopeResolver.NAME, "document_id", "username", "notify"),
+                                                                      "create_public_link",
+                                                                      List.of(DocumentSpaceScopeResolver.NAME,
+                                                                              "document_id",
+                                                                              "password",
+                                                                              "expiration_date"));
+
+  /**
    * Tools that must stay refused under a space scope, and why:
    * <ul>
-   * <li>they search, size or list across spaces and the user's own drive:
-   * {@code get_root_folder_for_user}, {@code search_documents},
-   * {@code get_documents_size};</li>
+   * <li>they size or list across spaces and the user's own drive:
+   * {@code get_root_folder_for_user}, {@code get_documents_size};</li>
    * <li>{@code get_folder_breadcrumb} replaces an ancestor by a node taken
    * from a navigation history that clients feed with any symlink id under any
    * owner id, so it may name the folders of another space;</li>
-   * <li>{@code get_folder_tree} walks the folders a shortcut stands for, down
-   * to their children, with its default {@code with_children};</li>
    * <li>they name a node and something else, or leave the node's space:
-   * {@code share_document}, {@code create_public_link},
-   * {@code attach_document_to_content}, {@code update_version_summary} and
-   * {@code restore_document_version} (a version id of any node),
+   * {@code attach_document_to_content}, {@code update_version_summary},
    * {@code upload_document} (a url or a chat attachment);</li>
    * <li>the upload in pieces, as {@code upload_document}: its pieces name an
    * upload, not a node, so no space can be checked on them
    * ({@code start_document_upload}, {@code append_document_upload_chunk});</li>
-   * <li>{@code delete_document} trashes the node and removes the shortcuts
-   * and shares of it that lie in other places, {@code undo_delete_document}
-   * names a node of the trash, and the favorites belong to the user.</li>
+   * <li>the favorites belong to the user.</li>
    * </ul>
    */
   private static final Set<String> REFUSED = Set.of("get_root_folder_for_user",
                                                     "attach_document_to_content",
-                                                    "search_documents",
-                                                    "get_folder_tree",
                                                     "get_folder_breadcrumb",
                                                     "get_documents_size",
                                                     "upload_document",
                                                     "start_document_upload",
                                                     "append_document_upload_chunk",
-                                                    "delete_document",
-                                                    "undo_delete_document",
-                                                    "restore_document_version",
                                                     "update_version_summary",
-                                                    "create_public_link",
-                                                    "share_document",
                                                     "favorite_document",
                                                     "unfavorite_document");
 
@@ -209,7 +236,9 @@ public class DocumentToolDefinitionSpaceScopeTest {
     Set<String> expected = new HashSet<>(READS.keySet());
     expected.addAll(WRITES.keySet());
     expected.addAll(SECOND_NODE_WRITES.keySet());
+    expected.addAll(RULED_WRITES.keySet());
     expected.add(ROOT_BY_SPACE);
+    expected.add(SEARCH);
     assertEquals(expected, declared);
     Set<String> others = all.keySet().stream().filter(name -> !declared.contains(name)).collect(Collectors.toSet());
     assertEquals(REFUSED, others);
@@ -222,6 +251,29 @@ public class DocumentToolDefinitionSpaceScopeTest {
     assertTrue(root.isUseScopeWhenAbsent());
     assertTrue(root.getAllowedArgs() == null || root.getAllowedArgs().isEmpty());
     assertTrue(root.getFalseOnlyArgs() == null || root.getFalseOnlyArgs().isEmpty());
+
+    SpaceScopeDeclaration search = all.get(SEARCH).getSpaceScope();
+    assertTrue(McpToolSpaceScopeService.isReadTool(all.get(SEARCH)));
+    assertTrue(search.isWellFormedFor(false));
+    assertTrue(search.isSpaceKind());
+    assertEquals("space_id", search.getSpaceArg());
+    assertTrue(search.isUseScopeWhenAbsent());
+    assertEquals(List.of("query", "name", "updated_since", "parent_folder_id", "offset", "limit"), search.getAllowedArgs());
+    assertEquals(List.of("is_favorites"), search.getFalseOnlyArgs());
+
+    RULED_WRITES.forEach((name, args) -> {
+      SimpleToolDefinition tool = all.get(name);
+      SpaceScopeDeclaration scope = tool.getSpaceScope();
+      assertTrue(name, tool.isRequireApproval());
+      assertFalse(name, McpToolSpaceScopeService.isReadTool(tool));
+      assertTrue(name, scope.isWellFormedFor(true));
+      assertTrue(name, scope.isObjectKind());
+      assertEquals(name, "hex32", scope.getIdFormat());
+      assertEquals(name, args.get(0), scope.getResolver());
+      assertEquals(name, args.get(1), scope.getObjectArg());
+      assertEquals(name, args.subList(2, args.size()), scope.getAllowedArgs() == null ? List.of() : scope.getAllowedArgs());
+      assertTrue(name, scope.getFalseOnlyArgs() == null || scope.getFalseOnlyArgs().isEmpty());
+    });
 
     READS.forEach((name, args) -> assertObjectDeclaration(all.get(name), name, args, false));
     WRITES.forEach((name, args) -> assertObjectDeclaration(all.get(name), name, args, true));
@@ -362,6 +414,115 @@ public class DocumentToolDefinitionSpaceScopeTest {
   }
 
   /**
+   * Through the real space scope service, a search limited to a space runs
+   * in that space: an absent space is filled with the call's, the call's own
+   * id and the declared arguments pass, and another space's id, a space name
+   * and a favourites-only search are refused before the tool runs. A parent
+   * folder passes the scope and {@code DocumentMcpTool} checks it is in the
+   * space (EXO-95282).
+   * Mutants: the declaration dropped, its {@code when_absent} dropped,
+   * {@code space_name} or {@code is_favorites} accepted.
+   */
+  @Test
+  public void aSearchLimitedToASpaceSearchesThatSpace() {
+    SimpleToolDefinition search = shippedTools().get(SEARCH);
+    McpToolSpaceScopeService service = new McpToolSpaceScopeService(providerOf(resolver()));
+    ActingIdentity reader = ActingIdentity.agent("agent-docs", "DOCS", Origin.MENTION, SPACE_ID);
+    JsonMapper mapper = JsonMapper.builder().build();
+
+    for (String input : List.of("{\"query\":\"budget\"}",
+                                "{\"name\":\"budget.pdf\"}",
+                                "{\"query\":\"budget\",\"space_id\":12,\"offset\":0,\"limit\":5,\"is_favorites\":false}",
+                                "{\"updated_since\":\"2026-12-01\",\"parent_folder_id\":\"%s\"}".formatted(NODE_ID))) {
+      JsonNode sent = mapper.readTree(service.enforce(SEARCH, search, input, reader));
+      assertEquals(input, 12L, sent.path("space_id").asLong());
+    }
+    for (String input : List.of("{\"query\":\"budget\",\"space_id\":13}",
+                                "{\"query\":\"budget\",\"space_name\":\"Legal\"}",
+                                "{\"query\":\"budget\",\"is_favorites\":true}",
+                                "{\"query\":\"budget\",\"username\":\"mary\"}")) {
+      assertThrows(input, SpaceScopeRefusedException.class, () -> service.enforce(SEARCH, search, input, reader));
+    }
+  }
+
+  /**
+   * Through the real space scope service and the shipped definitions, the
+   * writes the PO's ruling scopes run as an approved proposal for a node of
+   * the call's space, with the arguments they accept, each through its own
+   * resolver, and are refused for a node of another space, without a node,
+   * for a node no resolver places, outside a proposal, and with an argument
+   * they don't accept: a space recipient for a share, the call's own space
+   * included (EXO-95280, EXO-95282).
+   * Mutants: a declaration dropped, its resolver or object argument changed,
+   * or {@code space_id} / {@code space_name} accepted by the share.
+   */
+  @Test
+  public void theRuledWritesReachTheNodesOfTheSpaceOnly() {
+    Map<String, SimpleToolDefinition> all = shippedTools();
+    for (String name : RULED_WRITES.keySet()) {
+      List<String> args = RULED_WRITES.get(name);
+      // only the resolver the tool names places the nodes: the others answer no space
+      SpaceScopeResolver named = resolver(args.get(0));
+      List<SpaceScopeResolver> others = new java.util.ArrayList<>();
+      for (String resolverName : List.of(DocumentSpaceScopeResolver.NAME,
+                                         TrashedDocumentSpaceScopeResolver.NAME,
+                                         DocumentVersionSpaceScopeResolver.NAME)) {
+        if (!resolverName.equals(args.get(0))) {
+          SpaceScopeResolver other = mock(SpaceScopeResolver.class);
+          when(other.getName()).thenReturn(resolverName);
+          others.add(other);
+        }
+      }
+      McpToolSpaceScopeService service = new McpToolSpaceScopeService(providerOf(named, others.get(0), others.get(1)));
+      ActingIdentity reader = ActingIdentity.agent("agent-docs", "DOCS", Origin.MENTION, SPACE_ID);
+      ActingIdentity proposal = ActingIdentity.agent("agent-docs", "DOCS", Origin.PROPOSAL, SPACE_ID);
+      Map<String, String> values = Map.of("username", "\"mary\"",
+                                          "notify", "false",
+                                          "password", "\"Long-enough-9\"",
+                                          "expiration_date", "1893456000000");
+      SimpleToolDefinition tool = all.get(name);
+      String idArg = args.get(1);
+      StringBuilder rest = new StringBuilder();
+      args.subList(2, args.size()).forEach(arg -> rest.append(",\"").append(arg).append("\":").append(values.get(arg)));
+      String inSpace = "{\"%s\":\"%s\"%s}".formatted(idArg, NODE_ID, rest);
+      assertEquals(name, inSpace, service.enforce(name, tool, inSpace, proposal));
+      assertThrows(name, SpaceScopeRefusedException.class, () -> service.enforce(name, tool, inSpace, reader));
+      String otherSpace = "{\"%s\":\"%s\"%s}".formatted(idArg, OTHER_NODE_ID, rest);
+      assertThrows(name, SpaceScopeRefusedException.class, () -> service.enforce(name, tool, otherSpace, proposal));
+      assertThrows(name, SpaceScopeRefusedException.class, () -> service.enforce(name, tool, "{}", proposal));
+      String unknown = "{\"%s\":\"%s\"}".formatted(idArg, "00000000000000000000000000000002");
+      assertThrows(name, SpaceScopeRefusedException.class, () -> service.enforce(name, tool, unknown, proposal));
+      if ("share_document".equals(name)) {
+        for (String recipient : List.of("\"space_id\":12", "\"space_id\":13", "\"space_name\":\"Legal\"")) {
+          String input = "{\"document_id\":\"%s\",%s}".formatted(NODE_ID, recipient);
+          assertThrows(input, SpaceScopeRefusedException.class, () -> service.enforce(name, tool, input, proposal));
+        }
+      } else {
+        String withUser = "{\"%s\":\"%s\",\"username\":\"mary\",\"space_id\":12}".formatted(idArg, NODE_ID);
+        assertThrows(name, SpaceScopeRefusedException.class, () -> service.enforce(name, tool, withUser, proposal));
+      }
+    }
+  }
+
+  /**
+   * The resolvers the ruled writes name are beans of the profile the
+   * document tools live in, named as the definitions call them.
+   * Mutants: a resolver's name changed, its {@code @Service} or
+   * {@code @Profile} removed.
+   */
+  @Test
+  public void theResolversTheRuledWritesNameAreWired() {
+    assertEquals("trashed_document", TrashedDocumentSpaceScopeResolver.NAME);
+    assertEquals("document_version", DocumentVersionSpaceScopeResolver.NAME);
+    for (Class<?> type : List.of(TrashedDocumentSpaceScopeResolver.class, DocumentVersionSpaceScopeResolver.class)) {
+      assertTrue(type.getName(), type.isAnnotationPresent(org.springframework.stereotype.Service.class));
+      assertEquals(type.getName(),
+                   DocumentMcpTool.class.getAnnotation(org.springframework.context.annotation.Profile.class).value()[0],
+                   type.getAnnotation(org.springframework.context.annotation.Profile.class).value()[0]);
+    }
+  }
+
+  /**
    * Checks one declared tool against the real service.
    *
    * @param service the real space scope service
@@ -436,8 +597,17 @@ public class DocumentToolDefinitionSpaceScopeTest {
    *         {@code OTHER_NODE_ID} in another one
    */
   private static SpaceScopeResolver resolver() {
+    return resolver(DocumentSpaceScopeResolver.NAME);
+  }
+
+  /**
+   * @param name the resolver's name
+   * @return a resolver of that name putting {@code NODE_ID} in the call's
+   *         space and {@code OTHER_NODE_ID} in another one
+   */
+  private static SpaceScopeResolver resolver(String name) {
     SpaceScopeResolver resolver = mock(SpaceScopeResolver.class);
-    when(resolver.getName()).thenReturn(DocumentSpaceScopeResolver.NAME);
+    when(resolver.getName()).thenReturn(name);
     when(resolver.spaceOf(NODE_ID)).thenReturn(SPACE_ID);
     when(resolver.spaceOf(OTHER_NODE_ID)).thenReturn(13L);
     return resolver;
@@ -448,9 +618,9 @@ public class DocumentToolDefinitionSpaceScopeTest {
    * @return the provider of the contributed resolvers
    */
   @SuppressWarnings("unchecked")
-  private static ObjectProvider<SpaceScopeResolver> providerOf(SpaceScopeResolver resolver) {
+  private static ObjectProvider<SpaceScopeResolver> providerOf(SpaceScopeResolver... resolvers) {
     ObjectProvider<SpaceScopeResolver> provider = mock(ObjectProvider.class);
-    when(provider.orderedStream()).thenAnswer(invocation -> java.util.stream.Stream.of(resolver));
+    when(provider.orderedStream()).thenAnswer(invocation -> java.util.stream.Stream.of(resolvers));
     return provider;
   }
 
@@ -479,7 +649,14 @@ public class DocumentToolDefinitionSpaceScopeTest {
    * ({@code DocumentUtils#buildStandardRedactionalSpacePermissions}, applied
    * by {@code DocumentFileServiceImpl#synchronizeSpacePermissions}). That is
    * who may redact in the space ({@code SpaceService#canRedactOnSpace}), so
-   * each of them is {@code redactor}.
+   * each of them is {@code redactor}; trashing, sharing and publicly linking
+   * a node reach beyond the node itself (its shortcuts elsewhere, a new
+   * reader, anyone with the link), and restoring a version rewrites a file,
+   * so they need an asker who could do it on that very node in person:
+   * {@code editor}, which {@link DocumentSpaceScopeResolver#canEdit} and
+   * {@link DocumentVersionSpaceScopeResolver#canEdit} answer (EXO-95280).
+   * Restoring a node from the trash is asked for by a manager of the space,
+   * the role ruled for it: {@code manager}.
    * Mutants: a write's role dropped or changed, or a read given one.
    *
    * @throws Exception when the shipped definitions can't be read
