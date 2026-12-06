@@ -36,9 +36,10 @@ public enum ArrivalRetryPlanKind {
   CURRENT_LIST_TEST,
 
   /**
-   * The first record that holds a starting list is a version restore of a
-   * document that read its parent's list: the node's own list is taken away,
-   * while it is still the one the last failure left
+   * The first record that holds a starting list, from the last one whose
+   * list another writer changed, is a version restore of a document that read
+   * its parent's list: the node's own list is taken away, while it is still the
+   * one the last failure left
    */
   DROP_OWN_LIST
 
