@@ -2556,11 +2556,6 @@ public class JCRDocumentFileStorageTest {
     when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
     when(repositoryEntry.getDefaultWorkspaceName()).thenReturn("collaboration");
     when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
-    Session session = mock(Session.class);
-    SessionProvider sessionProvider = mock(SessionProvider.class);
-    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity))
-                      .thenReturn(sessionProvider);
-    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
 
     AbstractNode abstractNode = mock(AbstractNode.class);
     List<AbstractNode> documents = List.of(abstractNode);
@@ -2574,7 +2569,7 @@ public class JCRDocumentFileStorageTest {
     actionData.setNumberOfItems(1);
 
     jcrDocumentFileStorage.moveDocuments(1, 1L, documents, "destPath", identity, 1L);
-    verify(bulkStorageActionService, times(1)).executeBulkAction(session,
+    verify(bulkStorageActionService, times(1)).executeBulkAction(repositoryService,
                                                                  jcrDocumentFileStorage,
                                                                  null,
                                                                  listenerService,
@@ -2588,7 +2583,7 @@ public class JCRDocumentFileStorageTest {
 
     Mockito.doThrow(new RuntimeException())
            .when(bulkStorageActionService)
-           .executeBulkAction(session,
+           .executeBulkAction(repositoryService,
                               jcrDocumentFileStorage,
                               null,
                               listenerService,
@@ -2599,6 +2594,34 @@ public class JCRDocumentFileStorageTest {
                               params,
                               1L);
     assertThrows(Exception.class, () -> jcrDocumentFileStorage.moveDocuments(1, 1L, documents, "destPath", identity, 1L));
+  }
+
+  /**
+   * A download is started with the repository service, not with a session: the
+   * action's thread opens the session it works with, and logs it out.
+   */
+  @Test
+  public void downloadDocumentsLetsTheActionOpenItsOwnSession() {
+    org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
+    List<AbstractNode> documents = List.of(mock(AbstractNode.class));
+    ActionData actionData = new ActionData();
+    actionData.setActionType(ActionType.DOWNLOAD.name());
+    actionData.setActionId("5");
+    actionData.setIdentity(identity);
+    actionData.setNumberOfItems(1);
+
+    jcrDocumentFileStorage.downloadDocuments(5, documents, identity, 1L);
+
+    verify(bulkStorageActionService, times(1)).executeBulkAction(repositoryService,
+                                                                 jcrDocumentFileStorage,
+                                                                 null,
+                                                                 listenerService,
+                                                                 null,
+                                                                 documents,
+                                                                 actionData,
+                                                                 null,
+                                                                 null,
+                                                                 1L);
   }
 
   @Test
@@ -2629,6 +2652,7 @@ public class JCRDocumentFileStorageTest {
     NodeImpl parentNodeImp = mock(NodeImpl.class);
     when(parentNodeImp.getName()).thenReturn("documents");
     when(parentNodeImp.getPath()).thenReturn("/documents/path");
+    when(parentNodeImp.getIdentifier()).thenReturn("parent-id");
     when(parentNodeImp.getNode(any())).thenReturn(parentNodeImp);
     when(uploadService.getUploadResource(any())).thenReturn(uploadResource);
     when(uploadResource.getEstimatedSize()).thenReturn(123456D);
@@ -2640,14 +2664,14 @@ public class JCRDocumentFileStorageTest {
                                                                        sessionProvider))
                       .thenReturn(parentNodeImp);
     jcrDocumentFileStorage.importFiles("1", null, null, null, null, null, identity, "1", 1L);
-    verify(bulkStorageActionService, times(1)).executeBulkAction(session,
+    verify(bulkStorageActionService, times(1)).executeBulkAction(repositoryService,
                                                                  jcrDocumentFileStorage,
                                                                  null,
                                                                  listenerService,
                                                                  uploadService,
                                                                  null,
                                                                  actionData,
-                                                                 parentNodeImp,
+                                                                 "parent-id",
                                                                  null,
                                                                  1L);
 

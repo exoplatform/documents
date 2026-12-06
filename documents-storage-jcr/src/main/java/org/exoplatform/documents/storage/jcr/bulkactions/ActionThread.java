@@ -51,6 +51,8 @@ import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.jcr.model.DownloadBudget;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.ext.utils.VersionHistoryUtils;
 import org.exoplatform.services.jcr.util.Text;
 import org.exoplatform.services.listener.ListenerService;
@@ -140,7 +142,11 @@ public class ActionThread implements Runnable {
 
   private final Long                     identityId;
 
-  private final Session                  session;
+  private final RepositoryService        repositoryService;
+
+  private final String                   parentId;
+
+  private Session                        session;
 
   private ActionData                     actionData;
 
@@ -150,8 +156,25 @@ public class ActionThread implements Runnable {
 
   private Map<String, Object>            params;
 
-  private final Node                     parent;
+  private Node                           parent;
 
+  /**
+   * Builds an action that works through the session and the folder node its
+   * caller gives it. The caller owns that session: the thread never logs it
+   * out.
+   *
+   * @param documentFileStorage the storage the action works through
+   * @param jCrDeleteFileStorage the delete storage the action works through
+   * @param bulkStorageActionService the bulk action service
+   * @param listenerService the listener service
+   * @param uploadService the upload service
+   * @param actionData the action
+   * @param parent the folder an import creates its documents in
+   * @param params the action's parameters
+   * @param session the session the action reads and writes through
+   * @param items the items the action is applied to
+   * @param identityId the identity id of the user who started the action
+   */
   public ActionThread(DocumentFileStorage documentFileStorage,
                       JCRDeleteFileStorage jCrDeleteFileStorage,
                       BulkStorageActionService bulkStorageActionService,
@@ -174,19 +197,97 @@ public class ActionThread implements Runnable {
     this.session = session;
     this.identityId = identityId;
     this.parent = parent;
+    this.repositoryService = null;
+    this.parentId = null;
+  }
+
+  /**
+   * Builds an action that opens the session it works through when it runs, on
+   * its own thread, and logs it out when it ends. The session applies the
+   * rights of the action's identity, whatever the identity of the thread the
+   * action is started from.
+   *
+   * @param documentFileStorage the storage the action works through
+   * @param jCrDeleteFileStorage the delete storage the action works through
+   * @param bulkStorageActionService the bulk action service
+   * @param listenerService the listener service
+   * @param uploadService the upload service
+   * @param actionData the action, whose identity is the session's
+   * @param parentId the identifier of the folder an import creates its
+   *          documents in, read through the thread's own session; null for
+   *          another action
+   * @param params the action's parameters
+   * @param repositoryService the repository service the session is opened
+   *          with; null for an action that reads no session
+   * @param items the items the action is applied to
+   * @param identityId the identity id of the user who started the action
+   */
+  public ActionThread(DocumentFileStorage documentFileStorage,
+                      JCRDeleteFileStorage jCrDeleteFileStorage,
+                      BulkStorageActionService bulkStorageActionService,
+                      ListenerService listenerService,
+                      UploadService uploadService,
+                      ActionData actionData,
+                      String parentId,
+                      Map<String, Object> params,
+                      RepositoryService repositoryService,
+                      List<AbstractNode> items,
+                      Long identityId) {
+    this.jCrDeleteFileStorage = jCrDeleteFileStorage;
+    this.documentFileStorage = documentFileStorage;
+    this.bulkStorageActionService = bulkStorageActionService;
+    this.uploadService = uploadService;
+    this.listenerService = listenerService;
+    this.actionData = actionData;
+    this.params = params;
+    this.items = items;
+    this.identityId = identityId;
+    this.repositoryService = repositoryService;
+    this.parentId = parentId;
   }
 
   @Override
   public void run() {
+    Session ownSession = null;
     try {
       RequestLifeCycle.begin(PortalContainer.getInstance());
+      if (repositoryService != null) {
+        ownSession = openSession();
+        session = ownSession;
+        if (parentId != null) {
+          parent = ((ExtendedSession) ownSession).getNodeByIdentifier(parentId);
+        }
+      }
       processAction();
     } catch (Exception e) {
       log.error("Cannot execute Action {} operation", actionData.getActionType(), e);
       actionData.setStatus(ActionStatus.FAILED.name());
       brodcastEvent();
+      // an import that could not open its session or read its folder never starts:
+      // it frees its place in the uploads limit
+      releaseImport();
     } finally {
+      if (ownSession != null) {
+        ownSession.logout();
+      }
       RequestLifeCycle.end();
+    }
+  }
+
+  /**
+   * Opens the session the action works through, the one of its identity.
+   * The thread logs it out.
+   *
+   * @return the session
+   * @throws RepositoryException when the session cannot be opened
+   */
+  Session openSession() throws RepositoryException {
+    return JCRDocumentsUtil.openUserSession(repositoryService, actionData.getIdentity());
+  }
+
+  private void releaseImport() {
+    if (ActionType.IMPORT_ZIP.name().equals(actionData.getActionType()) && bulkStorageActionService != null) {
+      bulkStorageActionService.removeActionData(actionData);
     }
   }
 
