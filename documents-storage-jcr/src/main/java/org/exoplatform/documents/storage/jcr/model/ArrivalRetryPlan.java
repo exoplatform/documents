@@ -34,7 +34,9 @@ import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
  * @param steps for {@link ArrivalRetryPlanKind#FOLD}, the rules the records
  *          apply, in their stamps' order
  * @param expectedList the list the node must still hold to be written: the one
- *          the last failure left; null for a node with no list of its own
+ *          the last failure left, as the node holds it when it is a restore's
+ *          with or without its creator's entries; null for a node with no list
+ *          of its own
  * @param testFolderId the folder whose entries the current-list test merges:
  *          the one the last arrival or restore record names; null for the
  *          folder the node is stored in

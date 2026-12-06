@@ -296,7 +296,7 @@ public class ArrivalRetryService {
       return removeRecords(nodeId, records.keySet()) ? NodeRetryResult.HANDLED : NodeRetryResult.LEFT_RECORDED;
     }
     Predicate<Map<String, List<String>>> keptBySpace = list -> getDocumentArrival().isKeptBySpace(list, node.space());
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(kept, node.owner(), keptBySpace);
+    ArrivalRetryPlan plan = ArrivalRecordFold.fold(kept, node.owner(), node.accessList(), keptBySpace);
     Set<String> waited = getWaitedAncestors(nodeId, kept);
     Map<String, String> nearer = new HashMap<>();
     Set<String> landingFolderIds = getLandingFolderIds(kept);

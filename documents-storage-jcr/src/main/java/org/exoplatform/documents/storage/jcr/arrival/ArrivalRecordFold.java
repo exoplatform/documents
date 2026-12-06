@@ -49,7 +49,8 @@ import org.exoplatform.services.jcr.access.PermissionType;
  * folder of the last arrival or restore before it. The result is written only
  * while the node's list is still the one the last failure left: its recorded
  * list, or the list the version restore brought back, null read as "no list of
- * its own".
+ * its own"; for a restore the space does not keep, that list with or without
+ * its creator's entries.
  */
 final class ArrivalRecordFold {
 
@@ -78,19 +79,23 @@ final class ArrivalRecordFold {
    * again: from its list, the records before it giving only the changed-list
    * test on that list (480498), with the folder of the last arrival or restore
    * among them, none when they are all version restores. A record that holds
-   * no list leaves the list as the records before it left it; a restore may
-   * have taken its creator's entries away before it was recorded (its merge
-   * waiting, or its folder gone), so the list it left is read with or without
-   * them.
+   * no list leaves the list as the records before it left it. A restore the
+   * space does not keep may have taken its creator's entries away before it
+   * recorded the list it read (its merge waiting, or its folder gone): the
+   * list it left is read with or without them, between two records and as the
+   * list the node is expected to hold, which is then the node's current one.
    *
    * @param records one node's records, in their stamps' order, not empty
    * @param owner the node's owner, its creator; null when unknown
+   * @param current the node's list read at its turn; null for no list of its
+   *          own
    * @param keptBySpace D-41's test: whether a list gives the space's managers
    *          every right
    * @return what the retry does with the node
    */
   static ArrivalRetryPlan fold(List<ArrivalFailureRecord> records,
                                String owner,
+                               Map<String, List<String>> current,
                                Predicate<Map<String, List<String>>> keptBySpace) {
     ArrivalFailureRecord last = records.get(records.size() - 1);
     boolean versionRestoresOnly = records.stream().allMatch(ArrivalRecordFold::isVersionRestore);
@@ -98,7 +103,8 @@ final class ArrivalRecordFold {
     if (!isVersionRestore(last) && last.accessList() == null) {
       return new ArrivalRetryPlan(ArrivalRetryPlanKind.CURRENT_LIST_TEST, null, null, null, testFolderId, false);
     }
-    int changedAt = getChangedAt(records, owner);
+    int changedAt = getChangedAt(records, owner, keptBySpace);
+    Map<String, List<String>> expected = isLeftBy(last, current, owner, keptBySpace) ? current : getLeftList(last);
     // one is found: with none, the last record is an arrival or a restore that recorded no list, handled above
     ArrivalFailureRecord startRecord = records.subList(changedAt, records.size())
                                               .stream()
@@ -106,7 +112,6 @@ final class ArrivalRecordFold {
                                               .findFirst()
                                               .orElseThrow();
     if (isVersionRestore(startRecord) && startRecord.before() == null) {
-      Map<String, List<String>> expected = isVersionRestore(last) ? last.broughtBack() : last.accessList();
       return new ArrivalRetryPlan(ArrivalRetryPlanKind.DROP_OWN_LIST, null, null, expected, testFolderId, versionRestoresOnly);
     }
     Map<String, List<String>> start = getStartingList(startRecord);
@@ -123,7 +128,6 @@ final class ArrivalRecordFold {
       }
       }
     }
-    Map<String, List<String>> expected = isVersionRestore(last) ? last.broughtBack() : last.accessList();
     return new ArrivalRetryPlan(ArrivalRetryPlanKind.FOLD, start, steps, expected, testFolderId, versionRestoresOnly);
   }
 
@@ -156,7 +160,9 @@ final class ArrivalRecordFold {
    * @return the index of the last record whose starting list is not the list
    *         the records before it left; 0 for none
    */
-  private static int getChangedAt(List<ArrivalFailureRecord> records, String owner) {
+  private static int getChangedAt(List<ArrivalFailureRecord> records,
+                                  String owner,
+                                  Predicate<Map<String, List<String>>> keptBySpace) {
     int changedAt = 0;
     ArrivalFailureRecord leaving = null;
     for (int i = 0; i < records.size(); i++) {
@@ -164,7 +170,7 @@ final class ArrivalRecordFold {
       if (!holdsStartingList(record)) {
         continue;
       }
-      if (leaving != null && !isLeftBy(leaving, getStartingList(record), owner)) {
+      if (leaving != null && !isLeftBy(leaving, getStartingList(record), owner, keptBySpace)) {
         changedAt = i;
       }
       leaving = record;
@@ -174,15 +180,19 @@ final class ArrivalRecordFold {
 
   /**
    * @return whether a list is the one a record left: its recorded list, or the
-   *         list a version restore brought back; for a restore, that list with
-   *         its creator's entries taken away too, as a removal leaves it
+   *         list a version restore brought back; for a restore whose recorded
+   *         list the space does not keep, that list with its creator's entries
+   *         taken away too, as a removal leaves it
    */
-  private static boolean isLeftBy(ArrivalFailureRecord leaving, Map<String, List<String>> list, String owner) {
-    Map<String, List<String>> left = isVersionRestore(leaving) ? leaving.broughtBack() : leaving.accessList();
+  private static boolean isLeftBy(ArrivalFailureRecord leaving,
+                                  Map<String, List<String>> list,
+                                  String owner,
+                                  Predicate<Map<String, List<String>>> keptBySpace) {
+    Map<String, List<String>> left = getLeftList(leaving);
     if (isSameList(left, list)) {
       return true;
     }
-    if (leaving.failureCase() != ArrivalFailureCase.RESTORE || list == null) {
+    if (leaving.failureCase() != ArrivalFailureCase.RESTORE || list == null || keptBySpace.test(left)) {
       return false;
     }
     Map<String, Set<String>> leftWithoutOwner = asSets(left);
@@ -232,6 +242,14 @@ final class ArrivalRecordFold {
 
   private static Map<String, List<String>> getStartingList(ArrivalFailureRecord record) {
     return isVersionRestore(record) ? record.before() : record.accessList();
+  }
+
+  /**
+   * @return the list a record recorded as its failure left it: its own list,
+   *         or the list a version restore brought back
+   */
+  private static Map<String, List<String>> getLeftList(ArrivalFailureRecord record) {
+    return isVersionRestore(record) ? record.broughtBack() : record.accessList();
   }
 
   private static Map<String, Set<String>> asSets(Map<String, List<String>> list) {

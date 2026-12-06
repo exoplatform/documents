@@ -1476,10 +1476,52 @@ class ArrivalRetryServiceTest {
   }
 
   /**
-   * A restore whose merge waited took its creator's entry away after recording
-   * its list: a version restore found the list without it, which the retry
-   * reads as no change, the node's creator telling the entry apart. Kills the
-   * fold given no owner.
+   * A version restore's put-back failed, then a restore of the node whose
+   * merge waited took its creator's entry away: the retry expects the node's
+   * list as it holds it, so the put-back is written with the restore's merge.
+   * Kills the node's list not given to the fold.
+   */
+  @Test
+  void testAVersionRestoreThenARestoreWithoutItsCreatorPutTheListBack() throws Exception {
+    Map<String, List<String>> withoutCreator = Map.of("mary", List.of("read"));
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", BEFORE, CHANGED));
+    record("n1:RESTORE:2", restore("n1", CHANGED, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("n1", DRIVE, withoutCreator, "/Groups/spaces/team/landing/doc");
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, withoutCreator));
+
+    assertTrue(service.retryNode("n1"));
+
+    assertEquals(BEFORE, request().startingList());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request().steps());
+    assertEquals(withoutCreator, request().expectedList());
+  }
+
+  /**
+   * A version restore of a document that read its parent's list, then a
+   * restore whose merge waited took its creator's entry away: the own list is
+   * taken away, nothing merged. Kills the drop reading that list as changed.
+   */
+  @Test
+  void testAVersionRestoreWithNoBeforeThenARestoreWithoutItsCreatorTakeTheOwnListAway() throws Exception {
+    Map<String, List<String>> withoutCreator = Map.of("mary", List.of("read"));
+    record("n1:VERSION_RESTORE:1", versionRestore("n1", null, CHANGED));
+    record("n1:RESTORE:2", restore("n1", CHANGED, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    ExtendedNode node = node("n1", DRIVE, withoutCreator, "/Groups/spaces/team/landing/doc");
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(guard).restoreAccessList(node, null);
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:RESTORE:2");
+  }
+
+  /**
+   * A restore whose merge waited took its creator's entry away before it
+   * recorded the list it read: a version restore found the list without it,
+   * which the retry reads as no change, the node's creator telling the entry
+   * apart. Kills the fold given no owner.
    */
   @Test
   void testARestoreThatTookItsCreatorsEntryAwayIsNoChangeForTheRetry() throws Exception {

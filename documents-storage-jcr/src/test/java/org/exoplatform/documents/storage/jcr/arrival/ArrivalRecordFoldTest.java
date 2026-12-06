@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 
 import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryPlanKind;
 import org.exoplatform.documents.storage.jcr.model.ArrivalRetryPlan;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureCase;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
@@ -80,7 +81,7 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testAnArrivalStartsFromItsListMergesItsFolderAndExpectsItsList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(ARRIVED, "folder")), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(ARRIVED, "folder")));
 
     assertEquals(ArrivalRetryPlanKind.FOLD, plan.kind());
     assertEquals(ARRIVED, plan.startingList());
@@ -92,7 +93,7 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testAnArrivalWithNoDestinationFolderMergesTheFolderTheNodeIsStoredIn() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(ARRIVED, null)), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(ARRIVED, null)));
 
     assertEquals(List.of(NodeArrivalStep.arrival(null)), plan.steps());
     assertNull(plan.testFolderId());
@@ -100,7 +101,7 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testALastArrivalWithNoListIsTheCurrentListTestWithItsFolder() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(SECOND, "first"), arrival(null, "second")), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(SECOND, "first"), arrival(null, "second")));
 
     assertEquals(ArrivalRetryPlanKind.CURRENT_LIST_TEST, plan.kind());
     assertEquals("second", plan.testFolderId());
@@ -109,7 +110,7 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testALeadingArrivalWithNoListStartsFromTheNextRecordsList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(null, "first"), arrival(SECOND, "second")), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(null, "first"), arrival(SECOND, "second")));
 
     assertEquals(ArrivalRetryPlanKind.FOLD, plan.kind());
     assertEquals(SECOND, plan.startingList());
@@ -119,7 +120,7 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testARestoreTheSpaceKeepsGetsTheMemberKeepRule() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(restore(SAVED, "landing", "ancestor")), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(restore(SAVED, "landing", "ancestor")));
 
     assertEquals(List.of(NodeArrivalStep.memberKeep()), plan.steps());
     assertEquals(SAVED, plan.expectedList());
@@ -129,31 +130,31 @@ class ArrivalRecordFoldTest {
   @Test
   void testAnArrivingRestoreMergesItsKeptAncestorOrElseTheLandingFolder() {
     assertEquals(List.of(NodeArrivalStep.arrival("ancestor")),
-                 ArrivalRecordFold.fold(List.of(restore(ARRIVED, "landing", "ancestor")), OWNER, KEPT).steps());
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(restore(ARRIVED, "landing", null)), OWNER, KEPT);
+                 fold(List.of(restore(ARRIVED, "landing", "ancestor"))).steps());
+    ArrivalRetryPlan plan = fold(List.of(restore(ARRIVED, "landing", null)));
     assertEquals(List.of(NodeArrivalStep.arrival("landing")), plan.steps());
     assertEquals("landing", plan.testFolderId());
   }
 
   @Test
   void testALastRestoreWithNoListIsTheCurrentListTestWithItsKeptAncestorOrLandingFolder() {
-    ArrivalRetryPlan withAncestor = ArrivalRecordFold.fold(List.of(restore(null, "landing", "ancestor")), OWNER, KEPT);
+    ArrivalRetryPlan withAncestor = fold(List.of(restore(null, "landing", "ancestor")));
     assertEquals(ArrivalRetryPlanKind.CURRENT_LIST_TEST, withAncestor.kind());
     assertEquals("ancestor", withAncestor.testFolderId());
-    assertEquals("landing", ArrivalRecordFold.fold(List.of(restore(null, "landing", null)), OWNER, KEPT).testFolderId());
+    assertEquals("landing", fold(List.of(restore(null, "landing", null))).testFolderId());
   }
 
   @Test
   void testALeadingRestoreWithNoListIsDecidedOnTheListTheFoldStartsFrom() {
     assertEquals(List.of(NodeArrivalStep.memberKeep(), NodeArrivalStep.arrival("folder")),
-                 ArrivalRecordFold.fold(List.of(restore(null, "landing", null), arrival(SAVED, "folder")), OWNER, KEPT).steps());
+                 fold(List.of(restore(null, "landing", null), arrival(SAVED, "folder"))).steps());
     assertEquals(List.of(NodeArrivalStep.arrival("landing"), NodeArrivalStep.arrival("folder")),
-                 ArrivalRecordFold.fold(List.of(restore(null, "landing", null), arrival(ARRIVED, "folder")), OWNER, KEPT).steps());
+                 fold(List.of(restore(null, "landing", null), arrival(ARRIVED, "folder"))).steps());
   }
 
   @Test
   void testAVersionRestorePutsBackTheListFromBeforeItWhileTheBroughtBackOneStays() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(BEFORE, BROUGHT)), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(versionRestore(BEFORE, BROUGHT)));
 
     assertEquals(ArrivalRetryPlanKind.FOLD, plan.kind());
     assertEquals(BEFORE, plan.startingList());
@@ -165,7 +166,7 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testAVersionRestoreWithNoBroughtBackListExpectsNoListOfItsOwn() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(BEFORE, null)), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(versionRestore(BEFORE, null)));
 
     assertEquals(ArrivalRetryPlanKind.FOLD, plan.kind());
     assertNull(plan.expectedList());
@@ -173,7 +174,7 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testAVersionRestoreOfADocumentThatReadItsParentsListDropsItsOwnList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(null, BROUGHT)), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(versionRestore(null, BROUGHT)));
 
     assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
     assertEquals(BROUGHT, plan.expectedList());
@@ -188,7 +189,7 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testVersionRestoresWhoseFirstHadNoListOfItsOwnDropTheNodesOwnList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(null, BROUGHT), versionRestore(BROUGHT, BEFORE)), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(versionRestore(null, BROUGHT), versionRestore(BROUGHT, BEFORE)));
 
     assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
     assertEquals(BEFORE, plan.expectedList());
@@ -197,7 +198,7 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testAVersionRestoreBeforeAnArrivalStartsFromItsBeforeAndExpectsTheArrivalsList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(BEFORE, ARRIVED), arrival(ARRIVED, "folder")), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(versionRestore(BEFORE, ARRIVED), arrival(ARRIVED, "folder")));
 
     assertEquals(BEFORE, plan.startingList());
     assertEquals(List.of(NodeArrivalStep.arrival("folder")), plan.steps());
@@ -208,7 +209,7 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testAVersionRestoreAfterAnArrivalExpectsTheBroughtBackList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(ARRIVED, "folder"), versionRestore(ARRIVED, BROUGHT)), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(ARRIVED, "folder"), versionRestore(ARRIVED, BROUGHT)));
 
     assertEquals(ARRIVED, plan.startingList());
     assertEquals(List.of(NodeArrivalStep.arrival("folder")), plan.steps());
@@ -223,7 +224,7 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testALeadingVersionRestoreWithNoBeforeDropsTheOwnListBeforeAnArrival() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(null, ARRIVED), arrival(ARRIVED, "folder")), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(versionRestore(null, ARRIVED), arrival(ARRIVED, "folder")));
 
     assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
     assertEquals(ARRIVED, plan.expectedList());
@@ -239,7 +240,7 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testALeadingRestoreWithNoListThenAVersionRestoreWithNoBeforeDropTheOwnList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(restore(null, "landing", null), versionRestore(null, BROUGHT)), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(restore(null, "landing", null), versionRestore(null, BROUGHT)));
 
     assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
     assertEquals(BROUGHT, plan.expectedList());
@@ -252,11 +253,9 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testAVersionRestoreWithNoBeforeBetweenRecordsDropsTheOwnListExpectingTheLastOnesList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(null, "first"),
-                                                           versionRestore(null, ARRIVED),
-                                                           arrival(ARRIVED, "second")),
-                                                   OWNER,
-                                                   KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(null, "first"),
+                                         versionRestore(null, ARRIVED),
+                                         arrival(ARRIVED, "second")));
 
     assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
     assertEquals(ARRIVED, plan.expectedList());
@@ -265,7 +264,7 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testALeadingArrivalWithNoListThenAVersionRestoreWithNoBeforeDropTheOwnList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(null, "folder"), versionRestore(null, BROUGHT)), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(null, "folder"), versionRestore(null, BROUGHT)));
 
     assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
     assertEquals(BROUGHT, plan.expectedList());
@@ -282,7 +281,7 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testAListSavedBetweenAnArrivalAndAVersionRestoreIsTheStartWithTheChangedListTest() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(SHARED, "folder"), versionRestore(SAVED, BROUGHT)), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(SHARED, "folder"), versionRestore(SAVED, BROUGHT)));
 
     assertEquals(ArrivalRetryPlanKind.FOLD, plan.kind());
     assertEquals(SAVED, plan.startingList());
@@ -298,7 +297,7 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testAListSavedBetweenTwoArrivalsMergesTheFolderOfTheArrivalBeforeIt() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(SHARED, "first"), arrival(RESHARED, "second")), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(SHARED, "first"), arrival(RESHARED, "second")));
 
     assertEquals(RESHARED, plan.startingList());
     assertEquals(List.of(NodeArrivalStep.arrival("first"), NodeArrivalStep.arrival("second")), plan.steps());
@@ -312,9 +311,7 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testAListSavedBetweenTwoVersionRestoresIsTheStartWithNoStep() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(BEFORE, BROUGHT), versionRestore(RESHARED, ARRIVED)),
-                                                   OWNER,
-                                                   KEPT);
+    ArrivalRetryPlan plan = fold(List.of(versionRestore(BEFORE, BROUGHT), versionRestore(RESHARED, ARRIVED)));
 
     assertEquals(RESHARED, plan.startingList());
     assertEquals(List.of(), plan.steps());
@@ -329,11 +326,9 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testTheLastListSavedBetweenRecordsIsTheStart() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(SHARED, "first"),
-                                                           arrival(RESHARED, "second"),
-                                                           arrival(ARRIVED, "third")),
-                                                   OWNER,
-                                                   KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(SHARED, "first"),
+                                         arrival(RESHARED, "second"),
+                                         arrival(ARRIVED, "third")));
 
     assertEquals(ARRIVED, plan.startingList());
     assertEquals(List.of(NodeArrivalStep.arrival("second"), NodeArrivalStep.arrival("third")), plan.steps());
@@ -347,19 +342,15 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testARecordWithNoListLeavesTheListTheRecordBeforeItLeft() {
-    ArrivalRetryPlan same = ArrivalRecordFold.fold(List.of(arrival(SHARED, "first"),
-                                                           arrival(null, "second"),
-                                                           versionRestore(SHARED, BROUGHT)),
-                                                   OWNER,
-                                                   KEPT);
+    ArrivalRetryPlan same = fold(List.of(arrival(SHARED, "first"),
+                                         arrival(null, "second"),
+                                         versionRestore(SHARED, BROUGHT)));
     assertEquals(SHARED, same.startingList());
     assertEquals(List.of(NodeArrivalStep.arrival("first"), NodeArrivalStep.arrival("second")), same.steps());
 
-    ArrivalRetryPlan changed = ArrivalRecordFold.fold(List.of(arrival(SHARED, "first"),
-                                                              arrival(null, "second"),
-                                                              versionRestore(RESHARED, BROUGHT)),
-                                                      OWNER,
-                                                      KEPT);
+    ArrivalRetryPlan changed = fold(List.of(arrival(SHARED, "first"),
+                                            arrival(null, "second"),
+                                            versionRestore(RESHARED, BROUGHT)));
     assertEquals(RESHARED, changed.startingList());
     assertEquals(List.of(NodeArrivalStep.arrival("second")), changed.steps());
   }
@@ -372,7 +363,7 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testAVersionRestoreWithNoBeforeAfterAnArrivalWithAListDropsTheOwnList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(SHARED, "folder"), versionRestore(null, BROUGHT)), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(SHARED, "folder"), versionRestore(null, BROUGHT)));
 
     assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
     assertEquals(BROUGHT, plan.expectedList());
@@ -380,17 +371,16 @@ class ArrivalRecordFoldTest {
 
   /**
    * A restore whose merge waits, or whose folder left the drive, takes its
-   * creator's entries away, or narrows them to what the parent grants, after
-   * recording its list: a later record starting from that list is no change.
+   * creator's entries away, or narrows them to what the parent grants, before
+   * it records the list it read: a later record starting from that list is no
+   * change.
    * Kills a restore's list read only as recorded.
    */
   @Test
   void testARestoreLeavesItsListWithOrWithoutItsCreatorsEntries() {
     for (Map<String, List<String>> left : List.of(Map.of("mary", List.of("read")),
                                                   Map.of("john", List.of("read"), "mary", List.of("read")))) {
-      ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(restore(SHARED, "landing", null), versionRestore(left, BROUGHT)),
-                                                     OWNER,
-                                                     KEPT);
+      ArrivalRetryPlan plan = fold(List.of(restore(SHARED, "landing", null), versionRestore(left, BROUGHT)));
       assertEquals(SHARED, plan.startingList());
       assertEquals(List.of(NodeArrivalStep.arrival("landing")), plan.steps());
     }
@@ -404,14 +394,10 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testARestoreLeftWithNoEntryLeavesTheAdministratorsEntryAlone() {
-    ArrivalRetryPlan same = ArrivalRecordFold.fold(List.of(restore(ARRIVED, "landing", null), versionRestore(ADMINS, BROUGHT)),
-                                                   OWNER,
-                                                   KEPT);
+    ArrivalRetryPlan same = fold(List.of(restore(ARRIVED, "landing", null), versionRestore(ADMINS, BROUGHT)));
     assertEquals(ARRIVED, same.startingList());
 
-    ArrivalRetryPlan changed = ArrivalRecordFold.fold(List.of(restore(SHARED, "landing", null), versionRestore(ADMINS, BROUGHT)),
-                                                      OWNER,
-                                                      KEPT);
+    ArrivalRetryPlan changed = fold(List.of(restore(SHARED, "landing", null), versionRestore(ADMINS, BROUGHT)));
     assertEquals(ADMINS, changed.startingList());
     assertEquals(List.of(NodeArrivalStep.arrival("landing")), changed.steps());
   }
@@ -424,9 +410,7 @@ class ArrivalRecordFoldTest {
   @Test
   void testAnArrivalLeavesItsListAsRecorded() {
     Map<String, List<String>> withoutCreator = Map.of("mary", List.of("read"));
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(SHARED, "folder"), versionRestore(withoutCreator, BROUGHT)),
-                                                   OWNER,
-                                                   KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(SHARED, "folder"), versionRestore(withoutCreator, BROUGHT)));
 
     assertEquals(withoutCreator, plan.startingList());
     assertEquals(List.of(NodeArrivalStep.arrival("folder")), plan.steps());
@@ -439,19 +423,84 @@ class ArrivalRecordFoldTest {
    */
   @Test
   void testAVersionRestoreWithNoBeforeAfterARestoreDropsTheOwnList() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(restore(SHARED, "landing", null), versionRestore(null, BROUGHT)),
-                                                   OWNER,
-                                                   KEPT);
+    ArrivalRetryPlan plan = fold(List.of(restore(SHARED, "landing", null), versionRestore(null, BROUGHT)));
 
     assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
   }
 
+  /**
+   * A restore the space keeps writes nothing before it records its list: a
+   * later record starting from that list without the creator's entry is a
+   * save, the changed-list test applied to it. Kills the creator-entry reading
+   * after a restore the space keeps.
+   */
+  @Test
+  void testAListSavedWithoutTheCreatorAfterARestoreTheSpaceKeepsIsAChange() {
+    Map<String, List<String>> managersOnly = Map.of(MANAGERS, List.of("read", "add_node", "set_property", "remove"));
+    ArrivalRetryPlan plan = fold(List.of(restore(SAVED, "landing", null), versionRestore(managersOnly, BROUGHT)));
+
+    assertEquals(managersOnly, plan.startingList());
+    assertEquals(List.of(NodeArrivalStep.memberKeep()), plan.steps());
+  }
+
+  /**
+   * The last record is a restore the space does not keep, whose merge waited:
+   * the node holds its list without the creator's entry, the list the retry
+   * expects, a version restore's put-back before it written. A list another
+   * writer changed otherwise is expected as recorded, and so is a kept
+   * restore's. Kills the expected list taken as recorded, or always as the
+   * node holds it.
+   */
+  @Test
+  void testTheListARestoreLeftWithoutItsCreatorIsExpectedAsTheNodeHoldsIt() {
+    Map<String, List<String>> withoutCreator = Map.of("mary", List.of("read"));
+    List<ArrivalFailureRecord> records = List.of(versionRestore(BEFORE, SHARED), restore(SHARED, "landing", "ancestor"));
+
+    ArrivalRetryPlan plan = ArrivalRecordFold.fold(records, OWNER, withoutCreator, KEPT);
+    assertEquals(ArrivalRetryPlanKind.FOLD, plan.kind());
+    assertEquals(BEFORE, plan.startingList());
+    assertEquals(List.of(NodeArrivalStep.arrival("ancestor")), plan.steps());
+    assertEquals(withoutCreator, plan.expectedList());
+
+    assertEquals(SHARED, ArrivalRecordFold.fold(records, OWNER, RESHARED, KEPT).expectedList());
+    Map<String, List<String>> managersOnly = Map.of(MANAGERS, List.of("read", "add_node", "set_property", "remove"));
+    assertEquals(SAVED, ArrivalRecordFold.fold(List.of(restore(SAVED, "landing", null)), OWNER, managersOnly, KEPT).expectedList());
+  }
+
+  /**
+   * A version restore of a document that read its parent's list, then a
+   * restore whose merge waited: the own list is taken away while the node
+   * holds the restore's list without its creator's entry. Kills the drop
+   * expecting the restore's list as recorded.
+   */
+  @Test
+  void testADropAfterARestoreWithoutItsCreatorExpectsTheListAsTheNodeHoldsIt() {
+    Map<String, List<String>> withoutCreator = Map.of("mary", List.of("read"));
+    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(versionRestore(null, SHARED), restore(SHARED, "landing", "ancestor")),
+                                                   OWNER,
+                                                   withoutCreator,
+                                                   KEPT);
+
+    assertEquals(ArrivalRetryPlanKind.DROP_OWN_LIST, plan.kind());
+    assertEquals(withoutCreator, plan.expectedList());
+  }
+
   @Test
   void testTheCurrentListTestKeepsASavedListAndMergesTheFolderIntoAnyOther() {
-    ArrivalRetryPlan plan = ArrivalRecordFold.fold(List.of(arrival(null, "folder")), OWNER, KEPT);
+    ArrivalRetryPlan plan = fold(List.of(arrival(null, "folder")));
 
     assertEquals(NodeArrivalStep.memberKeep(), ArrivalRecordFold.currentListStep(plan, SAVED, KEPT));
     assertEquals(NodeArrivalStep.arrival("folder"), ArrivalRecordFold.currentListStep(plan, ARRIVED, KEPT));
+  }
+
+  /**
+   * Folds the records of a node that holds the list its last failure left
+   */
+  private static ArrivalRetryPlan fold(List<ArrivalFailureRecord> records) {
+    ArrivalFailureRecord last = records.get(records.size() - 1);
+    Map<String, List<String>> current = last.failureCase() == ArrivalFailureCase.VERSION_RESTORE ? last.broughtBack()
+                                                                                                  : last.accessList();
+    return ArrivalRecordFold.fold(records, OWNER, current, KEPT);
   }
 
   private static ArrivalFailureRecord arrival(Map<String, List<String>> list, String folderId) {
