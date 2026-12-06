@@ -45,6 +45,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import org.exoplatform.documents.storage.jcr.util.JCRSQLTestSupport;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.impl.core.LocationFactory;
 import org.exoplatform.services.jcr.impl.core.NamespaceRegistryImpl;
@@ -187,6 +188,20 @@ class DocumentPathInDriveTest {
     assertNotNull(JCRSQLQueryBuilder.createQuery(statement,
                                                  new LocationFactory(new NamespaceRegistryImpl()),
                                                  new DefaultQueryNodeFactory()));
+  }
+
+  /**
+   * The drive's path is written into the statement as the folders it names,
+   * when their names hold quotes and other characters kept as they are.
+   */
+  @Test
+  void statementKeepsTheDrivePathWhenItsNamesHoldQuotes() throws Exception {
+    String drivePath = USER_DRIVE_PATH + "/" + JCRSQLTestSupport.RICH_NAME;
+    mockSymlinks();
+
+    JCRDocumentFileStorage.getDocumentPathInDrive(session, docA, drivePath, true);
+
+    assertEquals(drivePath + "/%", JCRSQLTestSupport.parsedPath(capturedStatement()));
   }
 
   private String capturedStatement() throws Exception {

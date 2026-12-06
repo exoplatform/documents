@@ -73,6 +73,7 @@ import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnect
 import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
 import org.exoplatform.documents.storage.jcr.util.ContentSource;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.documents.storage.jcr.util.JCRSQLUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.documents.storage.jcr.util.SessionBoundInputStream;
 import org.exoplatform.documents.storage.jcr.util.Utils;
@@ -698,7 +699,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * the statement is refused.
    */
   static String getSymlinksUnderPathStatement(String path) {
-    return "SELECT * FROM exo:symlink WHERE jcr:path LIKE '" + path.replace("'", "''") + "/%'";
+    return "SELECT * FROM exo:symlink WHERE jcr:path LIKE '" + JCRSQLUtil.escapePath(path) + "/%'";
   }
 
   @Override
@@ -2386,7 +2387,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
       Session session = identityRootNode.getSession();
       String rootPath = identityRootNode.getPath();
-      String query = String.format(DOCUMENT_CATEGORY_IDS_QUERY, rootPath);
+      String query = String.format(DOCUMENT_CATEGORY_IDS_QUERY, JCRSQLUtil.escapePath(rootPath));
 
       Query jcrQuery = session.getWorkspace().getQueryManager().createQuery(query, Query.SQL);
       QueryResult result = jcrQuery.execute();
@@ -2667,7 +2668,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     return new StringBuilder().append("SELECT * FROM ")
                               .append("nt:base")
                               .append(" WHERE jcr:path LIKE '")
-                              .append(rootPath)
+                              .append(JCRSQLUtil.escapePath(rootPath))
                               .append("/%' ")
                               .append(" AND ( jcr:primaryType='exo:symlink' OR jcr:primaryType='nt:file')")
                               .append(hiddenableQuery)
@@ -2717,12 +2718,13 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     String typesStatement = " and (jcr:primaryType ='" + String.join("' OR jcr:primaryType ='", types) + "') ";
     String sortQuery = StringUtils.isEmpty(sortField)
                        && StringUtils.isEmpty(sortDirection) ? " " : " ORDER BY " + sortField + " " + sortDirection;
+    String escapedFolderPath = JCRSQLUtil.escapePath(folderPath);
     return new StringBuilder().append("SELECT * FROM nt:base")
                               .append(" WHERE jcr:path LIKE '")
-                              .append(folderPath)
+                              .append(escapedFolderPath)
                               .append("/%'")
                               .append(" AND NOT jcr:path LIKE '")
-                              .append(folderPath)
+                              .append(escapedFolderPath)
                               .append("/%/%' ")
                               .append(typesStatement)
                               .append(hiddenableQuery)
@@ -2735,7 +2737,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     StringBuilder sb = new StringBuilder().append("SELECT * FROM ")
                                           .append(NodeTypeConstants.NT_FILE)
                                           .append(" WHERE jcr:path LIKE '")
-                                          .append(rootPath)
+                                          .append(JCRSQLUtil.escapePath(rootPath))
                                           .append("/%'");
     if (before != null) {
       sb.append(" AND (")
@@ -4310,7 +4312,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     String targetsCondition = targetIds.stream()
                                        .map(id -> String.format("%s = '%s'", NodeTypeConstants.EXO_SYMLINK_UUID, id))
                                        .collect(Collectors.joining(" OR "));
-    String statement = String.format(SYMLINKS_TARGETING_QUERY, drivePath, targetsCondition);
+    String statement = String.format(SYMLINKS_TARGETING_QUERY, JCRSQLUtil.escapePath(drivePath), targetsCondition);
     QueryResult queryResult = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL).execute();
     NodeIterator symlinks = queryResult.getNodes();
     Map<String, String> symlinkPathByTargetId = new HashMap<>();
