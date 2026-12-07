@@ -67,6 +67,8 @@ import org.exoplatform.services.jcr.impl.WorkspaceContainer;
 import org.exoplatform.services.jcr.impl.core.NodeImpl;
 import org.exoplatform.services.jcr.impl.core.SessionImpl;
 import org.exoplatform.services.jcr.util.Text;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
@@ -1384,6 +1386,71 @@ public class JCRDocumentsUtil {
     } finally {
       systemSession.logout();
     }
+  }
+
+  /**
+   * Records, for the retry, a version restore of a document whose put-back by
+   * {@link #putBackOwnPermissions} failed, with the list the document holds
+   * now, read through a system session of its own, which the failed session's
+   * pending changes do not reach. Nothing is recorded when the document holds
+   * its own list again: only lists below it failed, which a record, holding
+   * one node's list, cannot carry.
+   *
+   * @param recorder the recorder of the failures the retry finishes
+   * @param guard reads the list as the record holds it
+   * @param repositoryService the service of the repository holding the
+   *          document
+   * @param workspace the document's workspace
+   * @param nodeUuid the document's UUID
+   * @param drive the path of the space drive the document lies in by its own
+   *          path, read before the restore; null when it could not be read
+   * @param ownPermissions the own permissions to put back, as read by
+   *          {@link #getOwnPermissions(Node)} before the restore
+   */
+  public static void recordFailedPutBack(ArrivalFailureRecorder recorder,
+                                         DocumentSpaceGuard guard,
+                                         RepositoryService repositoryService,
+                                         String workspace,
+                                         String nodeUuid,
+                                         String drive,
+                                         Map<String, String[]> ownPermissions) {
+    Map<String, List<String>> before = toAccessList(ownPermissions);
+    Map<String, List<String>> held;
+    try {
+      held = readAccessList(guard, repositoryService, workspace, nodeUuid);
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.debug("Access list of document {} not readable after its put-back failed", nodeUuid, e);
+      recorder.record(ArrivalFailureRecord.versionRestore(nodeUuid, workspace, drive, before, null));
+      return;
+    }
+    if (!Objects.equals(held, before)) {
+      recorder.record(ArrivalFailureRecord.versionRestore(nodeUuid, workspace, drive, before, held));
+    }
+  }
+
+  private static Map<String, List<String>> readAccessList(DocumentSpaceGuard guard,
+                                                          RepositoryService repositoryService,
+                                                          String workspace,
+                                                          String nodeUuid) throws RepositoryException {
+    Session systemSession = repositoryService.getCurrentRepository().getSystemSession(workspace);
+    try {
+      return guard.getAccessList(systemSession.getNodeByUUID(nodeUuid));
+    } finally {
+      systemSession.logout();
+    }
+  }
+
+  /**
+   * @return own permissions by identity in the form of
+   *         {@link DocumentSpaceGuard#getAccessList}, null for none
+   */
+  private static Map<String, List<String>> toAccessList(Map<String, String[]> permissions) {
+    if (permissions == null) {
+      return null; // NOSONAR null means no list of its own, as the guard reads it
+    }
+    Map<String, List<String>> accessList = new LinkedHashMap<>();
+    permissions.forEach((identity, types) -> accessList.put(identity, List.of(types)));
+    return accessList;
   }
 
   /**
