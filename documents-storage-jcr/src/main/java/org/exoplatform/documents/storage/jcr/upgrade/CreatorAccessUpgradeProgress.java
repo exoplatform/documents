@@ -102,13 +102,10 @@ public class CreatorAccessUpgradeProgress {
   }
 
   /**
-   * Records the units listed, none walked yet, then that they were listed: a
-   * run stopped before the last write lists them again.
-   *
-   * @param units the units' keys
+   * Records that the units were listed, once each listed unit is recorded: a
+   * run stopped before this write lists them again.
    */
-  public void list(Collection<String> units) {
-    units.forEach(unit -> save(unit, UpgradeUnitProgress.NOT_WALKED));
+  public void markListed() {
     settingService.set(Context.GLOBAL, SCOPE, LISTED_KEY, SettingValue.create(Boolean.TRUE.toString()));
   }
 

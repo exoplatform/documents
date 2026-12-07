@@ -183,6 +183,10 @@ class CreatorAccessUpgradeServiceTest {
 
   private final List<NodeArrivalRequest>    requests   = new ArrayList<>();
 
+  /** Called after each settings write */
+  private Runnable                          onSet        = () -> {
+                                                         };
+
   /** Called before each result is handed out */
   private Runnable                          onNextResult = () -> {
                                                          };
@@ -208,8 +212,11 @@ class CreatorAccessUpgradeServiceTest {
     lenient().when(guard.getDriveRoot(space)).thenReturn(DRIVE);
     lenient().when(runLock.tryLock(CreatorAccessUpgradeService.LOCK_NAME)).thenReturn(heldLock);
     lenient().when(heldLock.check()).thenReturn(true);
-    lenient().doAnswer(invocation -> stored.put(invocation.getArgument(2),
-                                                String.valueOf(invocation.<SettingValue<?>> getArgument(3).getValue())))
+    lenient().doAnswer(invocation -> {
+      stored.put(invocation.getArgument(2), String.valueOf(invocation.<SettingValue<?>> getArgument(3).getValue()));
+      onSet.run();
+      return null;
+    })
              .when(settingService)
              .set(eq(Context.GLOBAL), eq(CreatorAccessUpgradeProgress.SCOPE), anyString(), any());
     lenient().doAnswer(invocation -> stored.remove(invocation.<String> getArgument(2)))
@@ -834,6 +841,54 @@ class CreatorAccessUpgradeServiceTest {
   }
 
   /**
+   * The units are recorded before the key telling they were listed, the lock
+   * checked once a minute has passed while they are written: a run that loses
+   * it there stops, the units not written yet and the listed key left out.
+   * Mutants: the check dropped while the units are written; the listed key
+   * written first.
+   */
+  @Test
+  void testTheListingChecksTheLockWhileItWritesTheUnits() throws Exception {
+    drives("a", "b", "c");
+    onSet = () -> clock.advance(Duration.ofSeconds(35));
+    when(heldLock.check()).thenReturn(false);
+
+    assertEquals(CreatorAccessUpgradeRunStatus.LOCK_LOST, service.run().status());
+
+    assertEquals(List.of("drive:id-a", "drive:id-b"), List.copyOf(stored.keySet()));
+    verify(heldLock, never()).release();
+  }
+
+  /**
+   * A quarantined file the trash pass writes is unindexed at once, after its
+   * write, the unit's unindex of the quarantine standing as the net; a written
+   * node that is no quarantined file, a trashed file, or a node restored since,
+   * and a node left, are not. Mutants: the unindex at the turn dropped; it
+   * queued for every written node; queued for a node left.
+   */
+  @Test
+  void testAQuarantinedFileTheStepWritesIsUnindexedAtItsTurn() throws Exception {
+    List<Node> selected = new ArrayList<>();
+    for (String id : List.of("quarantinedFile", "quarantinedFolder", "trashedFile", "restoredSince", "leftFile")) {
+      Node node = node(id);
+      when(guard.getStoredDriveRoot(node)).thenReturn(DRIVE);
+      selected.add(node);
+    }
+    results.put(CreatorAccessUpgradeService.getAccessListsStatement(QUARANTINE), selected);
+    statuses.put("leftFile", NodeArrivalStatus.UNCHANGED);
+    quarantined("quarantinedFile", QUARANTINE + "/a.txt", true);
+    quarantined("quarantinedFolder", QUARANTINE + "/folder", false);
+    quarantined("trashedFile", TRASH + "/b.txt", true);
+    quarantined("restoredSince", DOCUMENTS + "/c.txt", true);
+    quarantined("leftFile", QUARANTINE + "/d.txt", true);
+
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+
+    verify(indexingService).unindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "quarantinedFile");
+    verify(indexingService, times(1)).unindex(anyString(), anyString());
+  }
+
+  /**
    * A later run reads the listed units from the progress: the drives are not
    * listed again. Mutant: the listing read at each run.
    */
@@ -909,6 +964,14 @@ class CreatorAccessUpgradeServiceTest {
       nodes.add(node(id));
     }
     results.put(CreatorAccessUpgradeService.getFilesStatement(path), nodes);
+  }
+
+  /** A node read by its id after its write, lying at that path, a file or not */
+  private void quarantined(String id, String path, boolean file) throws RepositoryException {
+    Node node = node(id);
+    lenient().when(node.getPath()).thenReturn(path);
+    lenient().when(node.isNodeType("nt:file")).thenReturn(file);
+    lenient().when(session.getNodeByIdentifier(id)).thenReturn(node);
   }
 
   /** A node read again by its id at its turn, lying at that path, in that drive by its own path */

@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage.jcr.upgrade;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -32,12 +33,15 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
+import javax.jcr.Item;
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
 import javax.jcr.RepositoryException;
@@ -130,6 +134,12 @@ class CreatorAccessUpgradeRepositoryTest {
   /** Run once, when the drive's selection has been read whole, before the first turn */
   private Runnable                    afterDriveSelection;
 
+  /** The node every shortcut of the test points at, in another space's drive */
+  private String                      shortcutTarget;
+
+  /** The ids of the nodes the guard's link manager reads as shortcuts */
+  private final Set<String>           shortcuts   = new HashSet<>();
+
   /** Whether the drive's selection is handed out in the reverse of the tree's order */
   private boolean                     reversed;
 
@@ -208,10 +218,17 @@ class CreatorAccessUpgradeRepositoryTest {
     Node trashHome = mock(Node.class);
     lenient().when(trashHome.getPath()).thenReturn(TRASH_HOME);
     lenient().when(trashService.getTrashHomeNode()).thenReturn(trashHome);
+    // a node whose id is in shortcuts is a link to shortcutTarget, wherever it lies
+    LinkManager linkManager = mock(LinkManager.class);
+    lenient().when(linkManager.isLink(any(Item.class)))
+             .thenAnswer(invocation -> invocation.getArgument(0) instanceof ExtendedNode node
+                 && shortcuts.contains(node.getIdentifier()));
+    lenient().when(linkManager.getTarget(any(Node.class), anyBoolean()))
+             .thenAnswer(invocation -> ((Node) invocation.getArgument(0)).getSession().getItem(shortcutTarget));
     DocumentSpaceGuard guard = new DocumentSpaceGuard(spaceService,
                                                       null,
                                                       nodeHierarchyCreator,
-                                                      mock(LinkManager.class),
+                                                      linkManager,
                                                       trashService,
                                                       repositoryService);
     ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
@@ -388,6 +405,38 @@ class CreatorAccessUpgradeRepositoryTest {
   void testAFolderAndItsDocumentLoseTheCreatorsEntryInTheReverseOrder() throws Exception {
     reversed = true;
     assertFolderAndDocumentLoseTheCreatorsEntry();
+  }
+
+  /**
+   * A shortcut of the drive, and one in the trash whose restore path leads to
+   * the drive, both pointing at a document of another space's drive, lose
+   * their creator's entry: a shortcut is handled where it lies, never where
+   * its target lies (55210 TR-N1, the upgrade step's shortcut). Mutants: the
+   * trash pass resolving a node's space through its target; the helper's
+   * drive check following the link (ecms).
+   */
+  @Test
+  void testAShortcutIsHandledWhereItLiesNotWhereItsTargetLies() throws Exception {
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      ((Node) system.getItem(root + "/Groups/spaces")).addNode("other", "nt:folder").addNode("Documents", "nt:folder");
+      system.save();
+    } finally {
+      system.logout();
+    }
+    shortcutTarget = root + "/Groups/spaces/other/Documents/target";
+    folder(shortcutTarget, Map.of("*:/spaces/other", EVERY_RIGHT));
+    String shortcut = document(JOHN, documents + "/shortcut", Map.of("john", EVERY_RIGHT, "*:/spaces/team", EVERY_RIGHT));
+    String trashedShortcut = trash(document(JOHN,
+                                            documents + "/shortcut-old",
+                                            Map.of("john", EVERY_RIGHT, "*:/spaces/team", EVERY_RIGHT)));
+    shortcuts.add(shortcut);
+    shortcuts.add(trashedShortcut);
+
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+
+    assertEquals(Map.of("*:/spaces/team", List.of(EVERY_RIGHT)), accessList(shortcut));
+    assertEquals(Map.of("*:/spaces/team", List.of(EVERY_RIGHT)), accessList(trashedShortcut));
   }
 
   // ---------------------------------------------------------------- helpers

@@ -78,10 +78,9 @@ import org.exoplatform.social.core.space.spi.SpaceService;
  * of its own beside the retry's).
  * <p>
  * The units are the space drives, listed once, as the children of the groups'
- * {@code spaces} node, each recorded by its node's identifier, which a group
- * name of any length fits in a settings key beside, and the trash with the
- * quarantine as one last unit. In a
- * drive, the Listing's statement
+ * {@code spaces} node, and the trash with the quarantine as one last unit. A
+ * drive is recorded by its node's identifier, never its group name, which can
+ * be longer than a settings key allows. In a drive, the Listing's statement
  * ({@link JCRSpaceDocumentsExposureStorage#ACCESS_LISTS_QUERY}) on the space's
  * {@code Documents} node selects the nodes that carry their own access list,
  * documents, folders and shortcuts alike; in the trash and the quarantine, the
@@ -111,7 +110,9 @@ import org.exoplatform.social.core.space.spi.SpaceService;
  * quarantine, an unindex of every file under the quarantine, which DLP keeps
  * out of the index and which the step's writes queued again (ecms
  * FileIndexerAction reindexes a node whose permissions change outside the
- * trash). The lock is checked before each node's turn, before each progress
+ * trash); a quarantined file the step writes is also unindexed at once, after
+ * its write, the unit's unindex standing as the net for a run that does not
+ * end it. The lock is checked before each node's turn, before each progress
  * write and at least every minute while a selection is read or the index
  * queued: a run that lost it stops, writes nothing more, and leaves it.
  */
@@ -135,6 +136,8 @@ public class CreatorAccessUpgradeService {
   static final Duration                LOCK_CHECK_INTERVAL = Duration.ofMinutes(1);
 
   static final String                  DOCUMENTS_NODE      = "Documents";
+
+  static final String                  NT_FILE             = "nt:file";
 
   private static final String          SPACES_GROUP_PREFIX = JCRDocumentsUtil.SPACES_GROUP_PATH + "/";
 
@@ -179,9 +182,10 @@ public class CreatorAccessUpgradeService {
    * walked to its end before, has only its failed nodes retried, or only its
    * index queued. The trash and the quarantine are walked in full again, after
    * the drives, by any run that starts with a drive not done: a node trashed
-   * since the last run from that drive lies where no drive's walk reaches it. A run that reaches every unit releases the lock; it ends
-   * COMPLETED, the progress replaced by the completion marker, when every unit
-   * is done, FAILED otherwise.
+   * since the last run from that drive lies where no drive's walk reaches it.
+   * A run that reaches every unit releases the lock; it ends COMPLETED, the
+   * progress replaced by the completion marker, when every unit is done,
+   * FAILED otherwise.
    *
    * @return how the run ended, with its figures
    * @throws RepositoryException when the lock node cannot be read or locked
@@ -261,11 +265,22 @@ public class CreatorAccessUpgradeService {
       units.putAll(recorded.units());
     } else {
       List<String> listed = listUnits(state);
-      if (listed == null || !checkLock(state)) {
+      if (listed == null) {
         return lockLost(state);
       }
-      progress.list(listed);
-      listed.forEach(unit -> units.put(unit, UpgradeUnitProgress.NOT_WALKED));
+      // the units before the key telling they were listed: a listing stopped
+      // half way is listed again
+      for (String unit : listed) {
+        if (!checkLockWhenDue(state)) {
+          return lockLost(state);
+        }
+        progress.save(unit, UpgradeUnitProgress.NOT_WALKED);
+        units.put(unit, UpgradeUnitProgress.NOT_WALKED);
+      }
+      if (!checkLock(state)) {
+        return lockLost(state);
+      }
+      progress.markListed();
     }
     if (units.containsKey(TRASH_UNIT) && !UpgradeUnitProgress.NOT_WALKED.equals(units.get(TRASH_UNIT))
         && units.entrySet().stream().anyMatch(unit -> !TRASH_UNIT.equals(unit.getKey()) && !unit.getValue().isDone())) {
@@ -434,6 +449,8 @@ public class CreatorAccessUpgradeService {
         return null;
       } else if (result == UpgradeNodeResult.FAILED) {
         failed.add(node.getKey());
+      } else if (result == UpgradeNodeResult.WRITTEN) {
+        unindexIfQuarantinedFile(node.getKey());
       }
     }
     Boolean queued = queueFiles(TrashStorage.QUARANTINE_ROOT, true, state);
@@ -739,6 +756,30 @@ public class CreatorAccessUpgradeService {
                 path,
                 e);
       return false;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * Queues the unindex of a quarantined file right after the step wrote it:
+   * the write made ecms' FileIndexerAction queue its reindex, which the index
+   * would otherwise serve until the unit's own unindex of the quarantine. Read
+   * again at its turn: a node restored since is left in the index.
+   */
+  private void unindexIfQuarantinedFile(String nodeId) {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      Node node = ((ExtendedSession) getSession(systemProvider)).getNodeByIdentifier(nodeId);
+      if (node.getPath().startsWith(TrashStorage.QUARANTINE_ROOT + "/") && node.isNodeType(NT_FILE)) {
+        indexingService.unindex(FILE_INDEXING_TYPE, nodeId);
+      }
+    } catch (ItemNotFoundException e) {
+      LOG.debug("Node {} is gone, nothing to unindex", nodeId);
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.warn("Whether node {} is a quarantined file could not be read: the unit's unindex of the quarantine covers it",
+               nodeId,
+               e);
     } finally {
       systemProvider.close();
     }

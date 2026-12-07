@@ -126,19 +126,15 @@ class CreatorAccessUpgradeProgressTest {
     assertSame(failure, assertThrows(IllegalStateException.class, () -> new CreatorAccessUpgradeProgress(settingService).read()));
   }
 
-  /**
-   * The units are written before the listed key, so that a listing stopped
-   * half way is listed again. Mutant: the listed key written first.
-   */
+  /** The listed key is written alone, in the step's scope of Context.GLOBAL. */
   @Test
-  void testTheUnitsAreWrittenBeforeTheyAreMarkedListed() {
-    new CreatorAccessUpgradeProgress(settingService).list(List.of("drive:team", "trash"));
+  void testMarkingTheUnitsListedWritesTheListedKey() {
+    new CreatorAccessUpgradeProgress(settingService).markListed();
 
-    InOrder order = inOrder(settingService);
-    order.verify(settingService).set(eq(Context.GLOBAL), eq(CreatorAccessUpgradeProgress.SCOPE), eq("drive:team"), any());
-    order.verify(settingService).set(eq(Context.GLOBAL), eq(CreatorAccessUpgradeProgress.SCOPE), eq("trash"), any());
-    order.verify(settingService)
-         .set(eq(Context.GLOBAL), eq(CreatorAccessUpgradeProgress.SCOPE), eq(CreatorAccessUpgradeProgress.LISTED_KEY), any());
+    verify(settingService).set(eq(Context.GLOBAL),
+                               eq(CreatorAccessUpgradeProgress.SCOPE),
+                               eq(CreatorAccessUpgradeProgress.LISTED_KEY),
+                               any());
   }
 
   /**
