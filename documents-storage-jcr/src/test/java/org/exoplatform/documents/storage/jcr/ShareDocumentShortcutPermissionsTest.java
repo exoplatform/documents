@@ -53,6 +53,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
@@ -203,7 +204,7 @@ class ShareDocumentShortcutPermissionsTest {
                                          activityManager,
                                          bulkStorageActionService,
                                          documentService,
-                                         null);
+                                         mock(TrashStorage.class));
   }
 
   @AfterEach

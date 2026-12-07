@@ -1289,7 +1289,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         node = getIdentityRootNode(spaceService, nodeHierarchyCreator, username, ownerIdentity, sessionProvider);
         folderId = ((NodeImpl) node).getIdentifier();
       } else {
-        node = getNodeByIdentifier(session, folderId);
+        node = getUserNodeOrThrow(session, folderId, aclIdentity);
       }
       if (StringUtils.isNotBlank(folderPath)) {
         try {
@@ -1347,7 +1347,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     try {
       sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getNodeByIdentifier(session, folderId);
+      Node node = getUserNodeByIdentifier(session, folderId, aclIdentity);
       if (node == null) {
         throw new ObjectNotFoundException("Folder '%s' doesn't exist".formatted(folderId));
       }
@@ -1463,7 +1463,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         node = getIdentityRootNode(spaceService, nodeHierarchyCreator, username, ownerIdentity, sessionProvider);
         folderId = ((NodeImpl) node).getIdentifier();
       } else {
-        node = getNodeByIdentifier(session, folderId);
+        node = getUserNodeOrThrow(session, folderId, aclIdentity);
       }
       if (StringUtils.isNotBlank(folderPath)) {
         try {
@@ -1538,7 +1538,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     try {
       sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node folder = getUploadFolder(session, folderId);
+      Node folder = getUploadFolder(session, folderId, aclIdentity);
       toExistenceAction(folder, name, conflictAction);
     } catch (RepositoryException e) {
       LOG.debug("Error reading the folder {}", folderId, e);
@@ -1567,7 +1567,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     try {
       sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node folder = getUploadFolder(session, folderId);
+      Node folder = getUploadFolder(session, folderId, aclIdentity);
       Map<String, Boolean> nodeAccessList = countNodeAccessList(folder, aclIdentity);
       if (nodeAccessList.containsKey("canEdit") && !nodeAccessList.get("canEdit").booleanValue()) {
         throw new IllegalAccessException("Permission to add a document to the folder is missing");
@@ -1851,7 +1851,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         node = getIdentityRootNode(spaceService, nodeHierarchyCreator, username, ownerIdentity, sessionProvider);
         documentID = ((NodeImpl) node).getIdentifier();
       } else {
-        node = getNodeByIdentifier(session, documentID);
+        node = getUserNodeOrThrow(session, documentID, aclIdentity);
       }
       String name = cleanedNodeName(title, node.getPrimaryNodeType().getName());
       if (name.indexOf('.') == -1) {
@@ -1933,7 +1933,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         node = getIdentityRootNode(spaceService, nodeHierarchyCreator, username, ownerIdentity, sessionProvider);
         documentID = ((NodeImpl) node).getIdentifier();
       } else {
-        node = getNodeByIdentifier(session, documentID);
+        node = getUserNodeOrThrow(session, documentID, aclIdentity);
       }
       boolean isAlreadyHidden = node.isNodeType(NodeTypeConstants.EXO_HIDDENABLE);
       if (hidden && !isAlreadyHidden) {
@@ -2013,7 +2013,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         oldNode = getIdentityRootNode(spaceService, nodeHierarchyCreator, username, ownerIdentity, sessionProvider);
         fileId = ((NodeImpl) oldNode).getIdentifier();
       } else {
-        oldNode = getNodeByIdentifier(session, fileId);
+        oldNode = getUserNodeOrThrow(session, fileId, aclIdentity);
       }
       Node parentNode = oldNode.getParent();
       Node newNode = null;
@@ -2077,7 +2077,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         // A folder shortcut is followed to its target and a node that is not a
         // folder is refused, before the right is checked and the document added
         try {
-          destinationNode = getUploadFolder(session, destinationFolderId);
+          destinationNode = getUploadFolder(session, destinationFolderId, aclIdentity);
         } catch (IllegalArgumentException e) {
           throw new IllegalArgumentException("destination_is_not_a_folder", e);
         }
@@ -2138,16 +2138,19 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    *
    * @param session the user's session
    * @param folderId the folder's id, or a shortcut's
+   * @param identity the user's identity, to compute the user's rights
    * @return the folder
    * @throws ObjectNotFoundException when no node has that id, or a shortcut's
-   *           target is gone
+   *           target is gone, or the folder is in the trash and the user is not
+   *           a platform administrator
    * @throws IllegalArgumentException when the node is not a folder
    * @throws RepositoryException when the node can't be read
    */
-  private Node getUploadFolder(Session session, String folderId) throws ObjectNotFoundException, RepositoryException {
-    Node folder = getNodeByIdentifier(session, folderId);
+  private Node getUploadFolder(Session session, String folderId, Identity identity) throws ObjectNotFoundException,
+                                                                                    RepositoryException {
+    Node folder = getUserNodeByIdentifier(session, folderId, identity);
     if (folder != null && folder.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
-      folder = getNodeByIdentifier(session, folder.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
+      folder = getUserNodeByIdentifier(session, folder.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString(), identity);
     }
     if (folder == null) {
       throw new ObjectNotFoundException("The folder " + folderId + " doesn't exist");
@@ -2169,7 +2172,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       if (sourceNode == null) {
         throw new ObjectNotFoundException("Source node with id '" + nodeId + "' not found");
       }
-      Node destintionNode = getNodeByIdentifier(session, destintionNodeId);
+      Node destintionNode = getUserNodeByIdentifier(session, destintionNodeId, aclIdentity);
       if (destintionNode == null) {
         throw new ObjectNotFoundException("Destintion node with id '" + nodeId + "' not found");
       }
@@ -2771,7 +2774,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
       sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
       Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
-      Node node = getNodeByIdentifier(session, documentID);
+      Node node = getUserNodeOrThrow(session, documentID, aclIdentity);
       Map<String, String[]> permissions = new HashMap<>();
       List<PermissionEntry> permissionsList = nodePermissionEntity.getPermissions();
       if (node.hasProperty(NodeTypeConstants.EXO_OWNER)) {
@@ -2875,7 +2878,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       ManageableRepository repository = repositoryService.getCurrentRepository();
       Session systemSession = sessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(), repository);
       Session session = systemSession;
-      Node currentNode = getNodeByIdentifier(session, documentId);
+      Node currentNode = getUserNodeOrThrow(session, documentId, aclIdentity);
       // add symlink to destination user
       org.exoplatform.social.core.identity.model.Identity destIdentity = identityManager.getIdentity(String.valueOf(destId));
       if (destIdentity != null && destIdentity.isDeleted()) {
@@ -2898,7 +2901,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
       if (currentNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
         String sourceNodeId = currentNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
-        currentNode = getNodeByIdentifier(session, sourceNodeId);
+        currentNode = getUserNodeOrThrow(session, sourceNodeId, aclIdentity);
       }
       Node linkNode = null;
       if (shared.hasNode(currentNode.getName())) {
@@ -3175,7 +3178,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       makeCurrent(aclIdentity);
       sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getNodeByIdentifier(session, documentId);
+      Node node = getUserNodeByIdentifier(session, documentId, aclIdentity);
       path = node == null ? null : node.getPath();
       if (node == null || !JCRDocumentsUtil.hasEditPermission(session, node)) {
         throw new IllegalAccessException("User doesn't have edit permission on file '%s'".formatted(path == null ? documentId :
@@ -3833,8 +3836,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
       sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
       Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
-      node = getNodeByIdentifier(session, documentId);
-      if (!JCRDocumentsUtil.hasEditPermission(session, node)) {
+      node = getUserNodeByIdentifier(session, documentId, aclIdentity);
+      if (node == null || !JCRDocumentsUtil.hasEditPermission(session, node)) {
         throw new AccessDeniedException();
       }
       if (node.canAddMixin(NodeTypeConstants.EXO_MODIFY)) {
@@ -3905,12 +3908,12 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       sessionProvider = getUserSessionProvider(repositoryService, identity);
       ManageableRepository repository = repositoryService.getCurrentRepository();
       Session session = sessionProvider.getSession(COLLABORATION, repository);
-      Node currentNode = getNodeByIdentifier(session, documentId);
+      Node currentNode = getUserNodeOrThrow(session, documentId, identity);
       // add symlink to destination document
       rootNode = (Node) session.getItem(destPath);
-      if (currentNode != null && currentNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
+      if (currentNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
         String sourceNodeId = currentNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
-        currentNode = getNodeByIdentifier(session, sourceNodeId);
+        currentNode = getUserNodeOrThrow(session, sourceNodeId, identity);
       }
       // add referencable mixin to the node if isn't referencable
       if (!currentNode.isNodeType(NodeTypeConstants.MIX_REFERENCEABLE)
@@ -3919,7 +3922,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         currentNode.save();
       }
       Node linkNode;
-      if (currentNode != null && rootNode.hasNode(currentNode.getName())) {
+      if (rootNode.hasNode(currentNode.getName())) {
         linkNode = handleShortcutDocConflict(rootNode, currentNode, conflictAction);
       } else {
         linkNode = rootNode.addNode(currentNode.getName(), NodeTypeConstants.EXO_SYMLINK);
@@ -4328,6 +4331,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       Version version = (Version) session.getNodeByUUID(versionId);
       versionFileNode.setId(versionId);
       Node frozen = version.getNode(NodeTypeConstants.JCR_FROZEN_NODE);
+      if (isHiddenInTrash(node, identity) || isHiddenInTrash(frozen, identity)) {
+        throw new ItemNotFoundException("Node with id " + originFileId + " not found");
+      }
       if (frozen.hasProperty(EOO_COMMENT_ID)) {
         String commentId = frozen.getProperty(EOO_COMMENT_ID).getString();
         if (StringUtils.isNotBlank(commentId)) {
@@ -4372,6 +4378,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         String frozenUuid = Utils.getStringProperty(frozen, NodeTypeConstants.JCR_FROZEN_UUID);
         node = session.getNodeByUUID(frozenUuid);
         if (node != null) {
+          if (isHiddenInTrash(node, identity)) {
+            throw new ItemNotFoundException("Node with id " + frozenUuid + " not found");
+          }
           // The restore brings back the version, but the document keeps its
           // current access list, in the new version too
           Map<String, String[]> ownPermissions = JCRDocumentsUtil.getOwnPermissions(node);
@@ -4555,6 +4564,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       sessionProvider = getUserSessionProvider(repositoryService, identity);
       Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
       Node node = session.getNodeByUUID(nodeId);
+      if (isHiddenInTrash(node, identity)) {
+        throw new ItemNotFoundException("Node with id " + nodeId + " not found");
+      }
       if (node.hasNode(NodeTypeConstants.JCR_CONTENT)) {
         // Make the file versionable if it isn't yet: otherwise the whole write was
         // silently skipped and no version was ever created (mirror
@@ -4632,8 +4644,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       sessionProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, aclUserIdentity);
       Session session = sessionProvider.getSession(manageableRepository.getConfiguration().getDefaultWorkspaceName(),
                                                    manageableRepository);
-      Node node = getNodeByIdentifier(session, nodeId);
-      return JCRDocumentsUtil.hasEditPermission(session, node);
+      Node node = getUserNodeByIdentifier(session, nodeId, aclUserIdentity);
+      return node != null && JCRDocumentsUtil.hasEditPermission(session, node);
     } catch (Exception e) {
       LOG.error("Error while checking edit permissions on document {}", nodeId, e);
       return false;
@@ -4741,6 +4753,24 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   private Node getUserNodeByIdentifier(Session session, String documentId, Identity identity) {
     Node node = getNodeByIdentifier(session, documentId);
     return node == null || isHiddenInTrash(node, identity) ? null : node;
+  }
+
+  /**
+   * Resolves the node a write is aimed at, as
+   * {@link #getUserNodeByIdentifier(Session, String, Identity)} does, and fails
+   * when there is none: a node in the trash that the user may not read is
+   * refused as a missing one is.
+   *
+   * @throws ObjectNotFoundException when no node has the identifier, when the
+   *           user can't read it, or when it is in the trash and the user is
+   *           not a platform administrator
+   */
+  private Node getUserNodeOrThrow(Session session, String documentId, Identity identity) throws ObjectNotFoundException {
+    Node node = getUserNodeByIdentifier(session, documentId, identity);
+    if (node == null) {
+      throw new ObjectNotFoundException(String.format(NODE_NOT_FOUND_MESSAGE, documentId));
+    }
+    return node;
   }
 
   /**
@@ -5106,6 +5136,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
       if (StringUtils.isNotEmpty(folderId)) {
         parent = ((ExtendedSession) session).getNodeByIdentifier(folderId);
+        if (isHiddenInTrash(parent, identity)) {
+          // refused as a missing folder, before the action is started
+          throw new ObjectNotFoundException(String.format(NODE_NOT_FOUND_MESSAGE, folderId));
+        }
       }
       actionData.setParentFolder(getFolderLink(parent, space));
       actionData.setParentFolderName(parent.getName());

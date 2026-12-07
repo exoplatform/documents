@@ -2691,6 +2691,127 @@ public class JCRDocumentFileStorageTest {
 
   }
 
+  /**
+   * Sharing a shortcut follows it to its target, which is refused as a missing
+   * node when it is in the trash, but for a platform administrator. Out of the
+   * trash, the sharing goes on to the shortcut it adds to the destination.
+   */
+  @Test
+  public void shareDocumentRefusesAShortcutToATrashedNodeToAnyoneButAnAdministrator() throws Exception {
+    Session systemSession = mock(Session.class);
+    Identity destination = mock(Identity.class);
+    org.exoplatform.services.security.Identity user = mock(org.exoplatform.services.security.Identity.class);
+    Node rootNode = mock(Node.class);
+    Node sharedNode = mock(Node.class);
+    Node shortcut = mock(Node.class);
+    Node target = mock(Node.class);
+    Property targetId = mock(Property.class);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    when(SessionProvider.createSystemProvider()).thenReturn(sessionProvider);
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = mock(RepositoryEntry.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryEntry.getDefaultWorkspaceName()).thenReturn("collaboration");
+    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    when(identityManager.getIdentity("1")).thenReturn(destination);
+    when(destination.getProviderId()).thenReturn("USER");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "shortcutId")).thenReturn(shortcut);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "targetId")).thenReturn(target);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
+                                                                       nodeHierarchyCreator,
+                                                                       destination,
+                                                                       systemSession))
+                      .thenReturn(rootNode);
+    when(rootNode.getNode("Documents")).thenReturn(rootNode);
+    when(rootNode.addNode("Shared")).thenReturn(sharedNode);
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    when(shortcut.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(targetId);
+    when(targetId.getString()).thenReturn("targetId");
+    when(target.getName()).thenReturn("target");
+    when(trashStorage.isInTrash(target)).thenReturn(true);
+
+    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                                                 () -> jcrDocumentFileStorage.shareDocument("shortcutId", 1L, user, false));
+    assertTrue(refusal.getCause() instanceof ObjectNotFoundException);
+    verify(sharedNode, never()).addNode(anyString(), anyString());
+
+    assertNotRefusedAsMissing(() -> jcrDocumentFileStorage.shareDocument("shortcutId", 1L, ADMINISTRATOR, false));
+    verify(sharedNode, times(1)).addNode("target", NodeTypeConstants.EXO_SYMLINK);
+
+    when(trashStorage.isInTrash(target)).thenReturn(false);
+    assertNotRefusedAsMissing(() -> jcrDocumentFileStorage.shareDocument("shortcutId", 1L, user, false));
+    verify(sharedNode, times(2)).addNode("target", NodeTypeConstants.EXO_SYMLINK);
+  }
+
+  /**
+   * The sharing goes on past the lookup, to collaborators the test does not
+   * wire: it may fail there, but not as a node that is missing.
+   */
+  private static void assertNotRefusedAsMissing(Runnable action) {
+    try {
+      action.run();
+    } catch (IllegalStateException e) {
+      assertFalse(e.getCause() instanceof ObjectNotFoundException);
+    }
+  }
+
+  /**
+   * An import into a folder in the trash is answered as one into a missing
+   * folder to everyone but a platform administrator, and no action is started.
+   * The session that reads the folder is closed whatever the outcome: the import
+   * opens a session of its own. Out of the trash, the folder takes the import.
+   */
+  @Test
+  public void importFilesRefusesATrashedFolderToAnyoneButAnAdministrator() throws Exception {
+    SessionImpl shareeSession = mockUserSession(SHAREE);
+    SessionImpl adminSession = mockUserSession(ADMINISTRATOR);
+    SessionProvider shareeProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, SHAREE);
+    SessionProvider adminProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, ADMINISTRATOR);
+    NodeImpl folder = mock(NodeImpl.class);
+    when(folder.getIdentifier()).thenReturn("folderIdentifier");
+    when(shareeSession.getNodeByIdentifier("folderIdentifier")).thenReturn(folder);
+    when(adminSession.getNodeByIdentifier("folderIdentifier")).thenReturn(folder);
+    when(uploadService.getUploadResource(any())).thenReturn(mock(UploadResource.class));
+    when(trashStorage.isInTrash(folder)).thenReturn(true);
+
+    assertTrue("a user who is not an administrator", importIsRefused(SHAREE));
+    verify(shareeProvider).close();
+    verify(bulkStorageActionService, never()).executeBulkAction(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyLong());
+
+    assertFalse("a platform administrator", importIsRefused(ADMINISTRATOR));
+    verify(adminProvider).close();
+    verifyImportStartedFor(ADMINISTRATOR);
+
+    when(trashStorage.isInTrash(folder)).thenReturn(false);
+    assertFalse("the user, once the folder is restored", importIsRefused(SHAREE));
+    verify(shareeProvider, times(2)).close();
+    verifyImportStartedFor(SHAREE);
+  }
+
+  /** The import of the identity is started once, with the repository service and the folder's identifier. */
+  private void verifyImportStartedFor(org.exoplatform.services.security.Identity user) {
+    verify(bulkStorageActionService).executeBulkAction(eq(repositoryService),
+                                                       any(),
+                                                       any(),
+                                                       any(),
+                                                       any(),
+                                                       any(),
+                                                       argThat((ActionData data) -> data.getIdentity() == user),
+                                                       eq("folderIdentifier"),
+                                                       any(),
+                                                       eq(1L));
+  }
+
+  private boolean importIsRefused(org.exoplatform.services.security.Identity user) throws Exception {
+    try {
+      jcrDocumentFileStorage.importFiles("1", null, null, "folderIdentifier", null, null, user, "1", 1L);
+      return false;
+    } catch (ObjectNotFoundException e) {
+      return true;
+    }
+  }
+
   @Test
   public void TestUpdatePermission() throws RepositoryException {
     org.exoplatform.services.security.Identity aclIdentity = mock(org.exoplatform.services.security.Identity.class);
