@@ -119,9 +119,6 @@ public class WebdavWriteCommandHandler {
 
   private static final String     COPY_NOT_READ                  = "The copy was made but could not be read";
 
-  private static final String     VERSION_ACCESS_NOT_KEPT        =
-                                                          "The version is restored, but the document's access could not be kept";
-
   private static final Context    LOCK_CONTEXT                   = Context.GLOBAL.id("WebDav");
 
   private static final Scope      LOCK_SCOPE                     = Scope.APPLICATION.id("WebDavLock");
@@ -583,25 +580,39 @@ public class WebdavWriteCommandHandler {
     // nodes below it keep the access lists they have now
     Map<String, String[]> ownPermissions = JCRDocumentsUtil.getOwnPermissions(node);
     Map<String, Map<String, String[]>> descendantsPermissions = JCRDocumentsUtil.getDescendantsOwnPermissions(node);
+    // The drive the document lies in by its own path, read before the restore,
+    // which a put-back failure names: such a failure is recorded for the retry
+    // in a space drive, or with no drive when that drive cannot be read
+    String drive = null;
+    boolean recordsFailure = true;
+    try {
+      drive = getDocumentSpaceGuard().getStoredDriveRoot(node);
+      recordsFailure = drive != null;
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.debug("The drive of {} could not be read", jcrPath, e);
+    }
     node.restore(restoreVersion, true);
-    keepAccessLists(session, node, ownPermissions, descendantsPermissions);
+    keepAccessLists(session, node, ownPermissions, descendantsPermissions, recordsFailure, drive);
   }
 
   /**
    * Puts back the access lists read before a restore, through a system
    * session. The restored document is checked in: it is checked out, and
    * checked in again, only when the private-access mixin has to be added or
-   * removed on it or on a node below it, which a checked-in node refuses.
+   * removed on it or on a node below it, which a checked-in node refuses. A
+   * failure is rethrown, and recorded for the retry when told to.
    */
   @SneakyThrows
   private void keepAccessLists(Session session,
                                Node node,
                                Map<String, String[]> ownPermissions,
-                               Map<String, Map<String, String[]>> descendantsPermissions) {
+                               Map<String, Map<String, String[]>> descendantsPermissions,
+                               boolean recordsFailure,
+                               String drive) {
     String uuid = node.getUUID();
+    String workspace = session.getWorkspace().getName();
     try {
       ManageableRepository repository = repositoryService.getDefaultRepository();
-      String workspace = session.getWorkspace().getName();
       // The restore changed the mixins that the user's session still holds
       boolean mixinChange = JCRDocumentsUtil.needsMixinChange(repository,
                                                               workspace,
@@ -619,22 +630,16 @@ public class WebdavWriteCommandHandler {
       }
     } catch (RepositoryException | RepositoryConfigurationException | RuntimeException e) {
       LOG.error("Checkout of document {} cancelled, but its access list could not be kept: check its access", uuid, e);
+      if (recordsFailure) {
+        JCRDocumentsUtil.recordFailedPutBack(getArrivalFailureRecorder(),
+                                             getDocumentSpaceGuard(),
+                                             repositoryService,
+                                             workspace,
+                                             uuid,
+                                             drive,
+                                             ownPermissions);
+      }
       throw e;
-    }
-  }
-
-  /**
-   * @return the path of the drive of the space the document belongs to, null
-   *         outside every space or when its space cannot be read, which the
-   *         guard's refusal then reports
-   */
-  private String getSpaceDrive(DocumentSpaceGuard guard, Node node) {
-    try {
-      Space space = guard.getDocumentSpace(node);
-      return space == null ? null : guard.getDriveRoot(space);
-    } catch (Exception e) {
-      LOG.debug("The space of {} could not be read", node, e);
-      return null;
     }
   }
 
