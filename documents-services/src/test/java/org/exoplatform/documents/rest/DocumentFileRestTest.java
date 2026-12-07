@@ -1240,24 +1240,41 @@ public class DocumentFileRestTest {
   }
 
   @Test
-  public void getNewName() throws ObjectNotFoundException, ObjectAlreadyExistsException, IllegalAccessException {
+  public void getNewName() throws Exception {
     Response response = documentFileRest.getNewName(null, "patg", 1L, null);
     assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
     response = documentFileRest.getNewName("123", "patg", 1L, null);
     assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
     response = documentFileRest.getNewName("123", "patg", 1L, "125");
     assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
-    when(documentFileService.getNewName(1L, "123", "path", "test")).thenReturn("new");
+    org.exoplatform.services.security.Identity userID = mockRestUserForOwnerNotFound();
+    when(documentFileStorage.getNewName(1L, "123", "path", "test", userID)).thenReturn("new");
     response = documentFileRest.getNewName("123", "path", 1L, "test");
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
-    when(documentFileService.getNewName(1L, "123", "path", "test")).thenThrow(RuntimeException.class);
+    assertEquals("new", response.getEntity());
+    when(documentFileStorage.getNewName(1L, "123", "path", "test", userID)).thenThrow(RuntimeException.class);
     response = documentFileRest.getNewName("123", "path", 1L, "test");
     assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
   }
 
+  /** The folder is resolved for the user who asks, never through the call that carries no user. */
   @Test
-  public void getNewNameOwnerNotFound() throws ObjectNotFoundException, ObjectAlreadyExistsException, IllegalAccessException {
-    when(documentFileService.getNewName(1L, "123", "path", "test")).thenThrow(new ObjectNotFoundException("not found"));
+  @SuppressWarnings("deprecation")
+  public void getNewNameIsAskedOnBehalfOfTheCurrentUser() throws Exception {
+    org.exoplatform.services.security.Identity userID = mockRestUserForOwnerNotFound();
+    when(documentFileStorage.getNewName(1L, "123", "path", "test", userID)).thenReturn("new");
+
+    Response response = documentFileRest.getNewName("123", "path", 1L, "test");
+
+    assertEquals("new", response.getEntity());
+    verify(documentFileStorage, times(1)).getNewName(1L, "123", "path", "test", userID);
+    verify(documentFileStorage, never()).getNewName(anyLong(), anyString(), anyString(), anyString());
+  }
+
+  @Test
+  public void getNewNameOwnerNotFound() throws Exception {
+    org.exoplatform.services.security.Identity userID = mockRestUserForOwnerNotFound();
+    when(documentFileStorage.getNewName(1L, "123", "path", "test", userID)).thenThrow(new ObjectNotFoundException("not found"));
     Response response = documentFileRest.getNewName("123", "path", 1L, "test");
     assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
   }

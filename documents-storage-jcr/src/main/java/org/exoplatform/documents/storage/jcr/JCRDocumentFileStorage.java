@@ -495,7 +495,13 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         ((QueryImpl) jcrQuery).setLimit(limit);
         QueryResult queryResult = jcrQuery.execute();
         NodeIterator nodeIterator = queryResult.getNodes();
-        files = toFileNodes(identityManager, nodeIterator, aclIdentity, session, spaceService, showHiddenFiles);
+        files = toFileNodes(identityManager,
+                            nodeIterator,
+                            aclIdentity,
+                            session,
+                            spaceService,
+                            showHiddenFiles,
+                            target -> isHiddenInTrash(target, aclIdentity));
         return files;
       } else {
         String workspace = session.getWorkspace().getName();
@@ -663,8 +669,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     while (nodeIterator.hasNext()) {
       Node symlink = nodeIterator.nextNode();
       try {
-        Node targetNode = resolveSymlinks(session, symlink);
-        if (targetNode == null || isHiddenInTrash(targetNode, aclIdentity)) {
+        Node targetNode = resolveSymlinks(session, aclIdentity, symlink);
+        if (targetNode == null) {
           continue;
         }
         List<String> targetPaths;
@@ -878,7 +884,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         }
       }
       if (parent != null && StringUtils.isNotBlank(folderPath)) {
-        Node relativeParent = getNodeByPath(parent, folderPath, sessionProvider, systemProviders);
+        Node relativeParent = getNodeByPath(parent, folderPath, sessionProvider, systemProviders, aclIdentity);
         if (relativeParent == null) {
           throw new ObjectNotFoundException("Parent Relative Folder '%s' under '%s' doesn't exist".formatted(folderPath, parent.getPath()));
         }
@@ -1015,7 +1021,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                         new EntityCollection(rows),
                         aclIdentity,
                         spaceService,
-                        includeHiddenFiles).stream().filter(kind).forEach(children::add);
+                        includeHiddenFiles,
+                        // a shortcut to a node in the trash is left out, as one to a missing node is,
+                        // unless the user is a platform administrator
+                        target -> isHiddenInTrash(target, aclIdentity)).stream().filter(kind).forEach(children::add);
       rowsRead += rows.size();
       if (rows.size() < rowsAsked) {
         break;
@@ -1046,7 +1055,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         node = getUserNodeByIdentifier(session, folderId, aclIdentity);
       }
       if (StringUtils.isNotBlank(folderPath)) {
-        node = getNodeByPath(node, folderPath, sessionProvider, systemProviders);
+        node = getNodeByPath(node, folderPath, sessionProvider, systemProviders, aclIdentity);
       }
       String homePath = "";
       if (node != null) {
@@ -1194,6 +1203,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                                                       node.getName();
         List<FullTreeItem> children = getAllFolderInNode(node,
                                                          session,
+                                                         aclIdentity,
                                                          destinationNode,
                                                          withChildren,
                                                          showHidden,
@@ -1220,6 +1230,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
   private List<FullTreeItem> getAllFolderInNode(Node node,
                                                 Session session,
+                                                Identity aclIdentity,
                                                 Node destinationNode,
                                                 boolean withChildren,
                                                 boolean showHidden,
@@ -1236,7 +1247,11 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                                                                         .getString() :
                                                                              childNode.getName();
         if (childNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
-          Node parentNode = getNodeByIdentifier(session, childNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
+          // a target the user can't read, or that is in the trash for a user who
+          // is not a platform administrator, is left out as a missing one is
+          Node parentNode = getUserNodeByIdentifier(session,
+                                                    childNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString(),
+                                                    aclIdentity);
           // skip if the source is not a folder or that the symlink is inside
           // its source folder
           if (parentNode != null && (!parentNode.isNodeType(NodeTypeConstants.NT_UNSTRUCTURED)
@@ -1250,7 +1265,13 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         if (childNode != null) {
           List<FullTreeItem> folderChildListNodes = new ArrayList<>();
           if (withChildren || (destinationNode != null && destinationNode.getPath().contains(childNode.getPath()))) {
-            folderChildListNodes = getAllFolderInNode(childNode, session, destinationNode, withChildren, showHidden, ownerId);
+            folderChildListNodes = getAllFolderInNode(childNode,
+                                                      session,
+                                                      aclIdentity,
+                                                      destinationNode,
+                                                      withChildren,
+                                                      showHidden,
+                                                      ownerId);
           } else if (!hasFolderNodes(childNode, showHidden)) {
             folderChildListNodes = null;
           }
@@ -1803,25 +1824,14 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         node = getIdentityRootNode(spaceService, nodeHierarchyCreator, ownerIdentity, systemSession);
         folderId = ((NodeImpl) node).getIdentifier();
       } else {
-        node = getNodeByIdentifier(systemSession, folderId);
-      }
-      if (StringUtils.isNotBlank(folderPath)) {
-        try {
-          node = node.getNode(java.net.URLDecoder.decode(folderPath, StandardCharsets.UTF_8).replace("%", "%25"));
-        } catch (RepositoryException repositoryException) {
-          throw new ObjectNotFoundException("Folder with path : " + folderPath + " isn't found");
+        // the call carries no user, and a folder in the trash is read by the
+        // platform administrators only: it is answered as a missing one
+        node = getNodeOutsideTrash(systemSession, folderId);
+        if (node == null) {
+          throw new ObjectNotFoundException(String.format(NODE_NOT_FOUND_MESSAGE, folderId));
         }
       }
-      String name = Text.escapeIllegalJcrChars(cleanName(title.toLowerCase(), NodeTypeConstants.NT_FOLDER));
-      int i = 0;
-      String newName = name;
-      String newTitle = title;
-      while ((node.hasNode(newName))) {
-        i++;
-        newTitle = title + " (" + i + ")";
-        newName = Text.escapeIllegalJcrChars(cleanName(newTitle.toLowerCase(), NodeTypeConstants.NT_FOLDER));
-      }
-      return newTitle;
+      return nextFreeFolderTitle(node, folderPath, title);
     } catch (ObjectNotFoundException e) {
       throw e;
     } catch (Exception e) {
@@ -1831,6 +1841,76 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         systemSessionProvider.close();
       }
     }
+  }
+
+  @Override
+  public String getNewName(long ownerId,
+                           String folderId,
+                           String folderPath,
+                           String title,
+                           Identity aclIdentity) throws IllegalAccessException,
+                                                 ObjectAlreadyExistsException,
+                                                 ObjectNotFoundException {
+    SessionProvider sessionProvider = null;
+    try {
+      Node node = null;
+      sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
+      Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
+      if (StringUtils.isBlank(folderId) && ownerId > 0) {
+        org.exoplatform.social.core.identity.model.Identity ownerIdentity = identityManager.getIdentity(String.valueOf(ownerId));
+        try {
+          node = getIdentityRootNode(spaceService, nodeHierarchyCreator, aclIdentity.getUserId(), ownerIdentity, sessionProvider);
+        } catch (PathNotFoundException | AccessDeniedException e) {
+          node = null;
+        }
+        if (node == null) {
+          throw new ObjectNotFoundException(String.format("Drive of owner %s not found", ownerId));
+        }
+        folderId = ((NodeImpl) node).getIdentifier();
+      } else {
+        // the folder is resolved with the user's identity and read permission: a
+        // folder in the trash is read by the platform administrators only
+        node = getUserNodeOrThrow(session, folderId, aclIdentity);
+      }
+      return nextFreeFolderTitle(node, folderPath, title);
+    } catch (ObjectNotFoundException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new IllegalStateException("Error retrieving folder'" + folderId + "' breadcrumb", e);
+    } finally {
+      if (sessionProvider != null) {
+        sessionProvider.close();
+      }
+    }
+  }
+
+  /**
+   * The title, or the title followed by the first number that is free, for a
+   * folder under a folder, whose node name the title gives.
+   *
+   * @throws ObjectNotFoundException when the folder path doesn't lead to a
+   *           folder under the folder
+   */
+  private String nextFreeFolderTitle(Node folder, String folderPath, String title) throws ObjectNotFoundException,
+                                                                                    RepositoryException {
+    Node node = folder;
+    if (StringUtils.isNotBlank(folderPath)) {
+      try {
+        node = node.getNode(java.net.URLDecoder.decode(folderPath, StandardCharsets.UTF_8).replace("%", "%25"));
+      } catch (RepositoryException repositoryException) {
+        throw new ObjectNotFoundException("Folder with path : " + folderPath + " isn't found");
+      }
+    }
+    String name = Text.escapeIllegalJcrChars(cleanName(title.toLowerCase(), NodeTypeConstants.NT_FOLDER));
+    int i = 0;
+    String newName = name;
+    String newTitle = title;
+    while ((node.hasNode(newName))) {
+      i++;
+      newTitle = title + " (" + i + ")";
+      newName = Text.escapeIllegalJcrChars(cleanName(newTitle.toLowerCase(), NodeTypeConstants.NT_FOLDER));
+    }
+    return newTitle;
   }
 
   @Override
@@ -2670,19 +2750,23 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * that names the public folder is read through a system session, and the node
    * returned belongs to it: the provider of that session is added to
    * {@code systemProviders}, and the caller closes it once it has read the node
-   * for the last time.
+   * for the last time. A shortcut met in the middle of the path is followed to
+   * its target, and a target in the trash is answered as a missing one unless
+   * the user is a platform administrator.
    *
    * @param node the node the path starts from
    * @param folderPath the folder path
    * @param sessionProvider the provider of the caller's session
    * @param systemProviders where the providers opened here are added
+   * @param identity the user whose rights apply to the shortcuts followed
    * @return the node, null when the path leads to none
    * @throws ObjectNotFoundException when the folder isn't found
    */
   private Node getNodeByPath(Node node,
                              String folderPath,
                              SessionProvider sessionProvider,
-                             List<SessionProvider> systemProviders) throws ObjectNotFoundException {
+                             List<SessionProvider> systemProviders,
+                             Identity identity) throws ObjectNotFoundException {
     String parentPath = "";
     try {
       parentPath = node.getPath();
@@ -2750,7 +2834,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
           if (StringUtils.isNotBlank(nodeName) && currentNode != null) {
             if (currentNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
               String sourceNodeId = currentNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
-              currentNode = getNodeByIdentifier(currentNode.getSession(), sourceNodeId);
+              currentNode = getUserNodeByIdentifier(currentNode.getSession(), sourceNodeId, identity);
             }
             nodeName = java.net.URLDecoder.decode(nodeName, StandardCharsets.UTF_8).replace("%", "%25");
             if (currentNode != null) {
@@ -2916,7 +3000,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
           }
           if (!isDocumentSharedWithSamePermissions(currentNode, linkNode, destIdentity)) {
             linkNode = alignShortcutAccessList(systemSession, linkNode, currentNode);
-            broadcastShare(documentId, destId, destIdentity, linkNode, notifyMember);
+            broadcastShare(documentId, destId, aclIdentity, destIdentity, linkNode, notifyMember);
           }
           return;
         }
@@ -2961,7 +3045,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
       ((ExtendedNode) linkNode).setPermissions(permissions);
       session.save();
-      broadcastShare(documentId, destId, destIdentity, linkNode, notifyMember);
+      broadcastShare(documentId, destId, aclIdentity, destIdentity, linkNode, notifyMember);
     } catch (Exception e) {
       throw new IllegalStateException("Error updating sharing of document'" + documentId + " to identity " + destId, e);
     } finally {
@@ -2976,11 +3060,12 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
   private void broadcastShare(String documentId,
                               long destId,
+                              Identity aclIdentity,
                               org.exoplatform.social.core.identity.model.Identity destIdentity,
                               Node linkNode,
                               boolean notifyMember) {
     if (notifyMember) {
-      notifyMember(documentId, destId);
+      notifyMember(documentId, destId, aclIdentity);
     } else {
       Utils.broadcast(listenerService, "share_document_event", destIdentity, linkNode);
     }
@@ -3075,14 +3160,34 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                        .equals(linkNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
   }
 
+  /**
+   * Notifies the member a document is shared with. The call carries no user, so
+   * a document in the trash is answered as a missing one, whoever asked.
+   */
   public void notifyMember(String documentId, long destId) {
+    notifyMember(documentId, destId, null);
+  }
+
+  /**
+   * Notifies the member a document is shared with, on behalf of the user who
+   * shares it: a document in the trash is answered as a missing one, unless the
+   * user is a platform administrator.
+   *
+   * @param aclIdentity the user who shares the document, null when no user is
+   *          behind the call
+   */
+  private void notifyMember(String documentId, long destId, Identity aclIdentity) {
     SessionProvider sessionProvider = null;
     try {
       sessionProvider = SessionProvider.createSystemProvider();
       ManageableRepository repository = repositoryService.getCurrentRepository();
       Session systemSession = sessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(), repository);
       org.exoplatform.social.core.identity.model.Identity destIdentity = identityManager.getIdentity(String.valueOf(destId));
-      Node currentNode = getNodeByIdentifier(systemSession, documentId);
+      // the notification names the document: none for one in the trash or missing
+      Node currentNode = getUserNodeByIdentifier(systemSession, documentId, aclIdentity);
+      if (currentNode == null) {
+        throw notFound(documentId);
+      }
       Utils.broadcast(listenerService, "share_document_event", destIdentity, currentNode);
     } catch (Exception e) {
       throw new IllegalStateException("Error updating sharing of document'" + documentId + " to identity " + destId, e);
@@ -3152,7 +3257,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     try {
       SessionProvider sessionProvider = SessionProvider.createSystemProvider();
       session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getNodeByIdentifier(session, documentId);
+      Node node = getNodeOutsideTrash(session, documentId);
+      if (node == null) {
+        throw notFound(documentId);
+      }
       if (node.isNodeType(NodeTypeConstants.EXO_TRANSCRIPTION)
           && node.hasProperty(NodeTypeConstants.EXO_TRANSCRIPTION)) {
         InputStream stream = node.getProperty(NodeTypeConstants.EXO_TRANSCRIPTION).getStream();
@@ -3210,7 +3318,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     try { // NOSONAR
       sessionProvider = SessionProvider.createSystemProvider();
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getNodeByIdentifier(session, documentId);
+      // no user: a file in the trash is answered as a missing one
+      Node node = getNodeOutsideTrash(session, documentId);
       if (node == null) {
         throw new ObjectNotFoundException("File with id '%s' wasn't found".formatted(documentId));
       }
@@ -3262,7 +3371,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      return toTranscriptionState(getTranscribedNode(session, documentId));
+      return toTranscriptionState(getTranscribedNodeAsSystem(session, documentId));
     } catch (RepositoryException e) {
       throw new IllegalStateException("Error reading the transcription state of media file '%s'".formatted(documentId), e);
     } finally {
@@ -3278,7 +3387,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getTranscribedNode(session, documentId);
+      Node node = getTranscribedNodeAsSystem(session, documentId);
       writeTranscriptionState(node, state);
       session.save();
     } catch (RepositoryException e) {
@@ -3296,7 +3405,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getTranscribedNode(session, documentId);
+      Node node = getTranscribedNodeAsSystem(session, documentId);
       if (node.isNodeType(NodeTypeConstants.EXO_TRANSCRIPTION_STATE)) {
         return false;
       }
@@ -3321,7 +3430,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getTranscribedNode(session, documentId);
+      Node node = getTranscribedNodeAsSystem(session, documentId);
       if (!node.isNodeType(NodeTypeConstants.EXO_TRANSCRIPTION_STATE)
           || toTranscriptionState(node).status() == TranscriptionStatus.DONE) {
         return false;
@@ -3352,7 +3461,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getTranscribedNode(session, documentId);
+      Node node = getTranscribedNodeAsSystem(session, documentId);
       if (!node.isNodeType(NodeTypeConstants.EXO_TRANSCRIPTION)) {
         node.addMixin(NodeTypeConstants.EXO_TRANSCRIPTION);
       }
@@ -3401,7 +3510,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      return readBinaryProperty(getTranscribedNode(session, documentId),
+      return readBinaryProperty(getTranscribedNodeAsSystem(session, documentId),
                                 NodeTypeConstants.EXO_TRANSCRIPTION_STATE,
                                 NodeTypeConstants.EXO_TRANSCRIPTION_SEGMENTS);
     } catch (RepositoryException | IOException e) {
@@ -3427,7 +3536,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getTranscribedNode(session, documentId);
+      Node node = getTranscribedNodeAsSystem(session, documentId);
       TranscriptionState state = toTranscriptionState(node);
       if (state.status() != TranscriptionStatus.DONE || !Objects.equals(state.updated(), transcriptUpdated)) {
         return false;
@@ -3576,7 +3685,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       makeCurrent(aclIdentity);
       sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getTranscribedNode(session, documentId);
+      Node node = getTranscribedNode(session, documentId, aclIdentity);
       if (!JCRDocumentsUtil.hasEditPermission(session, node)) {
         throw new IllegalAccessException("User may not edit file '%s'".formatted(documentId));
       }
@@ -3649,7 +3758,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getNodeByIdentifier(session, documentId);
+      // no user: a file in the trash is answered as a missing one
+      Node node = getNodeOutsideTrash(session, documentId);
       if (node == null) {
         throw new ObjectNotFoundException("File '%s' doesn't exist".formatted(documentId));
       }
@@ -3685,7 +3795,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getTranscribedNode(session, documentId);
+      Node node = getTranscribedNodeAsSystem(session, documentId);
       if (!isTranscriptAt(node, transcriptUpdated)) {
         return false;
       }
@@ -3743,7 +3853,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       makeCurrent(aclIdentity);
       sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getTranscribedNode(session, documentId);
+      Node node = getTranscribedNode(session, documentId, aclIdentity);
       if (!JCRDocumentsUtil.hasEditPermission(session, node)) {
         throw new IllegalAccessException("User may not edit file '%s'".formatted(documentId));
       }
@@ -3783,7 +3893,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       makeCurrent(aclIdentity);
       sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
       Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
-      Node node = getTranscribedNode(session, documentId);
+      Node node = getTranscribedNode(session, documentId, aclIdentity);
       if (!JCRDocumentsUtil.hasEditPermission(session, node)) {
         throw new IllegalAccessException("User may not edit file '%s'".formatted(documentId));
       }
@@ -4075,12 +4185,20 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     }
   }
 
+  /**
+   * Reads a document with a system session, for a call that carries no user: a
+   * document in the trash, or a shortcut to one, is answered as a missing one,
+   * whoever asked.
+   *
+   * @return the document, null when no node has the id, when it can't be read,
+   *         or when it is in the trash
+   */
   public AbstractNode getDocumentById(String documentId) {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
       Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
-      return readDocument(session, documentId, null, false);
+      return readDocument(session, documentId, null);
     } catch (RepositoryException e) {
       return null;
     } finally {
@@ -4758,6 +4876,17 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   /**
+   * Resolves a node by identifier for a call that carries no user, in a system
+   * session: the platform's own background work, or a public method whose
+   * signature has no identity. No such call is a platform administrator, so a
+   * node in the trash is answered as a missing one: null when no node has the
+   * identifier or when it is in the trash.
+   */
+  private Node getNodeOutsideTrash(Session session, String documentId) {
+    return getUserNodeByIdentifier(session, documentId, null);
+  }
+
+  /**
    * Resolves the node a write is aimed at, as
    * {@link #getUserNodeByIdentifier(Session, String, Identity)} does, and fails
    * when there is none: a node in the trash that the user may not read is
@@ -5056,8 +5185,23 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     }
   }
 
+  /**
+   * Stops the share of a document. The call carries no user, so a document in
+   * the trash, or a shortcut to one, is answered as a missing one, whoever
+   * asked.
+   */
   @Override
   public void unShareDocument(String documentId, long destId) {
+    unShareDocument(documentId, destId, null);
+  }
+
+  /**
+   * Stops the share of a document on behalf of a user: a document in the trash,
+   * or a shortcut to one, is answered as a missing one, unless the user is a
+   * platform administrator.
+   */
+  @Override
+  public void unShareDocument(String documentId, long destId, Identity aclIdentity) {
     Node rootNode = null;
     Node shared = null;
     SessionProvider sessionProvider = null;
@@ -5065,7 +5209,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       sessionProvider = SessionProvider.createSystemProvider();
       ManageableRepository repository = repositoryService.getCurrentRepository();
       Session systemSession = sessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(), repository);
-      Node currentNode = getNodeByIdentifier(systemSession, documentId);
+      // a document in the trash, or a shortcut to one, is answered as a missing one
+      // unless the user is a platform administrator
+      Node currentNode = getUserNodeByIdentifier(systemSession, documentId, aclIdentity);
       org.exoplatform.social.core.identity.model.Identity destIdentity = identityManager.getIdentity(String.valueOf(destId));
       if (destIdentity != null && destIdentity.isDeleted()) {
         return;
@@ -5079,9 +5225,15 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       } else {
         shared = rootNode.getNode(SHARED_FOLDER_NAME);
       }
+      if (currentNode == null) {
+        throw notFound(documentId);
+      }
       if (currentNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
         String sourceNodeId = currentNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
-        currentNode = getNodeByIdentifier(systemSession, sourceNodeId);
+        currentNode = getUserNodeByIdentifier(systemSession, sourceNodeId, aclIdentity);
+        if (currentNode == null) {
+          throw notFound(sourceNodeId);
+        }
       }
       if (shared.hasNode(currentNode.getName())
           && shared.getNode(currentNode.getName()).isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
@@ -5204,15 +5356,12 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * @throws RepositoryException when the repository can't be read
    */
   public AbstractNode getDocumentById(Session session, String documentId, Identity identity) throws RepositoryException {
-    return readDocument(session, documentId, identity, true);
+    return readDocument(session, documentId, identity);
   }
 
-  private AbstractNode readDocument(Session session,
-                                    String documentId,
-                                    Identity identity,
-                                    boolean hideTrash) throws RepositoryException {
+  private AbstractNode readDocument(Session session, String documentId, Identity identity) throws RepositoryException {
     Node node = getNodeByIdentifier(session, documentId);
-    if (node == null || (hideTrash && isHiddenInTrash(node, identity))) {
+    if (node == null || isHiddenInTrash(node, identity)) {
       return null;
     } else {
       if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
@@ -5222,7 +5371,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         } else {
           String symlinkPath = node.getPath();
           Node targetNode = getNodeByIdentifier(node.getSession(), nodeId);
-          if (targetNode == null || (hideTrash && isHiddenInTrash(targetNode, identity))) {
+          if (targetNode == null || isHiddenInTrash(targetNode, identity)) {
             // a target that is gone, that the session can't read or that is in
             // the trash for this user is answered as missing
             throw new ItemNotFoundException();
@@ -5249,8 +5398,23 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     }
   }
 
-  private Node resolveSymlinks(Session session, Node symlink) throws RepositoryException {
-    Node targetNode = getNodeByIdentifier(session, symlink.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
+  /**
+   * Follows a shortcut, and the shortcuts it points to, to the node the chain
+   * ends at. A node of the chain that the session can't read, or that is in the
+   * trash for a user who is not a platform administrator (a shortcut in the
+   * middle of the chain included), stops the resolution as a missing one does.
+   *
+   * @param session the session to read with
+   * @param identity the user whose rights apply
+   * @param symlink the first shortcut
+   * @return the node the chain ends at, null when a node of the chain is missing,
+   *         can't be read or is in the trash for the user
+   * @throws RepositoryException when the repository can't be read
+   */
+  private Node resolveSymlinks(Session session, Identity identity, Node symlink) throws RepositoryException {
+    Node targetNode = getUserNodeByIdentifier(session,
+                                              symlink.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString(),
+                                              identity);
     if (targetNode == null) {
       return null;
     }
@@ -5261,7 +5425,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         break;
       }
       nodeIds.add(nodeId);
-      targetNode = getNodeByIdentifier(session, nodeId);
+      targetNode = getUserNodeByIdentifier(session, nodeId, identity);
       if (targetNode == null) {
         break;
       }
@@ -5434,20 +5598,24 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   /**
-   * The media file a transcription read or write is about.
+   * The media file a transcription read or write of the platform's own
+   * background work is about, in a system session: no user is behind the call,
+   * so a file in the trash is missing, as it is for a user who is not a platform
+   * administrator. A call made for a user takes
+   * {@link #getTranscribedNode(Session, String, Identity)}.
    *
-   * @param session the session to read it with, whose rights apply
+   * @param session the session to read it with
    * @param documentId the file's UUID
    * @return the file's node
-   * @throws ObjectNotFoundException when the file does not exist or the session
-   *           cannot see it
+   * @throws ObjectNotFoundException when the file does not exist or is in the
+   *           trash
    */
-  private Node getTranscribedNode(Session session, String documentId) throws ObjectNotFoundException {
-    return requireTranscribedNode(getNodeByIdentifier(session, documentId), documentId);
+  private Node getTranscribedNodeAsSystem(Session session, String documentId) throws ObjectNotFoundException {
+    return requireTranscribedNode(getNodeOutsideTrash(session, documentId), documentId);
   }
 
   /**
-   * The media file a transcription read with a user's rights is about, a file
+   * The media file a transcription read or write for a user is about, a file
    * in the trash being missing for a user who is not a platform administrator.
    *
    * @param session the session to read it with, whose rights apply

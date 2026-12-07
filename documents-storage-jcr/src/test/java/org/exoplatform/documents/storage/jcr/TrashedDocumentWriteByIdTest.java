@@ -16,6 +16,7 @@
  */
 package org.exoplatform.documents.storage.jcr;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -44,8 +45,11 @@ import org.mockito.Mockito;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.container.ExoContainerContext;
+import org.exoplatform.documents.constant.TranscriptionStatus;
 import org.exoplatform.documents.constant.UploadConflictAction;
 import org.exoplatform.documents.model.NodePermission;
+import org.exoplatform.documents.model.TranscriptionSpeakerSuggestion;
+import org.exoplatform.documents.model.TranscriptionState;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -88,6 +92,9 @@ class TrashedDocumentWriteByIdTest {
                                                                         List.of(new MembershipEntry("/platform/administrators",
                                                                                                     "member")));
 
+  /** A user who holds no right on the nodes of the drive. */
+  private static final Identity         STRANGER         = new Identity("stranger");
+
   private static final String           SYMLINK_NODE_TYPE = nodeTypes("<nodeType name=\"exo:symlink\" isMixin=\"false\" "
       + "hasOrderableChildNodes=\"false\" primaryItemName=\"\"><supertypes><supertype>nt:hierarchyNode</supertype></supertypes>"
       + "<propertyDefinitions>" + property("exo:workspace", "String", false) + property("exo:uuid", "String", true)
@@ -113,6 +120,11 @@ class TrashedDocumentWriteByIdTest {
 
   private interface Write {
     void by(Identity user, String id) throws Exception;
+  }
+
+  /** A call that carries no user: the platform's own work, in a system session. */
+  private interface SystemWrite {
+    void by(String id) throws Exception;
   }
 
   @BeforeAll
@@ -280,6 +292,118 @@ class TrashedDocumentWriteByIdTest {
   }
 
   @Test
+  void setTranscriptionSpeakerRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrash(addFile(), (user, id) -> storage.setTranscriptionSpeaker(id, "speaker_1", "1", user));
+  }
+
+  @Test
+  void removeTranscriptionSpeakerSuggestionRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrash(addFile(), (user, id) -> storage.removeTranscriptionSpeakerSuggestion(id, "speaker_1", user));
+  }
+
+  @Test
+  void applyTranscriptionSpeakerSuggestionRefusesATrashedNode() throws Exception {
+    TranscriptionSpeakerSuggestion suggestion = new TranscriptionSpeakerSuggestion("speaker_1", 1L, true, false, List.of());
+    assertRefusedInTheTrash(addFile(), (user, id) -> storage.applyTranscriptionSpeakerSuggestion(id, suggestion, 0L, user));
+  }
+
+  @SuppressWarnings("deprecation")
+  @Test
+  void getNewNameWithoutUserRefusesATrashedFolder() throws Exception {
+    assertRefusedInTheTrashAsTheSystem(addFolder(), id -> storage.getNewName(0L, id, null, "title"));
+  }
+
+  @Test
+  void getNewNameRefusesATrashedFolder() throws Exception {
+    assertRefusedInTheTrash(addFolder(), (user, id) -> storage.getNewName(0L, id, null, "title", user));
+  }
+
+  /** The administrator is given the name proposed for the folder in the trash, the owner is not. */
+  @Test
+  void getNewNameProposesAFreeTitleInATrashedFolderToAdministratorsOnly() throws Exception {
+    String id = addFolder();
+    ((ExtendedSession) systemSession).getNodeByIdentifier(id).addNode("title", "nt:folder");
+    systemSession.save();
+    assertEquals("title (1)", newNameIn(OWNER, id), "the owner, the folder being in its drive");
+    trash(id);
+    assertEquals("title (1)", newNameIn(ADMINISTRATOR, id), "a platform administrator");
+    assertTrue(refused((user, folderId) -> newNameIn(user, folderId), NOT_FOUND, OWNER, id), "the owner of the folder in the trash");
+    restore(id);
+    assertEquals("title (1)", newNameIn(OWNER, id), "the owner, once the folder is restored");
+  }
+
+  /** The folder is read with the user's permissions: a folder the user can't read is a missing one. */
+  @Test
+  void getNewNameAnswersAFolderTheUserCannotReadAsMissing() throws Exception {
+    String id = addFolder();
+    assertFalse(refused((user, folderId) -> newNameIn(user, folderId), NOT_FOUND, OWNER, id), "the owner");
+    assertTrue(refused((user, folderId) -> newNameIn(user, folderId), NOT_FOUND, STRANGER, id),
+               "a user who can't read the folder");
+  }
+
+  private static String newNameIn(Identity user, String folderId) throws Exception {
+    ConversationState.setCurrent(new ConversationState(user));
+    return storage.getNewName(0L, folderId, null, "title", user);
+  }
+
+  @Test
+  void updateAudioTranscriptionWithoutUserRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.updateAudioTranscription(id, "transcription"));
+  }
+
+  @Test
+  void getAudioTranscriptionWithoutUserRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.getAudioTranscription(id));
+  }
+
+  @Test
+  void getDocumentAudienceRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.getDocumentAudience(id));
+  }
+
+  @Test
+  void getTranscriptionStateWithoutUserRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.getTranscriptionState(id));
+  }
+
+  @Test
+  void updateTranscriptionStateRefusesATrashedNode() throws Exception {
+    TranscriptionState state = new TranscriptionState(TranscriptionStatus.QUEUED, null, null, null, null, null, false, false, true);
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.updateTranscriptionState(id, state));
+  }
+
+  @Test
+  void markTranscriptionQueuedRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.markTranscriptionQueued(id));
+  }
+
+  @Test
+  void clearTranscriptionStateRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.clearTranscriptionState(id));
+  }
+
+  @Test
+  void completeTranscriptionRefusesATrashedNode() throws Exception {
+    TranscriptionState state = new TranscriptionState(TranscriptionStatus.DONE, null, null, null, null, null, false, false, true);
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.completeTranscription(id, "transcription", "[]", state));
+  }
+
+  @Test
+  void getTranscriptionSegmentsWithoutUserRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.getTranscriptionSegments(id));
+  }
+
+  @Test
+  void saveTranscriptionChaptersRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.saveTranscriptionChapters(id, "[]", 0L));
+  }
+
+  @Test
+  void saveTranscriptionSpeakerSuggestionsRefusesATrashedNode() throws Exception {
+    assertRefusedInTheTrashAsTheSystem(addFile(), id -> storage.saveTranscriptionSpeakerSuggestions(id, List.of(), 0L));
+  }
+
+  @Test
   void updateDocumentDescriptionRefusesATrashedNode() throws Exception {
     assertRefusedInTheTrash(addFile(),
                             (user, id) -> storage.updateDocumentDescription(0L, id, "description", user),
@@ -385,6 +509,29 @@ class TrashedDocumentWriteByIdTest {
     assertFalse(refused(write, refusal, ADMINISTRATOR, calledId), "a platform administrator");
     restore(trashedId);
     assertFalse(refused(write, refusal, OWNER, calledId), "the owner, once the node is restored");
+  }
+
+  /**
+   * A call that carries no user is refused for a node in the trash: no such call
+   * is a platform administrator. The node is judged in its drive, in the trash and
+   * once restored.
+   */
+  private static void assertRefusedInTheTrashAsTheSystem(String id, SystemWrite write) throws Exception {
+    assertFalse(refusedAsTheSystem(write, id), "the node being in its drive");
+    trash(id);
+    assertTrue(refusedAsTheSystem(write, id), "the node in the trash");
+    restore(id);
+    assertFalse(refusedAsTheSystem(write, id), "the node, once it is restored");
+  }
+
+  private static boolean refusedAsTheSystem(SystemWrite write, String id) {
+    ConversationState.setCurrent(null);
+    try {
+      write.by(id);
+      return false;
+    } catch (Throwable e) { // NOSONAR the refusal is the answer
+      return NOT_FOUND.test(e);
+    }
   }
 
   private static boolean refused(Write write, Predicate<Throwable> refusal, Identity user, String id) {

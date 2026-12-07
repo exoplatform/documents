@@ -175,6 +175,25 @@ public class JCRDocumentsUtil {
                                            Session session,
                                            SpaceService spaceService,
                                            boolean includeHiddenFiles) throws RepositoryException {
+    return toFileNodes(identityManager, nodeIterator, aclIdentity, session, spaceService, includeHiddenFiles, null);
+  }
+
+  /**
+   * Same as
+   * {@link #toFileNodes(IdentityManager, NodeIterator, Identity, Session, SpaceService, boolean)},
+   * leaving out the shortcuts whose target satisfies {@code skipTarget}, those
+   * met inside the folders the shortcuts lead to included.
+   *
+   * @param skipTarget tests the target of a shortcut, a target it accepts is
+   *          neither listed nor entered; null skips none
+   */
+  public static List<FileNode> toFileNodes(IdentityManager identityManager,
+                                           NodeIterator nodeIterator,
+                                           Identity aclIdentity,
+                                           Session session,
+                                           SpaceService spaceService,
+                                           boolean includeHiddenFiles,
+                                           Predicate<Node> skipTarget) throws RepositoryException {
     List<FileNode> fileNodes = new ArrayList<>();
     JCRDeleteFileStorage jCRDeleteFileStorage =  CommonsUtils.getService(JCRDeleteFileStorage.class);
     Map<String, String> documetsToDelete = jCRDeleteFileStorage.getDocumentsToDelete();
@@ -189,7 +208,7 @@ public class JCRDocumentsUtil {
         if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
           sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
           sourceNode = getNodeByIdentifier(session, sourceID);
-          if (sourceNode == null) {
+          if (sourceNode == null || (skipTarget != null && skipTarget.test(sourceNode))) {
             continue;
           }
           if (sourceNode.isNodeType(NodeTypeConstants.NT_FOLDER) || sourceNode.isNodeType(NodeTypeConstants.NT_UNSTRUCTURED)) {
@@ -197,7 +216,13 @@ public class JCRDocumentsUtil {
             if(node.getPath().contains(sourceNode.getPath())) {
               continue;
             }
-            List<FileNode> files = toFileNodes(identityManager, sourceNode.getNodes(), aclIdentity, session, spaceService, includeHiddenFiles);
+            List<FileNode> files = toFileNodes(identityManager,
+                                               sourceNode.getNodes(),
+                                               aclIdentity,
+                                               session,
+                                               spaceService,
+                                               includeHiddenFiles,
+                                               skipTarget);
             if (!files.isEmpty()) {
               fileNodes.addAll(files);
             }
@@ -313,6 +338,25 @@ public class JCRDocumentsUtil {
                                                      Identity aclIdentity,
                                                      SpaceService spaceService,
                                                      boolean includeHiddenFiles) {
+    return toNodesInRowOrder(identityManager, session, nodeIterator, aclIdentity, spaceService, includeHiddenFiles, null);
+  }
+
+  /**
+   * Same as
+   * {@link #toNodesInRowOrder(IdentityManager, Session, NodeIterator, Identity, SpaceService, boolean)},
+   * leaving out the shortcuts whose target satisfies {@code skipTarget}, as it
+   * leaves out one whose target is gone.
+   *
+   * @param skipTarget tests the target of a shortcut, a target it accepts is not
+   *          listed; null skips none
+   */
+  public static List<AbstractNode> toNodesInRowOrder(IdentityManager identityManager,
+                                                     Session session,
+                                                     NodeIterator nodeIterator,
+                                                     Identity aclIdentity,
+                                                     SpaceService spaceService,
+                                                     boolean includeHiddenFiles,
+                                                     Predicate<Node> skipTarget) {
     List<AbstractNode> fileNodes = new ArrayList<>();
     while (nodeIterator.hasNext()) {
       Node node = nodeIterator.nextNode();
@@ -322,7 +366,7 @@ public class JCRDocumentsUtil {
         if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
           sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
           sourceNode = getNodeByIdentifier(session, sourceID);
-          if (sourceNode == null) {
+          if (sourceNode == null || (skipTarget != null && skipTarget.test(sourceNode))) {
             continue;
           }
         }

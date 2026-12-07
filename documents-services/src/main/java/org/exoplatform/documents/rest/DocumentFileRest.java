@@ -823,8 +823,9 @@ public class DocumentFileRest implements ResourceContainer {
       LOG.warn("Folder Name should not be number");
       return Response.status(Response.Status.BAD_REQUEST).entity("Folder Name should not be number").build();
     }
+    long userIdentityId = RestUtils.getCurrentUserIdentityId(identityManager);
     try {
-        return Response.ok(documentFileService.getNewName(ownerId, parentid, folderPath, name)).build();
+        return Response.ok(documentFileService.getNewName(ownerId, parentid, folderPath, name, userIdentityId)).build();
       } catch (ObjectNotFoundException e) {
         return Response.status(HTTPStatus.NOT_FOUND).build();
       } catch (Exception ex) {

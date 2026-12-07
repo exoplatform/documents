@@ -407,12 +407,45 @@ public interface DocumentFileStorage {
     throw new UnsupportedOperationException();
   }
 
+  /**
+   * Proposes the title of a new folder under a folder: the title, followed by
+   * the first number that is free when the folder holds one of that name.
+   *
+   * @deprecated kept for binary compatibility only. It carries no user, so a
+   *             folder in the trash is answered as a missing one, whoever asked.
+   *             Use {@link #getNewName(long, String, String, String, Identity)},
+   *             which resolves the folder with the caller's identity and read
+   *             permission. Since 7.3.x; not scheduled for removal.
+   */
+  @Deprecated(since = "7.3.x")
   String getNewName(long ownerId,
                     String folderId,
                     String folderPath,
                     String title) throws IllegalAccessException,
                                                  ObjectAlreadyExistsException,
                                                  ObjectNotFoundException;
+
+  /**
+   * Proposes the title of a new folder under a folder: the title, followed by
+   * the first number that is free when the folder holds one of that name. The
+   * folder is resolved with the caller's identity and read permission.
+   *
+   * @param ownerId owner identity id (used when folderId is blank)
+   * @param folderId identifier of the folder
+   * @param folderPath optional relative path under the folder
+   * @param title the title wanted
+   * @param aclIdentity the identity of the user who asks
+   * @throws ObjectNotFoundException when the folder, or the folder path, can't
+   *           be found, when the user can't read the folder, or when it is in
+   *           the trash and the user is not a platform administrator
+   */
+  String getNewName(long ownerId,
+                    String folderId,
+                    String folderPath,
+                    String title,
+                    Identity aclIdentity) throws IllegalAccessException,
+                                          ObjectAlreadyExistsException,
+                                          ObjectNotFoundException;
 
   void renameDocument(long ownerId, String documentID, String title, Identity aclIdentity) throws IllegalAccessException,  ObjectAlreadyExistsException,
                                                                                ObjectNotFoundException;
@@ -440,7 +473,27 @@ public interface DocumentFileStorage {
    */
   void shareDocument(String documentId, long destId, Identity aclIdentity, boolean broadcast) throws IllegalAccessException;
 
+  /**
+   * Stops the share of a document with given user or space. The call carries no
+   * user, so a document in the trash, or a shortcut to one, is answered as a
+   * missing one, whoever asked: use
+   * {@link #unShareDocument(String, long, Identity)} for a user's action.
+   *
+   * @param documentId document id
+   * @param destId target user or space identity id
+   */
   void unShareDocument(String documentId, long destId) throws RepositoryException;
+
+  /**
+   * Stops the share of a document with given user or space, on behalf of a user:
+   * a document in the trash, or a shortcut to one, is answered as a missing one,
+   * unless the user is a platform administrator.
+   *
+   * @param documentId document id
+   * @param destId target user or space identity id
+   * @param aclIdentity the identity of the user who stops the share
+   */
+  void unShareDocument(String documentId, long destId, Identity aclIdentity) throws RepositoryException;
 
   void notifyMember(String documentId, long destId) throws IllegalAccessException;
 
@@ -827,8 +880,13 @@ public interface DocumentFileStorage {
   AbstractNode getDocumentById(String documentId, String aclIdentity) throws ObjectNotFoundException, IllegalAccessException;
 
   /**
+   * Retrieves a document by its identifier, for a call that carries no user. A
+   * document in the trash, or a shortcut to one, is answered as a missing one,
+   * whoever asked.
+   *
    * @param documentId target file node id
-   * @return {@link AbstractNode}
+   * @return {@link AbstractNode}, null when no node has the identifier, when it
+   *         can't be read or when it is in the trash
    */
   AbstractNode getDocumentById(String documentId);
 
