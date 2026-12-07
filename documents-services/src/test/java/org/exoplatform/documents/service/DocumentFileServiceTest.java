@@ -806,16 +806,15 @@ public class DocumentFileServiceTest {
   }
 
   /**
-   * Every document of a space keeps its current access list through a version
-   * restore, whatever the space's settings and whoever restores (US14): the
-   * version's list may name the document's creator, or lack the entries the
-   * space gave it since. A document outside every space takes its version's
-   * list; one whose space cannot be read keeps its current list. Mutants: the
-   * list kept only while the space keeps its documents inside or for a user
-   * who may not manage access; the answer when undecidable inverted.
+   * A version restore of every document of a space records a put-back that
+   * fails for the retry, whatever the space's settings and whoever restores
+   * (US14); a document outside every space records none, and one whose space
+   * cannot be read records it. Mutants: recorded only while the space keeps its
+   * documents inside or for a user who may not manage access; the answer when
+   * undecidable inverted.
    */
   @Test
-  public void restoreVersionKeepsTheAccessListOfEveryDocumentOfASpace() throws Exception {
+  public void restoreVersionRecordsAFailedPutBackForEveryDocumentOfASpace() throws Exception {
     SpaceSecurityService spaceSecurityService = limitAccessManagement("username", true);
 
     documentFileService.restoreVersion("123", "username");
