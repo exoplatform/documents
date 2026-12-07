@@ -931,6 +931,124 @@ class CreatorAccessUpgradeServiceTest {
   }
 
   /**
+   * A unit done by an earlier run is left untouched by a later one: its drive
+   * is not read, its nodes not selected, its files not queued again. Mutant:
+   * the skip of a unit done removed.
+   */
+  @Test
+  void testAUnitDoneIsLeftUntouchedByALaterRun() throws Exception {
+    Space other = new Space();
+    other.setId("2");
+    other.setGroupId("/spaces/other");
+    when(spaceService.getSpaceByGroupId("/spaces/other")).thenReturn(other);
+    when(guard.getDriveRoot(other)).thenReturn(OTHER);
+    drives("team", "other");
+    stored.put(CreatorAccessUpgradeProgress.LISTED_KEY, "true");
+    stored.put("drive:id-team", CreatorAccessUpgradeProgress.format(UpgradeUnitProgress.DONE));
+    stored.put("drive:id-other", CreatorAccessUpgradeProgress.format(UpgradeUnitProgress.NOT_WALKED));
+    stored.put("trash", CreatorAccessUpgradeProgress.format(UpgradeUnitProgress.DONE));
+    selects(DOCUMENTS, "n1");
+    files(DOCUMENTS, "f1");
+
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+
+    assertFalse(executed.contains(CreatorAccessUpgradeService.getAccessListsStatement(DOCUMENTS)));
+    assertFalse(executed.contains(CreatorAccessUpgradeService.getFilesStatement(DOCUMENTS)));
+    assertTrue(executed.contains(CreatorAccessUpgradeService.getAccessListsStatement(OTHER + "/Documents")));
+    verify(indexingService, never()).reindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "f1");
+    verify(session, never()).getNodeByIdentifier("id-team");
+  }
+
+  /**
+   * While the drives are listed, the lock is checked once a minute has
+   * passed: a run that loses it there reads no further drive and records
+   * nothing. Mutant: the check dropped from the listing.
+   */
+  @Test
+  void testTheLockIsCheckedEveryMinuteWhileTheDrivesAreListed() throws Exception {
+    drives("a", "b", "c");
+    Node third = session.getNodeByIdentifier("id-c");
+    onNextResult = () -> clock.advance(Duration.ofSeconds(35));
+    when(heldLock.check()).thenReturn(false);
+
+    assertEquals(CreatorAccessUpgradeRunStatus.LOCK_LOST, service.run().status());
+
+    assertTrue(stored.isEmpty());
+    verify((ExtendedNode) third, never()).getIdentifier();
+  }
+
+  /**
+   * While the trash and the quarantine are selected, the lock is checked once
+   * a minute has passed: a run that loses it there resolves no further node
+   * and handles none. Mutant: the check dropped from the trash's selection.
+   */
+  @Test
+  void testTheLockIsCheckedEveryMinuteWhileTheTrashIsSelected() throws Exception {
+    List<Node> trashed = new ArrayList<>();
+    for (String id : List.of("t1", "t2", "t3")) {
+      Node node = node(id);
+      lenient().when(guard.getStoredDriveRoot(node)).thenReturn(DRIVE);
+      trashed.add(node);
+    }
+    results.put(CreatorAccessUpgradeService.getAccessListsStatement(TRASH), trashed);
+    onNextResult = () -> clock.advance(Duration.ofSeconds(35));
+    // the listed key, the drive's progress, then the trash's selection
+    when(heldLock.check()).thenReturn(true, true, false);
+
+    assertEquals(CreatorAccessUpgradeRunStatus.LOCK_LOST, service.run().status());
+
+    assertTrue(requests.isEmpty());
+    verify(guard, never()).getStoredDriveRoot(trashed.get(2));
+    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("trash"));
+  }
+
+  /**
+   * While the trash's failed nodes are read again, the lock is checked once a
+   * minute has passed: a run that loses it there reads no further node.
+   * Mutant: the check dropped from that read.
+   */
+  @Test
+  void testTheLockIsCheckedEveryMinuteWhileTheTrashsFailedNodesAreRead() throws Exception {
+    stored.put(CreatorAccessUpgradeProgress.LISTED_KEY, "true");
+    stored.put("drive:id-team", CreatorAccessUpgradeProgress.format(UpgradeUnitProgress.DONE));
+    stored.put("trash", CreatorAccessUpgradeProgress.format(new UpgradeUnitProgress(true, Set.of("f1", "f2", "f3"), true)));
+    for (String id : List.of("f1", "f2", "f3")) {
+      Node node = node(id);
+      lenient().when(guard.getStoredDriveRoot(node)).thenReturn(DRIVE);
+      lenient().when(session.getNodeByIdentifier(id)).thenAnswer(invocation -> {
+        clock.advance(Duration.ofSeconds(35));
+        return node;
+      });
+    }
+    when(heldLock.check()).thenReturn(false);
+
+    assertEquals(CreatorAccessUpgradeRunStatus.LOCK_LOST, service.run().status());
+
+    verify(session, times(2)).getNodeByIdentifier(org.mockito.ArgumentMatchers.startsWith("f"));
+    assertTrue(requests.isEmpty());
+  }
+
+  /**
+   * While a drive's reindex is queued, the lock is checked once a minute has
+   * passed: a run that loses it there queues no further file and records no
+   * progress for the drive. Mutant: the check dropped from the queueing.
+   */
+  @Test
+  void testTheLockIsCheckedEveryMinuteWhileTheIndexIsQueued() throws Exception {
+    files(DOCUMENTS, "f1", "f2", "f3");
+    onNextResult = () -> clock.advance(Duration.ofSeconds(35));
+    // the listed key, then the queueing
+    when(heldLock.check()).thenReturn(true, false);
+
+    assertEquals(CreatorAccessUpgradeRunStatus.LOCK_LOST, service.run().status());
+
+    verify(indexingService).reindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "f1");
+    verify(indexingService).reindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "f2");
+    verify(indexingService, never()).reindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "f3");
+    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:id-team"));
+  }
+
+  /**
    * A later run reads the listed units from the progress: the drives are not
    * listed again. Mutant: the listing read at each run.
    */
