@@ -31,13 +31,18 @@ import org.exoplatform.documents.storage.jcr.webdav.storage.WebDavPathMappingSto
  * Gives the WebDAV path mappings of a renamed folder, and of the nodes mapped
  * below it, the JCR paths they have after the rename.
  * <p>
+ * {@code WebDavPathMappingUpdaterAction} refreshes the moved folder's own
+ * mapping during the save of the move, before this class runs. This class
+ * rewrites the mappings below the folder, plus the folder's own if the listener
+ * left it.
+ * <p>
  * A mapping is addressed by its parent's JCR path and its visible name, so a
  * mapping below the folder changes its identifier too: the new one is saved
  * before the old one is deleted. The WebDAV path and the visible name stay,
  * the name the WebDAV client sees being the folder's title. The mappings below
- * the folder are found through their parent's path, folder by folder, so a
- * folder holding more mappings than the repository's finder returns keeps the
- * rest as they are until WebDAV lists it.
+ * the folder are found through their parent's path, folder by folder. A folder
+ * with more mapped children than the index's result window fails the update,
+ * logged.
  */
 public class WebDavMappingsMover {
 
@@ -59,8 +64,9 @@ public class WebDavMappingsMover {
   }
 
   /**
-   * Rewrites the mapping of the folder, then those below it. A mapping that is
-   * not under the old path is left as it is, so a second run changes nothing.
+   * Rewrites the mapping of the folder, if it is still under the old path, then
+   * those below it. A mapping that is not under the old path is left as it is,
+   * so a second run changes nothing.
    *
    * @return how many mappings were rewritten
    */
@@ -91,6 +97,25 @@ public class WebDavMappingsMover {
     return rewritten;
   }
 
+  /**
+   * @param path a JCR path
+   * @param oldPath the JCR path of the renamed folder before the rename
+   * @param newPath the JCR path of the renamed folder after the rename
+   * @return the path after the rename: the folder's own path, or a path below
+   *         it, which keeps what follows the folder's path and a separator;
+   *         any other path, a sibling whose name starts like the folder's
+   *         included, is returned as it is
+   */
+  static String moved(String path, String oldPath, String newPath) {
+    if (oldPath.equals(path)) {
+      return newPath;
+    }
+    if (path != null && path.startsWith(oldPath + "/")) {
+      return newPath + path.substring(oldPath.length());
+    }
+    return path;
+  }
+
   private void rewrite(WebDavPathMappingEntity mapping) {
     String oldId = mapping.getId();
     boolean folder = oldPath.equals(mapping.getJcrPath());
@@ -107,21 +132,8 @@ public class WebDavMappingsMover {
     }
   }
 
-  /**
-   * @param path a JCR path
-   * @return the path after the rename: the folder's own path, or a path below
-   *         it, which keeps what follows the folder's path and a separator;
-   *         any other path, a sibling whose name starts like the folder's
-   *         included, is returned as it is
-   */
   private String moved(String path) {
-    if (oldPath.equals(path)) {
-      return newPath;
-    }
-    if (path != null && path.startsWith(oldPath + "/")) {
-      return newPath + path.substring(oldPath.length());
-    }
-    return path;
+    return moved(path, oldPath, newPath);
   }
 
 }

@@ -32,6 +32,8 @@ public class PercentFolderNameReport {
 
   private int mappingUpdatesFailed;
 
+  private int restorePathsUpdated;
+
   public int getRenamed() {
     return renamed;
   }
@@ -50,6 +52,10 @@ public class PercentFolderNameReport {
 
   public int getMappingUpdatesFailed() {
     return mappingUpdatesFailed;
+  }
+
+  public int getRestorePathsUpdated() {
+    return restorePathsUpdated;
   }
 
   public void folderRenamed() {
@@ -72,13 +78,19 @@ public class PercentFolderNameReport {
     mappingUpdatesFailed++;
   }
 
+  public void restorePathsRewritten(int count) {
+    restorePathsUpdated += count;
+  }
+
   @Override
   public String toString() {
-    return "renamed %s, kept under their name %s, failed %s, WebDAV mappings updated %s, mapping updates failed %s".formatted(renamed,
-                                                                                                                            keptUnderTheirName,
-                                                                                                                            failed,
-                                                                                                                            mappingsUpdated,
-                                                                                                                            mappingUpdatesFailed);
+    return ("renamed %s, kept under their name %s, failed %s, WebDAV mappings updated %s, mapping updates failed %s, "
+        + "restore paths updated %s").formatted(renamed,
+                                               keptUnderTheirName,
+                                               failed,
+                                               mappingsUpdated,
+                                               mappingUpdatesFailed,
+                                               restorePathsUpdated);
   }
 
 }

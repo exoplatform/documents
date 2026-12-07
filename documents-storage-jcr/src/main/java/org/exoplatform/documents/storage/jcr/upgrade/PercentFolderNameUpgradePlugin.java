@@ -27,6 +27,8 @@ import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.jcr.query.Query;
 
+import org.apache.commons.lang3.StringUtils;
+
 import org.exoplatform.commons.upgrade.UpgradePluginException;
 import org.exoplatform.commons.upgrade.UpgradeProductPlugin;
 import org.exoplatform.container.ExoContainerContext;
@@ -44,11 +46,11 @@ import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 
 /**
- * Stores every folder whose node name is {@code %} alone under the node name
- * the Documents app gives such a folder, {@code %25}
- * ({@link NodeNameUtil#appNodeName}), and gives the WebDAV path mappings of the
- * folder and of what is mapped below it the folder's new JCR path
- * ({@link WebDavMappingsMover}).
+ * Stores every folder whose node name is {@code %} alone as {@code %25}, as
+ * folder creation does ({@link NodeNameUtil#appNodeName}), and carries the
+ * rename to what refers to the folder's path: the title of the folder, the
+ * restore paths of the items trashed from below it and the WebDAV path mappings
+ * of the folder and of what is mapped below it.
  * <p>
  * Why: the statements built from the path of such a folder do not read the
  * folder as listed, within the reading user's rights.
@@ -58,18 +60,40 @@ import org.exoplatform.services.log.Log;
  * again: a renamed folder no longer matches. A folder is left as it is, and
  * logged, when its parent already holds a node named {@code %25}, and when its
  * rename fails; only the second case makes the run end in an exception, which
- * the upgrade service runs again at the next start. A failed mapping update is
- * logged: WebDAV rebuilds the mappings of a node when it lists it, as for any
- * node that was moved without them.
+ * the upgrade service runs again at the next start. The plugin runs
+ * asynchronously, so a folder named {@code %25} created in the parent between
+ * that check and the move makes the save fail: the folder is counted as failed
+ * and retried.
+ * <p>
+ * A folder that has no title is shown under its node name, which is now
+ * {@code %25}: the save of the rename gives it the title {@code %}.
+ * <p>
+ * A trashed item is restored to the exact path it was trashed from, which
+ * needs that path's parent. The save of the rename gives the restore paths of
+ * the items trashed from below the folder (a restore path that is the folder's
+ * old path, or starts with it and a separator) the folder's new path; a sibling
+ * whose name starts like the folder's is left as it is. A folder named
+ * {@code %} that is in the trash is not under the trees the search covers: its
+ * restore path, when it is under one of them, is given {@code %25} as its last
+ * segment, so that restoring it does not bring back a folder named
+ * {@code %}. The trashed items are the nodes that carry
+ * {@code exo:restoreLocation} under the trash home ({@code /Trash}).
+ * <p>
+ * The WebDAV path mappings: {@link WebDavPathMappingUpdaterAction} refreshes
+ * the moved folder's own mapping during the save, and {@link WebDavMappingsMover}
+ * then rewrites the mappings below the folder, plus the folder's own if the
+ * listener left it. A failed mapping update is logged: WebDAV rebuilds the
+ * mappings of a node when it lists it. When the mappings storage cannot be
+ * found, the mappings are not updated, which is logged once.
  */
 public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
-
-  private static final Log        LOG                = ExoLogger.getLogger(PercentFolderNameUpgradePlugin.class);
 
   /**
    * The folders handled in one session, then the search is run again
    */
   static final int                CHUNK_SIZE         = 100;
+
+  private static final Log        LOG                = ExoLogger.getLogger(PercentFolderNameUpgradePlugin.class);
 
   /**
    * The folders named {@code %} under a tree. The search function
@@ -79,11 +103,19 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
   private static final String     PERCENT_NAME_QUERY =
                                                      "SELECT * FROM nt:base WHERE jcr:path LIKE '%s/%%' AND fn:name() = '_x0025_'";
 
+  /**
+   * The items in the trash: the trash home is the one the Documents trash
+   * storage is configured with, in the workspace the folders are in
+   */
+  private static final String     TRASHED_QUERY      = "SELECT * FROM exo:restoreLocation WHERE jcr:path LIKE '/Trash/%'";
+
   private static final String     PERCENT_NAME       = "%";
 
   private final RepositoryService repositoryService;
 
   private WebDavPathMappingStorage webDavPathMappingStorage;
+
+  private boolean                  missingStorageLogged;
 
   public PercentFolderNameUpgradePlugin(InitParams initParams, RepositoryService repositoryService) {
     super(initParams);
@@ -100,13 +132,14 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
   }
 
   /**
-   * Renames the folders named {@code %} and updates the WebDAV mappings below
-   * them.
+   * Renames the folders named {@code %}, and carries the rename to their title,
+   * to the restore paths of the trashed items and to the WebDAV mappings.
    *
    * @return what was done
    */
   PercentFolderNameReport upgrade() {
     PercentFolderNameReport report = new PercentFolderNameReport();
+    upgradeTrashedPercentFolders(report);
     Set<String> handled = new HashSet<>();
     for (String treePath : WebDavPathMappingUpdaterAction.SUPPORTED_PATHS) {
       boolean hasMore;
@@ -115,6 +148,46 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       } while (hasMore);
     }
     return report;
+  }
+
+  /**
+   * Gives the restore path of each folder named {@code %} in the trash
+   * {@code %25} as its last segment
+   */
+  private void upgradeTrashedPercentFolders(PercentFolderNameReport report) {
+    Session session = null;
+    try {
+      session = openSession();
+      int rewritten = 0;
+      NodeIterator trashed = trashedNodes(session);
+      while (trashed.hasNext()) {
+        Node node = trashed.nextNode();
+        String restorePath = restorePath(node);
+        if (isRestoredAsPercentFolder(node, restorePath)) {
+          node.setProperty(NodeTypeConstants.RESTORE_PATH,
+                           StringUtils.substringBeforeLast(restorePath, "/") + "/" + NodeNameUtil.appNodeName(PERCENT_NAME));
+          rewritten++;
+        }
+      }
+      session.save();
+      report.restorePathsRewritten(rewritten);
+    } catch (Exception e) {
+      report.failure();
+      LOG.warn("Cannot give the restore paths of the trashed folders named '%' the name '{}'. Re-attempted next startup",
+               NodeNameUtil.appNodeName(PERCENT_NAME),
+               e);
+    } finally {
+      if (session != null) {
+        session.logout();
+      }
+    }
+  }
+
+  private boolean isRestoredAsPercentFolder(Node trashed, String restorePath) throws RepositoryException {
+    return restorePath != null
+        && PERCENT_NAME.equals(StringUtils.substringAfterLast(restorePath, "/"))
+        && WebDavPathMappingUpdaterAction.SUPPORTED_PATHS.stream().anyMatch(treePath -> restorePath.startsWith(treePath + "/"))
+        && JCRDocumentsUtil.isFolder(trashed);
   }
 
   private boolean upgradeChunk(String treePath, Set<String> handled, PercentFolderNameReport report) {
@@ -173,8 +246,11 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       if (node.hasProperty(NodeTypeConstants.EXO_NAME)) {
         node.setProperty(NodeTypeConstants.EXO_NAME, newName);
       }
+      giveTitleIfMissing(node);
+      int restorePaths = rewriteRestorePaths(session, path, newPath);
       session.save();
       report.folderRenamed();
+      report.restorePathsRewritten(restorePaths);
       updateMappings(path, newPath, report);
     } catch (Exception e) {
       report.failure();
@@ -182,10 +258,58 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
     }
   }
 
+  /**
+   * The Documents app shows a folder under its title, and under its node name
+   * when it has none
+   */
+  private void giveTitleIfMissing(Node node) throws RepositoryException {
+    String title = node.hasProperty(NodeTypeConstants.EXO_TITLE) ? node.getProperty(NodeTypeConstants.EXO_TITLE).getString() : null;
+    if (StringUtils.isBlank(title)) {
+      if (!node.isNodeType(NodeTypeConstants.EXO_RSS_ENABLE) && node.canAddMixin(NodeTypeConstants.EXO_RSS_ENABLE)) {
+        node.addMixin(NodeTypeConstants.EXO_RSS_ENABLE);
+      }
+      node.setProperty(NodeTypeConstants.EXO_TITLE, PERCENT_NAME);
+    }
+  }
+
+  /**
+   * Gives the new path to the restore path of each trashed item that is the
+   * folder's old path or starts with it and a separator, in the session's
+   * pending changes
+   *
+   * @return how many restore paths were rewritten
+   */
+  private int rewriteRestorePaths(Session session, String oldPath, String newPath) throws RepositoryException {
+    int rewritten = 0;
+    NodeIterator trashed = trashedNodes(session);
+    while (trashed.hasNext()) {
+      Node node = trashed.nextNode();
+      String restorePath = restorePath(node);
+      String movedPath = WebDavMappingsMover.moved(restorePath, oldPath, newPath);
+      if (restorePath != null && !restorePath.equals(movedPath)) {
+        node.setProperty(NodeTypeConstants.RESTORE_PATH, movedPath);
+        rewritten++;
+      }
+    }
+    return rewritten;
+  }
+
+  private NodeIterator trashedNodes(Session session) throws RepositoryException {
+    return session.getWorkspace().getQueryManager().createQuery(TRASHED_QUERY, Query.SQL).execute().getNodes();
+  }
+
+  private String restorePath(Node trashed) throws RepositoryException {
+    return trashed.hasProperty(NodeTypeConstants.RESTORE_PATH) ? trashed.getProperty(NodeTypeConstants.RESTORE_PATH).getString() : null;
+  }
+
   private void updateMappings(String oldPath, String newPath, PercentFolderNameReport report) {
     try {
       WebDavPathMappingStorage storage = getWebDavPathMappingStorage();
       if (storage == null) {
+        if (!missingStorageLogged) {
+          missingStorageLogged = true;
+          LOG.warn("The WebDAV path mappings storage is not available: the mappings of the renamed folders are not updated. WebDAV rebuilds them when it lists the folders");
+        }
         return;
       }
       report.mappingsRewritten(new WebDavMappingsMover(storage, oldPath, newPath).move());
