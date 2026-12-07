@@ -44,6 +44,7 @@ import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 
 import org.apache.commons.lang3.StringUtils;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -109,6 +110,9 @@ class CreatorAccessUpgradeRepositoryTest {
 
   private static ManageableRepository repository;
 
+  /** Whether this class created the shared trash home, which it then removes */
+  private static boolean              trashHomeCreated;
+
   private String                      root;
 
   private String                      documents;
@@ -135,13 +139,34 @@ class CreatorAccessUpgradeRepositoryTest {
     repositoryService = JcrAclRepository.repositoryService();
     Session session = repository.getSystemSession(WORKSPACE);
     try {
-      if (!session.itemExists(TRASH_HOME)) {
+      trashHomeCreated = !session.itemExists(TRASH_HOME);
+      if (trashHomeCreated) {
         session.getRootNode().addNode(TRASH_HOME.substring(1), "nt:folder");
       }
       if (!session.itemExists(RepositoryRunLock.LOCK_PARENT_PATH)) {
         session.getRootNode().addNode(RepositoryRunLock.LOCK_PARENT_PATH.substring(1), "nt:unstructured");
       }
       session.save();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Leaves the shared trash home as this class found it: a later class that
+   * finds it there changes its list and leaves it changed.
+   */
+  @AfterAll
+  static void tearDownRepository() throws Exception {
+    if (!trashHomeCreated) {
+      return;
+    }
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      if (session.itemExists(TRASH_HOME)) {
+        session.getItem(TRASH_HOME).remove();
+        session.save();
+      }
     } finally {
       session.logout();
     }
