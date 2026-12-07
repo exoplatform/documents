@@ -110,11 +110,15 @@ import org.exoplatform.social.core.space.spi.SpaceService;
  * quarantine, an unindex of every file under the quarantine, which DLP keeps
  * out of the index and which the step's writes queued again (ecms
  * FileIndexerAction reindexes a node whose permissions change outside the
- * trash); a quarantined file the step writes is also unindexed at once, after
- * its write, the unit's unindex standing as the net for a run that does not
- * end it. The lock is checked before each node's turn, before each progress
- * write and at least every minute while a selection is read or the index
- * queued: a run that lost it stops, writes nothing more, and leaves it.
+ * trash); a quarantined file the step writes, or fails on, is also unindexed
+ * at once, after its turn, the unit's unindex standing as the net for a run
+ * that does not end it. A quarantined file restored after its unindex was
+ * decided can be left out of the index until it changes again
+ * ({@code unindexIfQuarantinedFile} states when). The lock is checked before
+ * each node's turn and before a walked unit's progress is written; at least
+ * every minute while the units are listed and first recorded, a selection is
+ * read or the index queued; and once more before the units are marked listed.
+ * A run that lost it stops, writes nothing more, and leaves it.
  */
 @Service
 public class CreatorAccessUpgradeService {
@@ -447,9 +451,11 @@ public class CreatorAccessUpgradeService {
       UpgradeNodeResult result = handleTurn(node.getKey(), node.getValue(), null, state);
       if (result == UpgradeNodeResult.LOCK_LOST) {
         return null;
-      } else if (result == UpgradeNodeResult.FAILED) {
+      }
+      if (result == UpgradeNodeResult.FAILED) {
         failed.add(node.getKey());
-      } else if (result == UpgradeNodeResult.WRITTEN) {
+      }
+      if (result == UpgradeNodeResult.WRITTEN || result == UpgradeNodeResult.FAILED) {
         unindexIfQuarantinedFile(node.getKey());
       }
     }
@@ -762,10 +768,17 @@ public class CreatorAccessUpgradeService {
   }
 
   /**
-   * Queues the unindex of a quarantined file right after the step wrote it:
-   * the write made ecms' FileIndexerAction queue its reindex, which the index
-   * would otherwise serve until the unit's own unindex of the quarantine. Read
-   * again at its turn: a node restored since is left in the index.
+   * Queues the unindex of a quarantined file right after the step wrote it, or
+   * failed on it: the helper's permission change fires ecms' FileIndexerAction,
+   * which queues its reindex before the save, so a failed save leaves it queued
+   * too; the index would otherwise serve the file until the unit's own unindex
+   * of the quarantine. Read again at its turn, a node restored since is not
+   * unindexed. One restored after that read stays out of the index until it
+   * changes again when its reindex was queued before this unindex, or is
+   * processed in the same indexing batch as it, the batch running its deletes
+   * first and dropping that batch's updates of the same file (commons ledger
+   * indexing-batch-runs-deletes-first-and-drops-every-update). The unit's
+   * unindex of the quarantine opens that window for every quarantined file.
    */
   private void unindexIfQuarantinedFile(String nodeId) {
     SessionProvider systemProvider = SessionProvider.createSystemProvider();

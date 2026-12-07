@@ -42,7 +42,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -860,32 +859,62 @@ class CreatorAccessUpgradeServiceTest {
   }
 
   /**
-   * A quarantined file the trash pass writes is unindexed at once, after its
-   * write, the unit's unindex of the quarantine standing as the net; a written
-   * node that is no quarantined file, a trashed file, or a node restored since,
-   * and a node left, are not. Mutants: the unindex at the turn dropped; it
-   * queued for every written node; queued for a node left.
+   * A quarantined file the trash pass writes, or fails on, is unindexed after
+   * its turn, the unit's unindex of the quarantine standing as the net; a
+   * written node that is no quarantined file, a trashed file, or a node
+   * restored since, and a node left, are not. Mutants: the unindex at the turn
+   * dropped; it queued for every written node; queued for a node left; not
+   * queued for a failed one.
    */
   @Test
   void testAQuarantinedFileTheStepWritesIsUnindexedAtItsTurn() throws Exception {
     List<Node> selected = new ArrayList<>();
-    for (String id : List.of("quarantinedFile", "quarantinedFolder", "trashedFile", "restoredSince", "leftFile")) {
+    for (String id : List.of("quarantinedFile",
+                             "quarantinedFolder",
+                             "trashedFile",
+                             "restoredSince",
+                             "leftFile",
+                             "failedFile")) {
       Node node = node(id);
       when(guard.getStoredDriveRoot(node)).thenReturn(DRIVE);
       selected.add(node);
     }
     results.put(CreatorAccessUpgradeService.getAccessListsStatement(QUARANTINE), selected);
     statuses.put("leftFile", NodeArrivalStatus.UNCHANGED);
+    statuses.put("failedFile", NodeArrivalStatus.FAILED);
     quarantined("quarantinedFile", QUARANTINE + "/a.txt", true);
     quarantined("quarantinedFolder", QUARANTINE + "/folder", false);
     quarantined("trashedFile", TRASH + "/b.txt", true);
     quarantined("restoredSince", DOCUMENTS + "/c.txt", true);
     quarantined("leftFile", QUARANTINE + "/d.txt", true);
+    quarantined("failedFile", QUARANTINE + "/e.txt", true);
 
-    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+    assertEquals(CreatorAccessUpgradeRunStatus.FAILED, service.run().status());
 
     verify(indexingService).unindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "quarantinedFile");
-    verify(indexingService, times(1)).unindex(anyString(), anyString());
+    verify(indexingService).unindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "failedFile");
+    verify(indexingService, times(2)).unindex(anyString(), anyString());
+  }
+
+  /**
+   * The unindex is queued at the quarantined file's own turn, before the next
+   * node's: a run that loses its lock at the next turn has queued it. Mutant:
+   * the written ids unindexed after the walk (the run returns before).
+   */
+  @Test
+  void testTheUnindexOfAQuarantinedFileIsQueuedBeforeTheNextTurn() throws Exception {
+    Node file = node("quarantinedFile");
+    Node next = node("next");
+    when(guard.getStoredDriveRoot(file)).thenReturn(DRIVE);
+    when(guard.getStoredDriveRoot(next)).thenReturn(DRIVE);
+    results.put(CreatorAccessUpgradeService.getAccessListsStatement(QUARANTINE), List.of(file, next));
+    quarantined("quarantinedFile", QUARANTINE + "/a.txt", true);
+    // the listed key, the drive's progress, the file's turn, then the next turn
+    when(heldLock.check()).thenReturn(true, true, true, false);
+
+    assertEquals(CreatorAccessUpgradeRunStatus.LOCK_LOST, service.run().status());
+
+    verify(indexingService).unindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "quarantinedFile");
   }
 
   /**
