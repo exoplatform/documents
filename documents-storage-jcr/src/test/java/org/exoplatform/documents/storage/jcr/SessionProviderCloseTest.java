@@ -131,6 +131,9 @@ public class SessionProviderCloseTest {
   private org.exoplatform.services.cms.documents.DocumentService documentService;
 
   @Mock
+  private org.exoplatform.documents.storage.TrashStorage trashStorage;
+
+  @Mock
   private DocumentSearchServiceConnector documentSearchServiceConnector;
 
   @Mock
@@ -191,7 +194,7 @@ public class SessionProviderCloseTest {
                                          activityManager,
                                          bulkStorageActionService,
                                          documentService,
-                                         null);
+                                         trashStorage);
   }
 
   @After
@@ -213,6 +216,80 @@ public class SessionProviderCloseTest {
     assertEquals(42L, storage.getRootFolderOwnerId("doc"));
 
     verify(sessionProvider).close();
+  }
+
+  /**
+   * The owner of a file in the trash is not read from its path.
+   */
+  @Test
+  public void getRootFolderOwnerIdIsZeroForANodeInTheTrash() throws Exception {
+    org.exoplatform.social.core.identity.model.Identity owner = mock(org.exoplatform.social.core.identity.model.Identity.class);
+    when(owner.getIdentityId()).thenReturn(42L);
+    Node node = mock(Node.class);
+    when(node.getPath()).thenReturn("/Trash/Private-report.docx");
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "doc")).thenReturn(node);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getOwnerIdentityFromNodePath("/Trash/Private-report.docx", identityManager, spaceService))
+                    .thenReturn(owner);
+    when(trashStorage.isInTrash(node)).thenReturn(true);
+
+    assertEquals(0L, storage.getRootFolderOwnerId("doc"));
+
+    when(trashStorage.isInTrash(node)).thenReturn(false);
+    assertEquals(42L, storage.getRootFolderOwnerId("doc"));
+  }
+
+  /** The access to the versions of a file in the trash is closed to everyone but a platform administrator. */
+  @Test
+  public void getFileVersionsAnswersAFileInTheTrashToAdministratorsOnly() throws Exception {
+    Node node = mock(Node.class);
+    VersionHistory history = mock(VersionHistory.class);
+    Version root = mock(Version.class);
+    VersionIterator versions = mock(VersionIterator.class);
+    when(session.getNodeByUUID("file")).thenReturn(node);
+    when(node.getVersionHistory()).thenReturn(history);
+    when(history.getRootVersion()).thenReturn(root);
+    when(history.getAllVersions()).thenReturn(versions);
+    when(versions.hasNext()).thenReturn(false);
+    when(trashStorage.isInTrash(node)).thenReturn(true);
+    org.exoplatform.services.security.Identity administrator =
+        new org.exoplatform.services.security.Identity("root",
+                                                       java.util.List.of(new org.exoplatform.services.security.MembershipEntry("/platform/administrators",
+                                                                                                                                "member")));
+    when(identityRegistry.getIdentity("root")).thenReturn(administrator);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, administrator)).thenReturn(sessionProvider);
+
+    assertThrows(IllegalStateException.class, () -> storage.getFileVersions("file", USER));
+    assertTrue(storage.getFileVersions("file", "root").isEmpty());
+
+    when(trashStorage.isInTrash(node)).thenReturn(false);
+    assertTrue(storage.getFileVersions("file", USER).isEmpty());
+  }
+
+  /** A user the registry does not know is no administrator: a file in the trash is closed to it. */
+  @Test
+  public void getFileVersionsAnswersAFileInTheTrashAsMissingToAnUnknownUser() throws Exception {
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("file")).thenReturn(node);
+    when(trashStorage.isInTrash(node)).thenReturn(true);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, null)).thenReturn(sessionProvider);
+
+    assertThrows(IllegalStateException.class, () -> storage.getFileVersions("file", "ghost"));
+  }
+
+  /** The path of a file in the trash in a drive is answered as one of a missing file, but for an administrator. */
+  @Test
+  public void getDocumentPathInDriveAnswersAFileInTheTrashAsMissing() throws Exception {
+    org.exoplatform.social.core.identity.model.Identity owner = mock(org.exoplatform.social.core.identity.model.Identity.class);
+    when(identityManager.getIdentity(7L)).thenReturn(owner);
+    Node node = mock(Node.class);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "doc")).thenReturn(node);
+    when(trashStorage.isInTrash(node)).thenReturn(true);
+
+    org.exoplatform.commons.exception.ObjectNotFoundException refusal =
+        assertThrows(org.exoplatform.commons.exception.ObjectNotFoundException.class,
+                     () -> storage.getDocumentPathInDrive("doc", 7L, aclIdentity));
+    // refused as a missing document, not later for want of a drive
+    assertTrue(refusal.getMessage(), refusal.getMessage().contains("doc") && !refusal.getMessage().contains("Drive"));
   }
 
   @Test

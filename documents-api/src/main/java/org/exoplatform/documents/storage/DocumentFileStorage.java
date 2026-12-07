@@ -418,7 +418,17 @@ public interface DocumentFileStorage {
                                                                                ObjectNotFoundException;
   void updatePermissions(String documentID, NodePermission nodePermissionEntity, Identity aclIdentity);
 
-  void downloadDocuments(int actionId, List<AbstractNode> documents, Identity identity, long authenticatedUserId);
+  /**
+   * Starts the download of a list of documents, leaving out those the user
+   * can't download.
+   *
+   * @throws ObjectNotFoundException when none of the documents is one the user
+   *           can download, the download is then not started
+   */
+  void downloadDocuments(int actionId,
+                         List<AbstractNode> documents,
+                         Identity identity,
+                         long authenticatedUserId) throws ObjectNotFoundException;
 
   /**
    * Shares a document with given user or space

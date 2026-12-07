@@ -366,8 +366,12 @@ public interface DocumentFileService {
    *
    * @param documents the list document
    * @param authenticatedUserId of the user accessing files
+   * @throws ObjectNotFoundException when none of the documents is one the user
+   *           can download, the download is then not started
    */
-  void downloadDocuments(int actionId, List<AbstractNode> documents, long authenticatedUserId) throws IllegalAccessException;
+  void downloadDocuments(int actionId,
+                         List<AbstractNode> documents,
+                         long authenticatedUserId) throws IllegalAccessException, ObjectNotFoundException;
 
   void updatePermissions(String documentId,
                          NodePermission nodePermissionEntity,

@@ -529,7 +529,7 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   @Override
   public void downloadDocuments(int actionId,
                                 List<AbstractNode> documents,
-                                long authenticatedUserId) throws IllegalAccessException {
+                                long authenticatedUserId) throws IllegalAccessException, ObjectNotFoundException {
     documentFileStorage.downloadDocuments(actionId, documents, getAclUserIdentity(authenticatedUserId), authenticatedUserId);
   }
 

@@ -535,7 +535,7 @@ public class DocumentFileServiceTest {
   }
 
   @Test
-  public void testDownloadDocuments() throws IllegalAccessException {
+  public void testDownloadDocuments() throws IllegalAccessException, ObjectNotFoundException {
 
     org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
     Identity socialIdentity = mock(Identity.class);

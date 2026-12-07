@@ -1403,10 +1403,29 @@ public class JCRDocumentsUtil {
                                  String tempFolderPath,
                                  Node parentNode,
                                  DownloadBudget budget) throws RepositoryException, IOException {
+    createFile(node, symlinkPath, sourcePath, tempFolderPath, parentNode, null, budget);
+  }
+
+  /**
+   * Same as {@link #createFile(Node, String, String, String, Node, DownloadBudget)},
+   * leaving out the shortcuts whose target satisfies {@code skipTarget}.
+   *
+   * @param skipTarget tests the target of a shortcut, a target it accepts is not
+   *          copied; null skips none
+   * @param budget what the download may still visit and copy
+   * @throws DownloadTooLargeException when the download passes the budget
+   */
+  public static void createFile(Node node,
+                                 String symlinkPath,
+                                 String sourcePath,
+                                 String tempFolderPath,
+                                 Node parentNode,
+                                 Predicate<Node> skipTarget,
+                                 DownloadBudget budget) throws RepositoryException, IOException {
     if (node == null) {
       return;
     }
-    createFile(node, symlinkPath, sourcePath, tempFolderPath, getPathWithTitles(parentNode), budget);
+    createFile(node, symlinkPath, sourcePath, tempFolderPath, getPathWithTitles(parentNode), skipTarget, budget);
   }
 
   private static void createFile(Node node,
@@ -1414,6 +1433,7 @@ public class JCRDocumentsUtil {
                                  String sourcePath,
                                  String tempFolderPath,
                                  String parentPath,
+                                 Predicate<Node> skipTarget,
                                  DownloadBudget budget) throws RepositoryException, IOException {
     if (node == null) {
       return;
@@ -1423,10 +1443,13 @@ public class JCRDocumentsUtil {
       String sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
       Node sourceNode = getNodeByIdentifier(node.getSession(), sourceID);
       String shortcutPath = getDownloadPath(node, symlinkPath, sourcePath);
-      if (sourceNode != null && toTempFolderPath(tempFolderPath, getRelativePath(node, symlinkPath, sourcePath, parentPath)) == null) {
+      if (sourceNode == null || (skipTarget != null && skipTarget.test(sourceNode))) {
+        return;
+      }
+      if (toTempFolderPath(tempFolderPath, getRelativePath(node, symlinkPath, sourcePath, parentPath)) == null) {
         LOG.warn("Shortcut {} left out of the download: its path is not a path in the download folder", node.getPath());
-      } else if (sourceNode != null) {
-        createFile(sourceNode, shortcutPath, getPathWithTitles(sourceNode), tempFolderPath, parentPath, budget);
+      } else {
+        createFile(sourceNode, shortcutPath, getPathWithTitles(sourceNode), tempFolderPath, parentPath, skipTarget, budget);
       }
       return;
     }
@@ -1498,6 +1521,25 @@ public class JCRDocumentsUtil {
                                                String tempFolderPath,
                                                Node parentNode,
                                                DownloadBudget budget) throws Exception {
+    createTempFilesAndFolders(node, symlinkPath, sourcePath, tempFolderPath, parentNode, null, budget);
+  }
+
+  /**
+   * Same as {@link #createTempFilesAndFolders(Node, String, String, String, Node, DownloadBudget)},
+   * leaving out the shortcuts whose target satisfies {@code skipTarget}.
+   *
+   * @param skipTarget tests the target of a shortcut met in the walk, a target
+   *          it accepts is not copied; null skips none
+   * @param budget what the download may still visit and copy
+   * @throws DownloadTooLargeException when the download passes the budget
+   */
+  public static void createTempFilesAndFolders(Node node,
+                                               String symlinkPath,
+                                               String sourcePath,
+                                               String tempFolderPath,
+                                               Node parentNode,
+                                               Predicate<Node> skipTarget,
+                                               DownloadBudget budget) throws Exception {
     if (node == null) {
       return;
     }
@@ -1506,7 +1548,7 @@ public class JCRDocumentsUtil {
                               sourcePath,
                               tempFolderPath,
                               getPathWithTitles(parentNode),
-                              null,
+                              skipTarget,
                               budget);
   }
 

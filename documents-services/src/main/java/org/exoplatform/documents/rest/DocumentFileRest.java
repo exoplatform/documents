@@ -983,6 +983,7 @@ public class DocumentFileRest implements ResourceContainer {
   @ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Documents downloaded"),
       @ApiResponse(responseCode = "400", description = "Invalid query input"),
       @ApiResponse(responseCode = "401", description = "User not authorized to download the documents"),
+      @ApiResponse(responseCode = "404", description = "None of the documents can be downloaded"),
       @ApiResponse(responseCode = "500", description = "Internal server error") })
   public Response downloadDocuments(@Parameter(description = "action ID", required = true)
   @PathParam("actionId")
@@ -997,6 +998,8 @@ public class DocumentFileRest implements ResourceContainer {
       return Response.ok().build();
     } catch (IllegalAccessException e) {
       return Response.status(Status.UNAUTHORIZED).entity(e.getMessage()).build();
+    } catch (ObjectNotFoundException e) {
+      return Response.status(Status.NOT_FOUND).entity(e.getMessage()).build();
     } catch (Exception e) {
       LOG.error("Error while downloading documents", e);
       return Response.serverError().entity(e.getMessage()).build();

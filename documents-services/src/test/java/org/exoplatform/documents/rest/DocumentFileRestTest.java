@@ -986,7 +986,7 @@ public class DocumentFileRestTest {
   }
 
   @Test
-  public void testDownloadDocuments() {
+  public void testDownloadDocuments() throws Exception {
     String username = "testuser";
     org.exoplatform.services.security.Identity root = new org.exoplatform.services.security.Identity(username);
     ConversationState.setCurrent(new ConversationState(root));
@@ -1041,6 +1041,12 @@ public class DocumentFileRestTest {
     doNothing().when(documentFileStorage).downloadDocuments(123456, nodes, userID, currentOwnerId);
     response = documentFileRest.downloadDocuments(123456, nodeEntities);
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+
+    // none of the documents is one the user can download
+    doThrow(new ObjectNotFoundException("No document to download")).when(documentFileStorage)
+                                                                   .downloadDocuments(123456, nodes, userID, currentOwnerId);
+    response = documentFileRest.downloadDocuments(123456, nodeEntities);
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
   }
 
   @Test
