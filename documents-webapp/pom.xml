@@ -93,6 +93,7 @@
                 <include>documents.less</include>
                 <include>global-documents.less</include>
                 <include>attachmentsApp.less</include>
+                <include>recycleBin.less</include>
               </includes>
             </configuration>
             <goals>

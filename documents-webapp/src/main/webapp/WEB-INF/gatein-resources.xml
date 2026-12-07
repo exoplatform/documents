@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <gatein-resources
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-  xsi:schemaLocation="http://www.exoplatform.org/xml/ns/gatein_resources_1_4 http://www.exoplatform.org/xml/ns/gatein_resources_1_4"
-  xmlns="http://www.exoplatform.org/xml/ns/gatein_resources_1_4">
+  xsi:schemaLocation="http://www.exoplatform.org/xml/ns/gatein_resources_1_5 http://www.exoplatform.org/xml/ns/gatein_resources_1_5"
+  xmlns="http://www.exoplatform.org/xml/ns/gatein_resources_1_5">
 
   <portlet-skin>
     <application-name>documents-portlet</application-name>
     <portlet-name>Documents</portlet-name>
     <skin-name>Enterprise</skin-name>
     <css-path>/skin/css/documents.css</css-path>
+    <additional-module>DocumentsRecycleBin</additional-module>
   </portlet-skin>
 
   <portal-skin>
@@ -17,6 +18,30 @@
     <css-path>/skin/css/global-documents.css</css-path>
     <css-priority>2</css-priority>
   </portal-skin>
+
+  <!-- The Recycle Bin's skin, filtered: the portlets that render the bin (the documentsRecycleBin module) name it
+       in their <portlet-skin> (Documents, DocumentSettings, DocumentsUserSettings), and the space settings section,
+       rendered by another application's portlet, imports it. -->
+  <portal-skin>
+    <skin-name>Enterprise</skin-name>
+    <skin-module>DocumentsRecycleBin</skin-module>
+    <css-path>/skin/css/recycleBin.css</css-path>
+    <filtered>true</filtered>
+  </portal-skin>
+
+  <portlet-skin>
+    <application-name>documents-portlet</application-name>
+    <portlet-name>DocumentSettings</portlet-name>
+    <skin-name>Enterprise</skin-name>
+    <additional-module>DocumentsRecycleBin</additional-module>
+  </portlet-skin>
+
+  <portlet-skin>
+    <application-name>documents-portlet</application-name>
+    <portlet-name>DocumentsUserSettings</portlet-name>
+    <skin-name>Enterprise</skin-name>
+    <additional-module>DocumentsRecycleBin</additional-module>
+  </portlet-skin>
 
   <!-- AttachmentsPortlet skins -->
   <!-- Reuse the Documents app skin so the reused documents-list-view / cells
