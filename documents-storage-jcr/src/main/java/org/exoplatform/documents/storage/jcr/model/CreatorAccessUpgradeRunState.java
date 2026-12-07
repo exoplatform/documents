@@ -22,13 +22,19 @@ import org.exoplatform.documents.storage.jcr.lock.HeldRunLock;
 
 /**
  * What a run of the upgrade step holds while it walks: its lock, when it last
- * checked it, and the figures its log line gives.
+ * checked it, whether it restarts the thread's request lifecycle and the
+ * operations counted since the last restart, and the figures its log line
+ * gives.
  */
 public class CreatorAccessUpgradeRunState {
 
   private final HeldRunLock lock;
 
+  private final boolean     restartingRequests;
+
   private Instant           lastLockCheck;
+
+  private int               operationsSinceRestart;
 
   private int               written;
 
@@ -38,9 +44,32 @@ public class CreatorAccessUpgradeRunState {
 
   private int               withoutSpace;
 
-  public CreatorAccessUpgradeRunState(HeldRunLock lock, Instant lockedAt) {
+  /**
+   * @param lock the run's lock
+   * @param lockedAt when it was taken
+   * @param restartingRequests whether the run restarts the thread's request
+   *          lifecycle on the way, as the upgrade plugin's thread does
+   */
+  public CreatorAccessUpgradeRunState(HeldRunLock lock, Instant lockedAt, boolean restartingRequests) {
     this.lock = lock;
     this.lastLockCheck = lockedAt;
+    this.restartingRequests = restartingRequests;
+  }
+
+  public boolean isRestartingRequests() {
+    return restartingRequests;
+  }
+
+  /**
+   * @return the operations counted since the request lifecycle was last
+   *         restarted, this one included
+   */
+  public int addOperation() {
+    return ++operationsSinceRestart;
+  }
+
+  public void resetOperations() {
+    operationsSinceRestart = 0;
   }
 
   public HeldRunLock getLock() {

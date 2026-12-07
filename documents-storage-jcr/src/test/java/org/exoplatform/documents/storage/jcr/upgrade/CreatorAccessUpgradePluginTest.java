@@ -113,8 +113,8 @@ class CreatorAccessUpgradePluginTest {
 
   @Test
   void testARunThatCompletesOrFindsTheMarkerReturns() throws Exception {
-    when(upgradeService.run()).thenReturn(CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.COMPLETED),
-                                          CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.ALREADY_COMPLETED));
+    when(upgradeService.runAsUpgrade()).thenReturn(CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.COMPLETED),
+                                                   CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.ALREADY_COMPLETED));
 
     plugin.processUpgrade("7.3.0", "7.3.1");
     plugin.processUpgrade("7.3.0", "7.3.1");
@@ -126,9 +126,9 @@ class CreatorAccessUpgradePluginTest {
    */
   @Test
   void testARunThatFailsFindsTheLockHeldOrLosesItThrows() throws Exception {
-    when(upgradeService.run()).thenReturn(new CreatorAccessUpgradeRun(CreatorAccessUpgradeRunStatus.FAILED, 3, 2, 0, 0),
-                                          CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.LOCK_HELD),
-                                          CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.LOCK_LOST));
+    when(upgradeService.runAsUpgrade()).thenReturn(new CreatorAccessUpgradeRun(CreatorAccessUpgradeRunStatus.FAILED, 3, 2, 0, 0),
+                                                   CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.LOCK_HELD),
+                                                   CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.LOCK_LOST));
 
     IllegalStateException failed = assertThrows(IllegalStateException.class, () -> plugin.processUpgrade("7.3.0", "7.3.1"));
     assertTrue(failed.getMessage().contains("FAILED, 3 node(s) written, 2 failed"), failed.getMessage());
@@ -139,7 +139,7 @@ class CreatorAccessUpgradePluginTest {
   @Test
   void testARepositoryReadThatFailsThrows() throws Exception {
     RepositoryException cause = new RepositoryException("spaces node unreadable");
-    when(upgradeService.run()).thenThrow(cause);
+    when(upgradeService.runAsUpgrade()).thenThrow(cause);
 
     assertSame(cause, assertThrows(IllegalStateException.class, () -> plugin.processUpgrade("7.3.0", "7.3.1")).getCause());
   }

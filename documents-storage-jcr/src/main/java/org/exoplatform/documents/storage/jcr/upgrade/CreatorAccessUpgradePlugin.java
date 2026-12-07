@@ -48,7 +48,7 @@ public class CreatorAccessUpgradePlugin extends UpgradeProductPlugin {
   public void processUpgrade(String oldVersion, String newVersion) {
     CreatorAccessUpgradeRun run;
     try {
-      run = getUpgradeService().run();
+      run = getUpgradeService().runAsUpgrade();
     } catch (RepositoryException e) {
       throw new IllegalStateException("The upgrade step that removes the creators' own access could not take its lock "
           + "or read the repository (the spaces' drives or the trash's failed nodes): this run changed no document, and "

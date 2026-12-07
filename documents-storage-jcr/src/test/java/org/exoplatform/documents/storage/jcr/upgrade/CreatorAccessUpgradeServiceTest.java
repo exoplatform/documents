@@ -193,6 +193,9 @@ class CreatorAccessUpgradeServiceTest {
 
   private final TestClock                   clock      = new TestClock();
 
+  /** How many times the run restarted the thread's request lifecycle */
+  private int                               restarts;
+
   private CreatorAccessUpgradeService       service;
 
   @BeforeEach
@@ -264,6 +267,11 @@ class CreatorAccessUpgradeServiceTest {
       @Override
       protected ArrivalFailureRecorder getArrivalFailureRecorder() {
         return recorder;
+      }
+
+      @Override
+      protected void restartRequestLifecycle() {
+        restarts++;
       }
 
       @Override
@@ -1046,6 +1054,49 @@ class CreatorAccessUpgradeServiceTest {
     verify(indexingService).reindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "f2");
     verify(indexingService, never()).reindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "f3");
     assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:id-team"));
+  }
+
+  /**
+   * An upgrade's run restarts its thread's request lifecycle after each node
+   * it writes or fails on, after each walked unit's progress write, and once
+   * every {@code restartEvery} other operations, here 2: the two units listed
+   * (1), the node written (2), the node failed (3), the two nodes left (4),
+   * the two files (5), the drive's progress (6), the trash's progress (7).
+   * Mutants: the restart dropped; no restart after a node written, or failed
+   * on; a node left, a file or a unit listed not counted; no restart after a
+   * unit's progress.
+   */
+  @Test
+  void testAnUpgradesRunRestartsItsRequestLifecycleOnTheWay() throws Exception {
+    service.restartEvery = 2;
+    selects(DOCUMENTS, "n1", "n2", "n3", "n4");
+    statuses.put("n2", NodeArrivalStatus.FAILED);
+    statuses.put("n3", NodeArrivalStatus.UNCHANGED);
+    statuses.put("n4", NodeArrivalStatus.UNCHANGED);
+    files(DOCUMENTS, "f1", "f2");
+
+    assertEquals(CreatorAccessUpgradeRunStatus.FAILED, service.runAsUpgrade().status());
+
+    assertEquals(7, restarts);
+  }
+
+  /**
+   * A run another caller makes never restarts the thread's request
+   * lifecycle, which would commit and end the caller's. No production code
+   * calls run() today, the plugin calling runAsUpgrade(): the pin keeps the
+   * public entry of an exported service from ending the lifecycle of a caller
+   * in a request should one call it. Mutant: the restart made whatever the
+   * run.
+   */
+  @Test
+  void testARunOutsideTheUpgradeNeverRestartsTheRequestLifecycle() throws Exception {
+    service.restartEvery = 2;
+    selects(DOCUMENTS, "n1", "n2", "n3");
+    files(DOCUMENTS, "f1", "f2");
+
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+
+    assertEquals(0, restarts);
   }
 
   /**

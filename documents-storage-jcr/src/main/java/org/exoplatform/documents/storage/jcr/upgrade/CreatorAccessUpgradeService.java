@@ -40,6 +40,7 @@ import javax.jcr.query.Query;
 import org.springframework.stereotype.Service;
 
 import org.exoplatform.commons.search.index.IndexingService;
+import org.exoplatform.container.component.RequestLifeCycle;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.JCRSpaceDocumentsExposureStorage;
 import org.exoplatform.documents.storage.jcr.constant.CreatorAccessUpgradeRunStatus;
@@ -143,11 +144,19 @@ public class CreatorAccessUpgradeService {
 
   static final String                  NT_FILE             = "nt:file";
 
+  /**
+   * The operations (a node's turn that writes nothing and fails on nothing, a file queued,
+   * a unit listed) after which the upgrade's run restarts its thread's request lifecycle
+   */
+  static final int                     RESTART_EVERY       = 500;
+
   private static final String          SPACES_GROUP_PREFIX = JCRDocumentsUtil.SPACES_GROUP_PATH + "/";
 
   private static final Log             LOG                 = ExoLogger.getLogger(CreatorAccessUpgradeService.class);
 
   Clock                                clock               = Clock.systemUTC();
+
+  int                                  restartEvery        = RESTART_EVERY;
 
   private final RepositoryService      repositoryService;
 
@@ -189,7 +198,8 @@ public class CreatorAccessUpgradeService {
    * since the last run from that drive lies where no drive's walk reaches it.
    * A run that reaches every unit releases the lock; it ends COMPLETED, the
    * progress replaced by the completion marker, when every unit is done,
-   * FAILED otherwise.
+   * FAILED otherwise. The entry for a caller outside the upgrade's thread: it
+   * never restarts the request lifecycle ({@link #runAsUpgrade()} does).
    *
    * @return how the run ended, with its figures
    * @throws RepositoryException when the lock node cannot be read, created or
@@ -199,12 +209,45 @@ public class CreatorAccessUpgradeService {
    *           run stops there, its lock released
    */
   public CreatorAccessUpgradeRun run() throws RepositoryException {
+    return run(false);
+  }
+
+  /**
+   * Runs the step as {@link #run()} does, on a thread whose request lifecycle
+   * the upgrade service began for the whole run: that lifecycle is restarted
+   * after each node the run writes or fails on, after each walked unit's
+   * progress write, and once {@code RESTART_EVERY} (500) other operations
+   * were counted (a node's turn that writes nothing and fails on nothing, a
+   * file queued, a unit listed). Each index-queue and settings row the run
+   * commits otherwise stays in the thread's one EntityManager, which every
+   * later commit flushes whole. One limit stays: a folder's write makes ecms'
+   * FileIndexerAction queue a reindex row per file below it that inherits its
+   * list, all in that one turn, whose commits flush each other; no restart
+   * between turns splits it. Never from a request a caller's lifecycle holds:
+   * the restart would commit and end it.
+   *
+   * @return how the run ended, with its figures
+   * @throws RepositoryException as {@link #run()} throws it
+   */
+  public CreatorAccessUpgradeRun runAsUpgrade() throws RepositoryException {
+    return run(true);
+  }
+
+  /**
+   * Restarts the thread's request lifecycle, releasing its EntityManager and
+   * what it holds; a no-op on a thread with none begun.
+   */
+  protected void restartRequestLifecycle() {
+    RequestLifeCycle.restartTransaction();
+  }
+
+  private CreatorAccessUpgradeRun run(boolean restartingRequests) throws RepositoryException {
     HeldRunLock lock = runLock.tryLock(LOCK_NAME);
     if (lock == null) {
       LOG.info("The upgrade step that removes the creators' own access is run by another server: this run writes nothing");
       return CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.LOCK_HELD);
     }
-    CreatorAccessUpgradeRunState state = new CreatorAccessUpgradeRunState(lock, clock.instant());
+    CreatorAccessUpgradeRunState state = new CreatorAccessUpgradeRunState(lock, clock.instant(), restartingRequests);
     CreatorAccessUpgradeRun result;
     try {
       result = walk(state);
@@ -281,6 +324,7 @@ public class CreatorAccessUpgradeService {
           return lockLost(state);
         }
         progress.save(unit, UpgradeUnitProgress.NOT_WALKED);
+        countOperation(state);
         units.put(unit, UpgradeUnitProgress.NOT_WALKED);
       }
       if (!checkLock(state)) {
@@ -315,6 +359,7 @@ public class CreatorAccessUpgradeService {
       }
       if (!after.equals(before)) {
         progress.save(unit, after);
+        restartRequest(state);
         units.put(unit, after);
       }
     }
@@ -598,6 +643,12 @@ public class CreatorAccessUpgradeService {
       return UpgradeNodeResult.LOCK_LOST;
     }
     UpgradeNodeResult result = upgradeNode(nodeId, space, underPath);
+    if (result == UpgradeNodeResult.WRITTEN || result == UpgradeNodeResult.FAILED) {
+      // a failed save may follow the permission change that queued the rows
+      restartRequest(state);
+    } else {
+      countOperation(state);
+    }
     switch (result) {
     case WRITTEN -> state.addWritten();
     case HELD_BY_RETRY -> state.addHeldByRetry();
@@ -755,6 +806,7 @@ public class CreatorAccessUpgradeService {
           indexingService.reindex(FILE_INDEXING_TYPE, fileId);
         }
         queued++;
+        countOperation(state);
       }
       LOG.debug("The upgrade step queued the {} of {} file(s) under {}", unindex ? "unindex" : "reindex", queued, path);
       return true;
@@ -797,6 +849,25 @@ public class CreatorAccessUpgradeService {
                e);
     } finally {
       systemProvider.close();
+    }
+  }
+
+  /**
+   * Counts an operation that may have left a row or a few in the thread's
+   * EntityManager, restarting the request lifecycle of an upgrade's run once
+   * {@link #restartEvery} of them were counted; a node written or failed on
+   * restarts it at once ({@link #runAsUpgrade()} states the limit of a folder's write).
+   */
+  private void countOperation(CreatorAccessUpgradeRunState state) {
+    if (state.isRestartingRequests() && state.addOperation() >= restartEvery) {
+      restartRequest(state);
+    }
+  }
+
+  private void restartRequest(CreatorAccessUpgradeRunState state) {
+    if (state.isRestartingRequests()) {
+      restartRequestLifecycle();
+      state.resetOperations();
     }
   }
 
