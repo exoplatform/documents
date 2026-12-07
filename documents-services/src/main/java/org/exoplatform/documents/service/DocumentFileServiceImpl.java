@@ -1142,7 +1142,7 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     // The version's content is restored, and the document keeps its current
     // access list; a list not put back on a document of a space is recorded
     // for the retry
-    return documentFileStorage.restoreVersion(versionId, aclIdentity, keepsAccessListOnRestore(versionId));
+    return documentFileStorage.restoreVersion(versionId, aclIdentity, recordsFailedPutBack(versionId));
   }
 
   /**
@@ -1155,11 +1155,13 @@ public class DocumentFileServiceImpl implements DocumentFileService {
    *
    * @param documentId a document's identifier, or one of its versions'
    */
-  private boolean keepsAccessListOnRestore(String documentId) {
+  private boolean recordsFailedPutBack(String documentId) {
     try {
       return documentFileStorage.getDocumentSpace(documentId) != null;
     } catch (Exception e) {
-      LOG.warn("The space of document {} could not be read: its access list is kept", documentId, e);
+      LOG.warn("The space of document {} could not be read: a failed put-back of its access list is recorded for the retry",
+               documentId,
+               e);
       return true;
     }
   }

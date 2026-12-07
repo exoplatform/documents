@@ -962,9 +962,9 @@ public interface DocumentFileStorage {
    * @param versionId   version id
    * @param aclIdentity current user identity
    * @return {@link FileVersion}
-   * @deprecated use {@link #restoreVersion(String, String, boolean)}, which
-   *             says whether the document keeps its access list; not for
-   *             removal
+   * @deprecated use {@link #restoreVersion(String, String, boolean)}, whose
+   *             flag says whether a put-back that fails is recorded for the
+   *             retry: this one records none; not for removal
    */
   @Deprecated(since = "7.3.0")
   default FileVersion restoreVersion(String versionId, String aclIdentity) {

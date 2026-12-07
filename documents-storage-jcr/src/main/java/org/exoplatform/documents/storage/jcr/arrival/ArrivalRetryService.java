@@ -609,7 +609,7 @@ public class ArrivalRetryService {
       LOG.debug("Node {} is gone before its list was taken away", node.id());
       return true;
     } catch (Exception e) {
-      LOG.error("Node {}: the list its version restore brought back could not be taken away", node.id(), e);
+      LOG.error("Node {}: the list its version restore left could not be taken away", node.id(), e);
       return false;
     } finally {
       systemProvider.close();
