@@ -1,0 +1,84 @@
+/*
+ * Copyright (C) 2026 eXo Platform SAS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License
+ * as published by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <gnu.org/licenses>.
+ */
+package org.exoplatform.documents.storage.jcr.model;
+
+/**
+ * What a run of the upgrade that stores the folders named {@code %} under
+ * {@code %25} did.
+ */
+public class PercentFolderNameReport {
+
+  private int renamed;
+
+  private int keptUnderTheirName;
+
+  private int failed;
+
+  private int mappingsUpdated;
+
+  private int mappingUpdatesFailed;
+
+  public int getRenamed() {
+    return renamed;
+  }
+
+  public int getKeptUnderTheirName() {
+    return keptUnderTheirName;
+  }
+
+  public int getFailed() {
+    return failed;
+  }
+
+  public int getMappingsUpdated() {
+    return mappingsUpdated;
+  }
+
+  public int getMappingUpdatesFailed() {
+    return mappingUpdatesFailed;
+  }
+
+  public void folderRenamed() {
+    renamed++;
+  }
+
+  public void folderKeptUnderItsName() {
+    keptUnderTheirName++;
+  }
+
+  public void failure() {
+    failed++;
+  }
+
+  public void mappingsRewritten(int count) {
+    mappingsUpdated += count;
+  }
+
+  public void mappingUpdateFailure() {
+    mappingUpdatesFailed++;
+  }
+
+  @Override
+  public String toString() {
+    return "renamed %s, kept under their name %s, failed %s, WebDAV mappings updated %s, mapping updates failed %s".formatted(renamed,
+                                                                                                                            keptUnderTheirName,
+                                                                                                                            failed,
+                                                                                                                            mappingsUpdated,
+                                                                                                                            mappingUpdatesFailed);
+  }
+
+}
