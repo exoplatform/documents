@@ -95,6 +95,30 @@
         </value-param>
       </init-params>
     </component-plugin>
+    <component-plugin>
+      <name>DocumentCreatorAccessUpgradePlugin</name>
+      <set-method>addUpgradePlugin</set-method>
+      <type>org.exoplatform.documents.storage.jcr.upgrade.CreatorAccessUpgradePlugin</type>
+      <description>Removes, once, the creators' own access from the documents already in the spaces' drives, trash and quarantine</description>
+      <init-params>
+        <value-param>
+          <name>product.group.id</name>
+          <value>org.exoplatform.social</value>
+        </value-param>
+        <value-param>
+          <name>plugin.execution.order</name>
+          <value>190</value>
+        </value-param>
+        <value-param>
+          <name>plugin.upgrade.execute.once</name>
+          <value>true</value>
+        </value-param>
+        <value-param>
+          <name>plugin.upgrade.async.execution</name>
+          <value>true</value>
+        </value-param>
+      </init-params>
+    </component-plugin>
   </external-component-plugins>
 
 </configuration>

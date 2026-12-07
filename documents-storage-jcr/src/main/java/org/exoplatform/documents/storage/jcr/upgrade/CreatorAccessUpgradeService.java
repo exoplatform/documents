@@ -1,0 +1,702 @@
+/*
+ * Copyright (C) 2026 eXo Platform SAS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <http://www.gnu.org/licenses/>.
+ */
+package org.exoplatform.documents.storage.jcr.upgrade;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import javax.jcr.ItemNotFoundException;
+import javax.jcr.Node;
+import javax.jcr.NodeIterator;
+import javax.jcr.RepositoryException;
+import javax.jcr.Session;
+import javax.jcr.query.Query;
+
+import org.springframework.stereotype.Service;
+
+import org.exoplatform.commons.search.index.IndexingService;
+import org.exoplatform.documents.storage.TrashStorage;
+import org.exoplatform.documents.storage.jcr.JCRSpaceDocumentsExposureStorage;
+import org.exoplatform.documents.storage.jcr.constant.CreatorAccessUpgradeRunStatus;
+import org.exoplatform.documents.storage.jcr.constant.UpgradeNodeResult;
+import org.exoplatform.documents.storage.jcr.lock.HeldRunLock;
+import org.exoplatform.documents.storage.jcr.lock.RepositoryRunLock;
+import org.exoplatform.documents.storage.jcr.model.CreatorAccessUpgradeRun;
+import org.exoplatform.documents.storage.jcr.model.CreatorAccessUpgradeRunState;
+import org.exoplatform.documents.storage.jcr.model.CreatorAccessUpgradeState;
+import org.exoplatform.documents.storage.jcr.model.UpgradeUnitProgress;
+import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureCase;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.DocumentArrival;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.cms.documents.security.NodeArrivalOutcome;
+import org.exoplatform.services.cms.documents.security.NodeArrivalRequest;
+import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
+import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.jcr.ext.common.SessionProvider;
+import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
+import org.exoplatform.services.log.ExoLogger;
+import org.exoplatform.services.log.Log;
+import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
+
+/**
+ * The upgrade step that removes, from the documents already in the spaces,
+ * their creators' own access (55581, The upgrade step (TR-U4); 55210 TR-U4):
+ * run once by {@link CreatorAccessUpgradePlugin}, asynchronously after startup,
+ * one run at a time across the cluster ({@link RepositoryRunLock}, a lock node
+ * of its own beside the retry's).
+ * <p>
+ * The units are the space drives, listed once, as the children of the groups'
+ * {@code spaces} node, and the trash with the quarantine as one last unit. In a
+ * drive, the Listing's statement
+ * ({@link JCRSpaceDocumentsExposureStorage#ACCESS_LISTS_QUERY}) on the space's
+ * {@code Documents} node selects the nodes that carry their own access list,
+ * documents, folders and shortcuts alike; in the trash and the quarantine, the
+ * same statement on each root, every result resolved to the space its restore
+ * path leads to, by path segments ({@link DocumentSpaceGuard#getStoredDriveRoot}),
+ * a result leading to no space skipped. A selection is read whole before the
+ * first node's turn: no page is read while nodes are written.
+ * <p>
+ * Each node is handled at its turn through ecms' helper
+ * ({@link DocumentArrival#handleNode}, rule {@code MEMBER_KEEP}, source
+ * {@code upgrade}), which reads it again by id through a system session, checks
+ * that it still belongs to the space, removes its creator's permissions but
+ * those its folder grants them by name, keeps them for a creator still a member
+ * whom no other entry matches (480367), and logs CREATOR_ACCESS_REMOVED. Before
+ * that, the retry's records of the node are read: a node of a drive holding an
+ * arrival's or a D-41 restore's record of that drive is left to the retry. A
+ * node whose records or handling fail is left as it is and recorded in the
+ * unit's progress ({@link CreatorAccessUpgradeProgress}).
+ * <p>
+ * After a drive's walk, a reindex of every file under its {@code Documents}
+ * node is queued, a document with no list of its own carrying its creator in
+ * the index with no permission change to trigger one; after the trash and the
+ * quarantine, an unindex of every file under the quarantine, which DLP keeps
+ * out of the index and which the step's writes queued again (ecms
+ * FileIndexerAction reindexes a node whose permissions change outside the
+ * trash). The lock is checked before each node's turn, before each progress
+ * write and at least every minute while a selection is read or the index
+ * queued: a run that lost it stops, writes nothing more, and leaves it.
+ */
+@Service
+public class CreatorAccessUpgradeService {
+
+  public static final String           LOCK_NAME           = "DocumentCreatorAccessUpgradeLock";
+
+  /** The key prefix of a drive's unit, followed by its group name */
+  public static final String           DRIVE_UNIT_PREFIX   = "drive:";
+
+  /** The key of the trash and quarantine unit, walked after every drive */
+  public static final String           TRASH_UNIT          = "trash";
+
+  /** The files' index connector type, ecms FileindexingConnector.TYPE */
+  public static final String           FILE_INDEXING_TYPE  = "file";
+
+  /** Selects the files under a path, the path's {@code '} doubled */
+  public static final String           FILES_QUERY         = "SELECT * FROM nt:file WHERE jcr:path LIKE '%s/%%'";
+
+  static final Duration                LOCK_CHECK_INTERVAL = Duration.ofMinutes(1);
+
+  static final String                  DOCUMENTS_NODE      = "Documents";
+
+  private static final String          SPACES_GROUP_PREFIX = JCRDocumentsUtil.SPACES_GROUP_PATH + "/";
+
+  private static final Log             LOG                 = ExoLogger.getLogger(CreatorAccessUpgradeService.class);
+
+  Clock                                clock               = Clock.systemUTC();
+
+  private final RepositoryService      repositoryService;
+
+  private final NodeHierarchyCreator   nodeHierarchyCreator;
+
+  private final TrashStorage           trashStorage;
+
+  private final SpaceService           spaceService;
+
+  private final IndexingService        indexingService;
+
+  private final RepositoryRunLock      runLock;
+
+  private final CreatorAccessUpgradeProgress progress;
+
+  public CreatorAccessUpgradeService(RepositoryService repositoryService,
+                                     NodeHierarchyCreator nodeHierarchyCreator,
+                                     TrashStorage trashStorage,
+                                     SpaceService spaceService,
+                                     IndexingService indexingService,
+                                     RepositoryRunLock runLock,
+                                     CreatorAccessUpgradeProgress progress) {
+    this.repositoryService = repositoryService;
+    this.nodeHierarchyCreator = nodeHierarchyCreator;
+    this.trashStorage = trashStorage;
+    this.spaceService = spaceService;
+    this.indexingService = indexingService;
+    this.runLock = runLock;
+    this.progress = progress;
+  }
+
+  /**
+   * Runs the step once: nothing written when another run holds the lock, or
+   * when the completion marker is found. The units are listed into the
+   * progress the first time; then each unit not done is walked in full, or,
+   * walked to its end before, has only its failed nodes retried, or only its
+   * index queued. A run that reaches every unit releases the lock; it ends
+   * COMPLETED, the progress replaced by the completion marker, when every unit
+   * is done, FAILED otherwise.
+   *
+   * @return how the run ended, with its figures
+   * @throws RepositoryException when the lock node cannot be read or locked
+   * @throws RuntimeException when the progress cannot be read or written: the
+   *           run stops there, its lock released
+   */
+  public CreatorAccessUpgradeRun run() throws RepositoryException {
+    HeldRunLock lock = runLock.tryLock(LOCK_NAME);
+    if (lock == null) {
+      LOG.info("The upgrade step that removes the creators' own access is run by another server: this run writes nothing");
+      return CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.LOCK_HELD);
+    }
+    CreatorAccessUpgradeRunState state = new CreatorAccessUpgradeRunState(lock, clock.instant());
+    CreatorAccessUpgradeRun result;
+    try {
+      result = walk(state);
+    } catch (RepositoryException | RuntimeException e) {
+      lock.release();
+      throw e;
+    }
+    if (result.status() != CreatorAccessUpgradeRunStatus.LOCK_LOST) {
+      lock.release();
+    }
+    return result;
+  }
+
+  protected DocumentArrival getDocumentArrival() {
+    return DocumentArrival.getInstance();
+  }
+
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
+  }
+
+  protected ArrivalFailureRecorder getArrivalFailureRecorder() {
+    return ArrivalFailureRecorder.getInstance();
+  }
+
+  /**
+   * Runs a JCR-SQL statement through the session given.
+   *
+   * @param session a system session
+   * @param statement the statement
+   * @return the nodes it selects
+   * @throws RepositoryException when the statement fails
+   */
+  protected NodeIterator execute(Session session, String statement) throws RepositoryException {
+    return session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL).execute().getNodes();
+  }
+
+  /**
+   * @param path a path
+   * @return the Listing's statement selecting the nodes under that path that
+   *         carry their own list, the path's {@code '} doubled
+   */
+  static String getAccessListsStatement(String path) {
+    return String.format(JCRSpaceDocumentsExposureStorage.ACCESS_LISTS_QUERY, escape(path));
+  }
+
+  /**
+   * @param path a path
+   * @return the statement selecting the files under that path, the path's
+   *         {@code '} doubled
+   */
+  static String getFilesStatement(String path) {
+    return String.format(FILES_QUERY, escape(path));
+  }
+
+  private CreatorAccessUpgradeRun walk(CreatorAccessUpgradeRunState state) throws RepositoryException {
+    CreatorAccessUpgradeState recorded = progress.read();
+    if (recorded.completed()) {
+      LOG.info("The upgrade step that removes the creators' own access was completed by an earlier run: nothing to do");
+      return CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.ALREADY_COMPLETED);
+    }
+    Map<String, UpgradeUnitProgress> units = new LinkedHashMap<>();
+    if (recorded.listed()) {
+      units.putAll(recorded.units());
+    } else {
+      List<String> listed = listUnits(state);
+      if (listed == null || !checkLock(state)) {
+        return lockLost(state);
+      }
+      progress.list(listed);
+      listed.forEach(unit -> units.put(unit, UpgradeUnitProgress.NOT_WALKED));
+    }
+    List<String> order = new ArrayList<>(units.keySet());
+    order.sort(Comparator.comparing((String unit) -> TRASH_UNIT.equals(unit)).thenComparing(Comparator.naturalOrder()));
+    LOG.info("The upgrade step that removes the creators' own access walks {} unit(s), {} done before",
+             units.size(),
+             units.values().stream().filter(UpgradeUnitProgress::isDone).count());
+    for (String unit : order) {
+      UpgradeUnitProgress before = units.get(unit);
+      if (before.isDone()) {
+        continue;
+      }
+      UpgradeUnitProgress after = handleUnit(unit, before, state);
+      if (after == null || !checkLock(state)) {
+        return lockLost(state);
+      }
+      if (!after.equals(before)) {
+        progress.save(unit, after);
+        units.put(unit, after);
+      }
+    }
+    long left = units.values().stream().filter(unit -> !unit.isDone()).count();
+    if (left == 0) {
+      if (!checkLock(state)) {
+        return lockLost(state);
+      }
+      progress.complete(units.keySet());
+    }
+    LOG.info("The upgrade step that removes the creators' own access ran: {} unit(s) of {} done, {} node(s) written, "
+        + "{} left to the retry, {} failed, {} trashed or quarantined node(s) leading to no space; {}",
+             units.size() - left,
+             units.size(),
+             state.getWritten(),
+             state.getHeldByRetry(),
+             state.getFailed(),
+             state.getWithoutSpace(),
+             left == 0 ? "it is complete" : "the next startup runs it again for the units left");
+    return new CreatorAccessUpgradeRun(left == 0 ? CreatorAccessUpgradeRunStatus.COMPLETED
+                                                 : CreatorAccessUpgradeRunStatus.FAILED,
+                                       state.getWritten(),
+                                       state.getFailed());
+  }
+
+  /**
+   * @return the drives' units, by their group names' order, then the trash's;
+   *         null when the run lost its lock while reading them
+   */
+  private List<String> listUnits(CreatorAccessUpgradeRunState state) throws RepositoryException {
+    String spacesPath = nodeHierarchyCreator.getJcrPath(JCRDocumentsUtil.GROUPS_PATH_ALIAS)
+        + JCRDocumentsUtil.SPACES_GROUP_PATH;
+    List<String> units = new ArrayList<>();
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      Session session = getSession(systemProvider);
+      if (session.itemExists(spacesPath)) {
+        NodeIterator drives = ((Node) session.getItem(spacesPath)).getNodes();
+        while (drives.hasNext()) {
+          if (!checkLockWhenDue(state)) {
+            return null;
+          }
+          units.add(DRIVE_UNIT_PREFIX + drives.nextNode().getName());
+        }
+      }
+    } finally {
+      systemProvider.close();
+    }
+    units.sort(Comparator.naturalOrder());
+    units.add(TRASH_UNIT);
+    return units;
+  }
+
+  /**
+   * @return the unit's progress after this run: unchanged when its selection
+   *         could not be read, null when the run lost its lock
+   */
+  private UpgradeUnitProgress handleUnit(String unit,
+                                         UpgradeUnitProgress before,
+                                         CreatorAccessUpgradeRunState state) throws RepositoryException {
+    if (TRASH_UNIT.equals(unit)) {
+      return handleTrashUnit(before, state);
+    }
+    String groupName = unit.substring(DRIVE_UNIT_PREFIX.length());
+    Space space;
+    try {
+      space = spaceService.getSpaceByGroupId(SPACES_GROUP_PREFIX + groupName);
+    } catch (RuntimeException e) {
+      LOG.error("The space of drive {} could not be read: the drive is walked again at the next run", groupName, e);
+      return before;
+    }
+    if (space == null) {
+      LOG.info("Drive {} belongs to no space: its nodes are no space's documents, it is skipped", groupName);
+      return UpgradeUnitProgress.DONE;
+    }
+    String documentsPath = getDocumentSpaceGuard().getDriveRoot(space) + "/" + DOCUMENTS_NODE;
+    Collection<String> nodeIds;
+    if (before.walked()) {
+      nodeIds = before.failedIds();
+    } else {
+      try {
+        nodeIds = select(getAccessListsStatement(documentsPath), state);
+      } catch (RepositoryException | RuntimeException e) {
+        LOG.error("The nodes of drive {} could not be selected: the drive is walked again at the next run", groupName, e);
+        return before;
+      }
+      if (nodeIds == null) {
+        return null;
+      }
+    }
+    Set<String> failed = new LinkedHashSet<>();
+    for (String nodeId : nodeIds) {
+      UpgradeNodeResult result = handleTurn(nodeId, space, documentsPath, state);
+      if (result == UpgradeNodeResult.LOCK_LOST) {
+        return null;
+      } else if (result == UpgradeNodeResult.FAILED) {
+        failed.add(nodeId);
+      }
+    }
+    Boolean queued = queueFiles(documentsPath, false, state);
+    return queued == null ? null : new UpgradeUnitProgress(true, failed, queued);
+  }
+
+  private UpgradeUnitProgress handleTrashUnit(UpgradeUnitProgress before,
+                                              CreatorAccessUpgradeRunState state) throws RepositoryException {
+    Map<String, Space> spacesByDrive = new HashMap<>();
+    Set<String> failed = new LinkedHashSet<>();
+    Map<String, Space> selected = new LinkedHashMap<>();
+    if (before.walked()) {
+      if (!resolveFailedTrashedNodes(before.failedIds(), spacesByDrive, selected, failed, state)) {
+        return null;
+      }
+    } else {
+      for (String root : List.of(trashStorage.getTrashHomePath(), TrashStorage.QUARANTINE_ROOT)) {
+        try {
+          if (!selectTrashed(root, spacesByDrive, selected, failed, state)) {
+            return null;
+          }
+        } catch (RepositoryException | RuntimeException e) {
+          LOG.error("The nodes under {} could not be selected: the trash and the quarantine are walked again at the next run",
+                    root,
+                    e);
+          return before;
+        }
+      }
+    }
+    for (Map.Entry<String, Space> node : selected.entrySet()) {
+      UpgradeNodeResult result = handleTurn(node.getKey(), node.getValue(), null, state);
+      if (result == UpgradeNodeResult.LOCK_LOST) {
+        return null;
+      } else if (result == UpgradeNodeResult.FAILED) {
+        failed.add(node.getKey());
+      }
+    }
+    Boolean queued = queueFiles(TrashStorage.QUARANTINE_ROOT, true, state);
+    return queued == null ? null : new UpgradeUnitProgress(true, failed, queued);
+  }
+
+  /**
+   * Reads a trash or quarantine statement's results and the space each one's
+   * restore path leads to.
+   *
+   * @return false when the run lost its lock while reading them
+   */
+  private boolean selectTrashed(String root,
+                                Map<String, Space> spacesByDrive,
+                                Map<String, Space> selected,
+                                Set<String> failed,
+                                CreatorAccessUpgradeRunState state) throws RepositoryException {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      NodeIterator nodes = execute(getSession(systemProvider), getAccessListsStatement(root));
+      while (nodes.hasNext()) {
+        if (!checkLockWhenDue(state)) {
+          return false;
+        }
+        Node node = nodes.nextNode();
+        String nodeId = ((ExtendedNode) node).getIdentifier();
+        String drive;
+        try {
+          drive = guard.getStoredDriveRoot(node);
+        } catch (RepositoryException | RuntimeException e) {
+          LOG.error("The restore path of node {} could not be read: the node is left as it is, the next run tries it again",
+                    nodeId,
+                    e);
+          state.addFailed();
+          failed.add(nodeId);
+          continue;
+        }
+        addTrashed(nodeId, drive, spacesByDrive, selected, failed, state);
+      }
+      return true;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * Reads the trashed or quarantined nodes a run left failed, each by its id,
+   * and the space its restore path leads to; a node gone since is done.
+   *
+   * @return false when the run lost its lock while reading them
+   */
+  private boolean resolveFailedTrashedNodes(Set<String> nodeIds,
+                                            Map<String, Space> spacesByDrive,
+                                            Map<String, Space> selected,
+                                            Set<String> failed,
+                                            CreatorAccessUpgradeRunState state) throws RepositoryException {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      ExtendedSession session = (ExtendedSession) getSession(systemProvider);
+      for (String nodeId : nodeIds) {
+        if (!checkLockWhenDue(state)) {
+          return false;
+        }
+        String drive;
+        try {
+          drive = guard.getStoredDriveRoot(session.getNodeByIdentifier(nodeId));
+        } catch (ItemNotFoundException e) {
+          LOG.debug("Node {} is gone, nothing left to upgrade", nodeId);
+          continue;
+        } catch (RepositoryException | RuntimeException e) {
+          LOG.error("Node {} could not be read: it is left as it is, the next run tries it again", nodeId, e);
+          state.addFailed();
+          failed.add(nodeId);
+          continue;
+        }
+        addTrashed(nodeId, drive, spacesByDrive, selected, failed, state);
+      }
+      return true;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  private void addTrashed(String nodeId,
+                          String drive,
+                          Map<String, Space> spacesByDrive,
+                          Map<String, Space> selected,
+                          Set<String> failed,
+                          CreatorAccessUpgradeRunState state) {
+    Space space;
+    try {
+      space = getDriveSpace(drive, spacesByDrive);
+    } catch (RuntimeException e) {
+      LOG.error("The space of node {} could not be read: the node is left as it is, the next run tries it again", nodeId, e);
+      state.addFailed();
+      failed.add(nodeId);
+      return;
+    }
+    if (space == null) {
+      LOG.debug("Node {} in the trash or the quarantine leads to no space ({}): it is skipped", nodeId, drive);
+      state.addWithoutSpace();
+    } else {
+      selected.put(nodeId, space);
+    }
+  }
+
+  /**
+   * @param drive a space drive's path, as {@link DocumentSpaceGuard#getStoredDriveRoot} reads it
+   * @return the space whose drive it is, read once per drive in a unit, null for
+   *         no drive or no space
+   */
+  private Space getDriveSpace(String drive, Map<String, Space> spacesByDrive) {
+    if (drive == null) {
+      return null;
+    }
+    if (!spacesByDrive.containsKey(drive)) {
+      Space space = spaceService.getSpaceByGroupId(SPACES_GROUP_PREFIX + drive.substring(drive.lastIndexOf('/') + 1));
+      spacesByDrive.put(drive, space != null && drive.equals(getDocumentSpaceGuard().getDriveRoot(space)) ? space : null);
+    }
+    return spacesByDrive.get(drive);
+  }
+
+  /**
+   * Handles one node at its turn.
+   *
+   * @param underPath the drive's {@code Documents} node, which a node of a
+   *          drive's unit must still lie under; null in the trash and the
+   *          quarantine, where the helper checks the restore path
+   */
+  private UpgradeNodeResult handleTurn(String nodeId,
+                                       Space space,
+                                       String underPath,
+                                       CreatorAccessUpgradeRunState state) {
+    if (!checkLock(state)) {
+      return UpgradeNodeResult.LOCK_LOST;
+    }
+    UpgradeNodeResult result = upgradeNode(nodeId, space, underPath);
+    switch (result) {
+    case WRITTEN -> state.addWritten();
+    case HELD_BY_RETRY -> state.addHeldByRetry();
+    case FAILED -> state.addFailed();
+    default -> {
+      // nothing to count
+    }
+    }
+    return result;
+  }
+
+  private UpgradeNodeResult upgradeNode(String nodeId, Space space, String underPath) {
+    Map<String, ArrivalFailureRecord> records;
+    try {
+      records = getArrivalFailureRecorder().getRecords(nodeId);
+    } catch (RuntimeException e) {
+      LOG.error("The retry's records of node {} could not be read: the node is left as it is, the next run tries it again",
+                nodeId,
+                e);
+      return UpgradeNodeResult.FAILED;
+    }
+    if (underPath != null && isHeldByRetry(records, space)) {
+      LOG.debug("Node {} holds a failed arrival or restore of the retry: the retry handles it", nodeId);
+      return UpgradeNodeResult.HELD_BY_RETRY;
+    }
+    NodeArrivalOutcome outcome;
+    try {
+      outcome = getDocumentArrival().handleNode(new NodeArrivalRequest(getWorkspace(),
+                                                                       nodeId,
+                                                                       space,
+                                                                       underPath,
+                                                                       List.of(NodeArrivalStep.memberKeep()),
+                                                                       DocumentArrival.SOURCE_UPGRADE,
+                                                                       null,
+                                                                       false,
+                                                                       null));
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.error("Node {} could not be handled: it is left as it is, the next run tries it again", nodeId, e);
+      return UpgradeNodeResult.FAILED;
+    }
+    return switch (outcome.status()) {
+    case WRITTEN -> UpgradeNodeResult.WRITTEN;
+    case UNCHANGED, GONE, MOVED_OUT, NO_LIST -> UpgradeNodeResult.LEFT;
+    case FAILED -> UpgradeNodeResult.FAILED;
+    default -> {
+      LOG.error("Node {} was answered {}: it is left as it is, the next run tries it again", nodeId, outcome.status());
+      yield UpgradeNodeResult.FAILED;
+    }
+    };
+  }
+
+  /**
+   * @return true when one of the node's records is an arrival's or a D-41
+   *         restore's naming the space's drive, the retry's to handle; a
+   *         version restore's record leaves the node to the step
+   */
+  private boolean isHeldByRetry(Map<String, ArrivalFailureRecord> records, Space space) {
+    if (records == null || records.isEmpty()) {
+      return false;
+    }
+    String drive = getDocumentSpaceGuard().getDriveRoot(space);
+    return records.values()
+                  .stream()
+                  .anyMatch(record -> (record.failureCase() == ArrivalFailureCase.ARRIVAL
+                      || record.failureCase() == ArrivalFailureCase.RESTORE) && drive.equals(record.drive()));
+  }
+
+  /**
+   * Reads a statement's results whole, their ids in the order it returns them.
+   *
+   * @return the ids, null when the run lost its lock while reading them
+   */
+  private List<String> select(String statement, CreatorAccessUpgradeRunState state) throws RepositoryException {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      NodeIterator nodes = execute(getSession(systemProvider), statement);
+      List<String> nodeIds = new ArrayList<>();
+      while (nodes.hasNext()) {
+        if (!checkLockWhenDue(state)) {
+          return null;
+        }
+        nodeIds.add(((ExtendedNode) nodes.nextNode()).getIdentifier());
+      }
+      return nodeIds;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * Queues a reindex, or an unindex, of every file under a path.
+   *
+   * @return whether it was queued, null when the run lost its lock on the way
+   */
+  private Boolean queueFiles(String path, boolean unindex, CreatorAccessUpgradeRunState state) {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      NodeIterator files = execute(getSession(systemProvider), getFilesStatement(path));
+      int queued = 0;
+      while (files.hasNext()) {
+        if (!checkLockWhenDue(state)) {
+          return null;
+        }
+        String fileId = ((ExtendedNode) files.nextNode()).getIdentifier();
+        if (unindex) {
+          indexingService.unindex(FILE_INDEXING_TYPE, fileId);
+        } else {
+          indexingService.reindex(FILE_INDEXING_TYPE, fileId);
+        }
+        queued++;
+      }
+      LOG.debug("The upgrade step queued the {} of {} file(s) under {}", unindex ? "unindex" : "reindex", queued, path);
+      return true;
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.error("The {} of the files under {} could not be queued: the next run queues it again",
+                unindex ? "unindex" : "reindex",
+                path,
+                e);
+      return false;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  private boolean checkLock(CreatorAccessUpgradeRunState state) {
+    state.setLastLockCheck(clock.instant());
+    return state.getLock().check();
+  }
+
+  private boolean checkLockWhenDue(CreatorAccessUpgradeRunState state) {
+    if (Duration.between(state.getLastLockCheck(), clock.instant()).compareTo(LOCK_CHECK_INTERVAL) < 0) {
+      return true;
+    }
+    return checkLock(state);
+  }
+
+  private CreatorAccessUpgradeRun lockLost(CreatorAccessUpgradeRunState state) {
+    LOG.warn("The upgrade step that removes the creators' own access lost its lock and stops, {} node(s) written: "
+        + "the next startup runs it again", state.getWritten());
+    return new CreatorAccessUpgradeRun(CreatorAccessUpgradeRunStatus.LOCK_LOST, state.getWritten(), state.getFailed());
+  }
+
+  private Session getSession(SessionProvider systemProvider) throws RepositoryException {
+    return systemProvider.getSession(getWorkspace(), repositoryService.getCurrentRepository());
+  }
+
+  private String getWorkspace() throws RepositoryException {
+    ManageableRepository repository = repositoryService.getCurrentRepository();
+    return repository.getConfiguration().getDefaultWorkspaceName();
+  }
+
+  private static String escape(String path) {
+    return path.replace("'", "''");
+  }
+
+}
