@@ -65,6 +65,7 @@ import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
 
 import io.meeds.social.space.security.SpaceSecurityAudit;
 
@@ -87,6 +88,8 @@ public class ArrivalRetryService {
 
   public static final String     LOCK_NAME = "DocumentArrivalRetryLock";
 
+  private static final String    SPACES_GROUP_PREFIX = "/spaces/";
+
   private static final Log       LOG       = ExoLogger.getLogger(ArrivalRetryService.class);
 
   private final TrashStorage      trashStorage;
@@ -97,14 +100,18 @@ public class ArrivalRetryService {
 
   private final RepositoryRunLock runLock;
 
+  private final SpaceService      spaceService;
+
   public ArrivalRetryService(TrashStorage trashStorage,
                              RepositoryService repositoryService,
                              SettingService settingService,
-                             RepositoryRunLock runLock) {
+                             RepositoryRunLock runLock,
+                             SpaceService spaceService) {
     this.trashStorage = trashStorage;
     this.repositoryService = repositoryService;
     this.settingService = settingService;
     this.runLock = runLock;
+    this.spaceService = spaceService;
   }
 
   /**
@@ -446,7 +453,7 @@ public class ArrivalRetryService {
       }
       yield testCurrentList(turn, outcome.listRead());
     }
-    case FOLDER_OUTSIDE -> removeOnly(turn.node(), turn.plan(), outcome.listRead());
+    case FOLDER_OUTSIDE -> removeOnly(turn.node(), getMergedFolderIds(turn, turn.plan().steps()), outcome.listRead());
     case FAILED -> false;
     default -> true;
     };
@@ -480,7 +487,7 @@ public class ArrivalRetryService {
         LOG.error("Node {}: its access list kept changing during its retry, it is left as it is", node.id());
         yield false;
       }
-      case FOLDER_OUTSIDE -> removeOnly(node, plan, outcome.listRead());
+      case FOLDER_OUTSIDE -> removeOnly(node, getMergedFolderIds(turn, List.of(step)), outcome.listRead());
       case FAILED -> false;
       default -> true;
       };
@@ -493,7 +500,7 @@ public class ArrivalRetryService {
    * and the merge is dropped, never taken from the node's current parent in
    * its stead.
    */
-  private boolean removeOnly(RecordedNode node, ArrivalRetryPlan plan, Map<String, List<String>> current) {
+  private boolean removeOnly(RecordedNode node, List<String> folderIds, Map<String, List<String>> current) {
     Map<String, List<String>> list = current;
     for (int attempt = 1;; attempt++) {
       if (list == null) {
@@ -514,9 +521,9 @@ public class ArrivalRetryService {
                   node.id());
         return false;
       }
-      LOG.warn("Node {}: the folder whose entries it takes ({}) is gone or left the drive of space {}: its creator's entry is removed, no entry is merged",
+      LOG.warn("Node {}: a folder whose entries it takes ({}) is gone or left the drive of space {}: its creator's entry is removed, no entry is merged",
                node.id(),
-               plan.testFolderId(),
+               folderIds,
                node.space().getSpaceId());
       return true;
     }
@@ -593,6 +600,18 @@ public class ArrivalRetryService {
   }
 
   /**
+   * @return the folders the steps merge as the node's turn places them, "the
+   *         folder it is stored in" for a step that names none
+   */
+  private static List<String> getMergedFolderIds(NodeTurn turn, List<NodeArrivalStep> steps) {
+    return steps.stream()
+                .map(step -> place(step, turn))
+                .filter(step -> step.rule() == NodeArrivalRule.ARRIVAL)
+                .map(step -> step.folderId() == null ? "the folder it is stored in" : step.folderId())
+                .toList();
+  }
+
+  /**
    * @return the step as the node's turn places it: a merge whose folder waits
    *         becomes the removal alone; a merge whose folder a nearer kept
    *         ancestor replaces takes that ancestor's entries
@@ -642,11 +661,12 @@ public class ArrivalRetryService {
       DocumentSpaceGuard guard = getDocumentSpaceGuard();
       String path = node.getPath();
       boolean trashed = isAtOrBelow(path, trashStorage.getTrashHomePath()) || isAtOrBelow(path, TrashStorage.QUARANTINE_ROOT);
+      String drive = guard.getStoredDriveRoot(node);
       return new RecordedNode(nodeId,
                               workspace,
                               path,
-                              guard.getDocumentSpace(node),
-                              guard.getStoredDriveRoot(node),
+                              getDriveSpace(guard, drive),
+                              drive,
                               trashed,
                               guard.getAccessList(node),
                               node.getACL().getOwner());
@@ -656,13 +676,26 @@ public class ArrivalRetryService {
   }
 
   /**
-   * @return true for a record the node has left since: it no longer belongs to
-   *         a space, or to the drive the record names, or it lies in the trash
-   *         or the quarantine, where only a version restore's record is folded,
-   *         a later restore deciding the rest
+   * @return the space whose drive the node lies in where it is stored, a
+   *         shortcut where it lies, never by its target; null for none
+   */
+  private Space getDriveSpace(DocumentSpaceGuard guard, String drive) {
+    if (drive == null) {
+      return null;
+    }
+    Space space = spaceService.getSpaceByGroupId(SPACES_GROUP_PREFIX + drive.substring(drive.lastIndexOf('/') + 1));
+    return space != null && drive.equals(guard.getDriveRoot(space)) ? space : null;
+  }
+
+  /**
+   * @return true for a record the node has left since, or one that names no
+   *         drive: it no longer belongs to a space, or to the drive the record
+   *         names, or it lies in the trash or the quarantine, where only a
+   *         version restore's record is folded, a later restore deciding the
+   *         rest
    */
   private static boolean isOutside(ArrivalFailureRecord record, RecordedNode node) {
-    if (node.space() == null || (record.drive() != null && !record.drive().equals(node.drive()))) {
+    if (node.space() == null || record.drive() == null || !record.drive().equals(node.drive())) {
       return true;
     }
     return node.trashed() && !isVersionRestore(record);

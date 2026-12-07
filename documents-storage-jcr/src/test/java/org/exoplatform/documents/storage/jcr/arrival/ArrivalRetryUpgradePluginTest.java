@@ -82,15 +82,14 @@ class ArrivalRetryUpgradePluginTest {
   }
 
   /**
-   * The declaration the Kernel reads: asynchronous, not run once, so that
-   * each startup asks the three-argument gate again.
+   * The declaration the Kernel reads: asynchronous, so that a retry never
+   * holds the startup. No run-once flag is declared: the three-argument gate
+   * this plugin overrides is the only reader of it.
    */
   @Test
-  void testThePluginIsDeclaredAsynchronousAndNotRunOnce() {
+  void testThePluginIsDeclaredAsynchronous() {
     assertEquals("true", params.get("plugin.upgrade.async.execution"));
-    assertEquals("false", params.get("plugin.upgrade.execute.once"));
     assertTrue(plugin.isAsyncUpgradeExecution());
-    assertFalse(plugin.isExecuteOnlyOnce());
   }
 
   @Test

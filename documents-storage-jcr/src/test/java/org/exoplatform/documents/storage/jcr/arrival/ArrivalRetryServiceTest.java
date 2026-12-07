@@ -74,6 +74,7 @@ import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
 
 import io.meeds.social.space.security.SpaceSecurityAudit;
 
@@ -139,6 +140,9 @@ class ArrivalRetryServiceTest {
   @Mock
   private Space                                  space;
 
+  @Mock
+  private SpaceService                           spaceService;
+
   /** Every record, by key, as the recorder's store holds them */
   private final Map<String, ArrivalFailureRecord> store    = new LinkedHashMap<>();
 
@@ -149,7 +153,7 @@ class ArrivalRetryServiceTest {
 
   @BeforeEach
   void setUp() throws Exception {
-    service = new ArrivalRetryService(trashStorage, repositoryService, settingService, runLock) {
+    service = new ArrivalRetryService(trashStorage, repositoryService, settingService, runLock, spaceService) {
       @Override
       protected DocumentArrival getDocumentArrival() {
         return arrival;
@@ -172,6 +176,7 @@ class ArrivalRetryServiceTest {
     lenient().when(trashStorage.getTrashHomePath()).thenReturn("/Trash");
     lenient().when(space.getSpaceId()).thenReturn(7L);
     lenient().when(guard.getDriveRoot(space)).thenReturn(DRIVE);
+    lenient().when(spaceService.getSpaceByGroupId("/spaces/team")).thenReturn(space);
     lenient().when(arrival.isKeptBySpace(any(), eq(space))).thenAnswer(invocation -> {
       Map<?, ?> list = invocation.getArgument(0);
       return list != null && list.containsKey(MANAGERS);
@@ -314,8 +319,7 @@ class ArrivalRetryServiceTest {
   @Test
   void testANodeMovedOutOfEverySpaceHasItsRecordsCleared() throws Exception {
     record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
-    ExtendedNode node = node("n1", null, ARRIVED, "/Users/john/doc");
-    when(guard.getDocumentSpace(node)).thenReturn(null);
+    node("n1", null, ARRIVED, "/Users/john/doc");
 
     assertTrue(service.retryNode("n1"));
 
@@ -324,26 +328,64 @@ class ArrivalRetryServiceTest {
   }
 
   /**
-   * A version restore whose document could not be read records no drive
-   * (JCRDocumentFileStorage#putBackAccessList): it is folded in the space the
-   * node belongs to now, and cleared when it belongs to none.
+   * A record that names no drive is cleared, the node lying in a space or not:
+   * the space it failed in is not known, and the list it would put back may be
+   * another space's.
    */
   @Test
-  void testARecordWithNoDriveIsFoldedInTheNodesSpaceOrClearedOutsideEverySpace() throws Exception {
+  void testARecordWithNoDriveIsCleared() throws Exception {
     record("n1:VERSION_RESTORE:1", ArrivalFailureRecord.versionRestore("n1", WS, null, BEFORE, null));
-    ExtendedNode node = node("n1", DRIVE, null, "/Groups/spaces/team/doc");
-    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, null));
+    node("n1", DRIVE, null, "/Groups/spaces/team/doc");
 
     assertTrue(service.retryNode("n1"));
-    assertEquals(BEFORE, request().startingList());
 
-    record("n1:VERSION_RESTORE:2", ArrivalFailureRecord.versionRestore("n1", WS, null, BEFORE, null));
-    when(guard.getDocumentSpace(node)).thenReturn(null);
-    when(guard.getStoredDriveRoot(node)).thenReturn(null);
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:VERSION_RESTORE:1");
+  }
+
+  /**
+   * A shortcut is read where it lies: its space is its own drive's, never its
+   * target's, whatever the target is (another space, a personal drive, gone).
+   */
+  @Test
+  void testARecordedShortcutIsHandledInTheSpaceOfTheDriveItLiesIn() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    ExtendedNode shortcut = node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/link");
+    lenient().when(guard.getDocumentSpace(shortcut)).thenThrow(new ItemNotFoundException("target gone"));
+    when(arrival.handleNode(any())).thenReturn(outcome(NodeArrivalStatus.WRITTEN, ARRIVED));
 
     assertTrue(service.retryNode("n1"));
-    verify(arrival, times(1)).handleNode(any());
-    verify(recorder).remove("n1:VERSION_RESTORE:2");
+
+    assertEquals(space, request().space());
+    verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  @Test
+  void testADriveWhoseSpaceIsGoneIsOutsideEverySpace() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    when(spaceService.getSpaceByGroupId("/spaces/team")).thenReturn(null);
+    // as the guard does: the drive of no space is a NullPointerException
+    lenient().when(guard.getDriveRoot(isNull())).thenThrow(new NullPointerException("space"));
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:ARRIVAL:1");
+  }
+
+  @Test
+  void testADriveWhoseGroupNamesAnotherSpacesDriveIsOutsideEverySpace() throws Exception {
+    record("n1:ARRIVAL:1", arrival("n1", ARRIVED, "folder"));
+    node("n1", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    Space renamed = mock(Space.class);
+    when(spaceService.getSpaceByGroupId("/spaces/team")).thenReturn(renamed);
+    when(guard.getDriveRoot(renamed)).thenReturn("/Groups/spaces/team2");
+
+    assertTrue(service.retryNode("n1"));
+
+    verify(arrival, never()).handleNode(any());
+    verify(recorder).remove("n1:ARRIVAL:1");
   }
 
   @Test
@@ -1111,7 +1153,6 @@ class ArrivalRetryServiceTest {
     lenient().when(node.getPath()).thenReturn(path);
     lenient().when(node.getACL()).thenReturn(acl);
     lenient().when(acl.getOwner()).thenReturn("john");
-    lenient().when(guard.getDocumentSpace(node)).thenReturn(drive == null ? null : space);
     lenient().when(guard.getStoredDriveRoot(node)).thenReturn(drive);
     lenient().when(guard.getAccessList(node)).thenReturn(list);
     return node;
