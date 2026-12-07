@@ -1466,6 +1466,93 @@ public class JCRDocumentFileStorageTest {
   }
 
   /**
+   * The shortcut a drive holds to a file in the trash is not followed into the
+   * trash by the timeline search, but for a platform administrator, who reads
+   * the trash. Out of the trash, the file is searched again.
+   */
+  @Test
+  public void aTimelineSearchDoesNotFollowAShortcutToATrashedFileForAnyoneButAnAdministrator() throws Exception {
+    org.exoplatform.social.core.identity.model.Identity ownerIdentity =
+                                                                    mock(org.exoplatform.social.core.identity.model.Identity.class);
+    when(identityManager.getIdentity("1")).thenReturn(ownerIdentity);
+    String drivePath = "/Users/b___/bob/Private";
+    String filePath = "/Users/a___/alice/Private/Documents/TEST.docx";
+    Node driveRoot = mock(Node.class);
+    Session userSession = mock(Session.class);
+    when(driveRoot.getPath()).thenReturn(drivePath);
+    when(driveRoot.getSession()).thenReturn(userSession);
+    for (org.exoplatform.services.security.Identity user : List.of(SHAREE, ADMINISTRATOR)) {
+      SessionProvider sessionProvider = mock(SessionProvider.class);
+      JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, user)).thenReturn(sessionProvider);
+      JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
+                                                                         nodeHierarchyCreator,
+                                                                         user.getUserId(),
+                                                                         ownerIdentity,
+                                                                         sessionProvider))
+                        .thenReturn(driveRoot);
+    }
+    Workspace workspace = mock(Workspace.class);
+    QueryManager queryManager = mock(QueryManager.class);
+    when(userSession.getWorkspace()).thenReturn(workspace);
+    when(workspace.getName()).thenReturn("collaboration");
+    when(workspace.getQueryManager()).thenReturn(queryManager);
+
+    Node sharedFile = mock(Node.class);
+    when(sharedFile.isNodeType(NodeTypeConstants.NT_FILE)).thenReturn(true);
+    when(sharedFile.getPath()).thenReturn(filePath);
+    Node fileLink = mockSymlinkTo(userSession, "fileId", sharedFile);
+    NodeIterator symlinks = mock(NodeIterator.class);
+    when(symlinks.nextNode()).thenReturn(fileLink);
+    QueryImpl symlinksQuery = mock(QueryImpl.class);
+    QueryResult symlinksResult = mock(QueryResult.class);
+    when(queryManager.createQuery("SELECT * FROM exo:symlink WHERE jcr:path LIKE '" + drivePath + "/%'",
+                                  Query.SQL)).thenReturn(symlinksQuery);
+    when(symlinksQuery.execute()).thenReturn(symlinksResult);
+    when(symlinksResult.getNodes()).thenReturn(symlinks);
+    DocumentTimelineFilter filter = new DocumentTimelineFilter();
+    filter.setOwnerId(1L);
+    filter.setQuery("TEST");
+
+    when(trashStorage.isInTrash(sharedFile)).thenReturn(true);
+    when(symlinks.hasNext()).thenReturn(true, false);
+    jcrDocumentFileStorage.getFilesTimeline(filter, SHAREE, 0, 10);
+    verify(documentSearchServiceConnector).search(eq(SHAREE),
+                                                  eq("collaboration"),
+                                                  eq(List.of(drivePath)),
+                                                  eq(List.of()),
+                                                  eq(filter),
+                                                  eq(0),
+                                                  eq(10),
+                                                  nullable(String.class),
+                                                  nullable(String.class));
+
+    when(symlinks.hasNext()).thenReturn(true, false);
+    jcrDocumentFileStorage.getFilesTimeline(filter, ADMINISTRATOR, 0, 10);
+    verify(documentSearchServiceConnector).search(eq(ADMINISTRATOR),
+                                                  eq("collaboration"),
+                                                  eq(List.of(drivePath)),
+                                                  eq(List.of(filePath)),
+                                                  eq(filter),
+                                                  eq(0),
+                                                  eq(10),
+                                                  nullable(String.class),
+                                                  nullable(String.class));
+
+    when(trashStorage.isInTrash(sharedFile)).thenReturn(false);
+    when(symlinks.hasNext()).thenReturn(true, false);
+    jcrDocumentFileStorage.getFilesTimeline(filter, SHAREE, 0, 10);
+    verify(documentSearchServiceConnector).search(eq(SHAREE),
+                                                  eq("collaboration"),
+                                                  eq(List.of(drivePath)),
+                                                  eq(List.of(filePath)),
+                                                  eq(filter),
+                                                  eq(0),
+                                                  eq(10),
+                                                  nullable(String.class),
+                                                  nullable(String.class));
+  }
+
+  /**
    * Runs the statement through the repository's own SQL parser: a quote in the
    * searched folder's path that is not doubled ends the string literal, and the
    * parser refuses the whole statement.

@@ -632,7 +632,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     if (!ROOT_PATH.equals(folderPath)) {
       // every shortcut target lies under the repository root, which the scope
       // already covers whole
-      addSymlinkTargetPaths(session, folderPath, folderPaths, filePaths);
+      addSymlinkTargetPaths(session, aclIdentity, folderPath, folderPaths, filePaths);
     }
     return documentSearchServiceConnector.search(aclIdentity,
                                                  workspace,
@@ -648,9 +648,11 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   /**
    * Adds the target of every shortcut under the given path, as the session
    * reads it: a folder target to the folders whose descendants are searched, a
-   * file target to the files searched as such.
+   * file target to the files searched as such. A target in the trash is left
+   * out, unless the user is a platform administrator.
    */
   private void addSymlinkTargetPaths(Session session,
+                                     Identity aclIdentity,
                                      String path,
                                      List<String> folderPaths,
                                      List<String> filePaths) throws RepositoryException {
@@ -662,7 +664,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       Node symlink = nodeIterator.nextNode();
       try {
         Node targetNode = resolveSymlinks(session, symlink);
-        if (targetNode == null) {
+        if (targetNode == null || isHiddenInTrash(targetNode, aclIdentity)) {
           continue;
         }
         List<String> targetPaths;
