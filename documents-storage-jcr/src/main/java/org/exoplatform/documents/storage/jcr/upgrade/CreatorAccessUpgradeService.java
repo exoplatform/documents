@@ -267,11 +267,15 @@ public class CreatorAccessUpgradeService {
       progress.list(listed);
       listed.forEach(unit -> units.put(unit, UpgradeUnitProgress.NOT_WALKED));
     }
-    if (units.containsKey(TRASH_UNIT) && units.entrySet()
-                                              .stream()
-                                              .anyMatch(unit -> !TRASH_UNIT.equals(unit.getKey()) && !unit.getValue().isDone())) {
+    if (units.containsKey(TRASH_UNIT) && !UpgradeUnitProgress.NOT_WALKED.equals(units.get(TRASH_UNIT))
+        && units.entrySet().stream().anyMatch(unit -> !TRASH_UNIT.equals(unit.getKey()) && !unit.getValue().isDone())) {
       // a node trashed since an earlier run, from a drive that run left, is
-      // reached by no drive's walk any more
+      // reached by no drive's walk any more: recorded before the walk, so that
+      // a trash walk this run does not end is walked again by the next one
+      if (!checkLock(state)) {
+        return lockLost(state);
+      }
+      progress.save(TRASH_UNIT, UpgradeUnitProgress.NOT_WALKED);
       units.put(TRASH_UNIT, UpgradeUnitProgress.NOT_WALKED);
     }
     List<String> order = new ArrayList<>(units.keySet());

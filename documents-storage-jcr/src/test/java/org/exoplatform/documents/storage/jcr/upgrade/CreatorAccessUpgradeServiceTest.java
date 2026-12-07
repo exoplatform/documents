@@ -660,6 +660,75 @@ class CreatorAccessUpgradeServiceTest {
   }
 
   /**
+   * The trash walked again is recorded as not walked before its walk: a run
+   * that completes the last drive but not the trash walk leaves the trash to
+   * the next run, which reaches the node trashed meanwhile. Mutant: the reset
+   * kept in memory only (the third run skips the trash and completes).
+   */
+  @Test
+  void testATrashWalkAgainThatFailsIsWalkedByTheNextRun() throws Exception {
+    failing.add(CreatorAccessUpgradeService.getAccessListsStatement(DOCUMENTS));
+    assertEquals(CreatorAccessUpgradeRunStatus.FAILED, service.run().status());
+    assertTrue(unit("trash").isDone());
+
+    failing.clear();
+    failing.add(CreatorAccessUpgradeService.getAccessListsStatement(TRASH));
+    Node trashedSince = node("trashedSince");
+    when(guard.getStoredDriveRoot(trashedSince)).thenReturn(DRIVE);
+    results.put(CreatorAccessUpgradeService.getAccessListsStatement(TRASH), List.of(trashedSince));
+    assertEquals(CreatorAccessUpgradeRunStatus.FAILED, service.run().status());
+    assertTrue(unit("drive:id-team").isDone());
+    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("trash"));
+
+    failing.clear();
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+    assertEquals(List.of("trashedSince"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
+  }
+
+  /**
+   * The same when the run loses its lock during the trash walk again, after
+   * the last drive was recorded done: the trash stays recorded not walked and
+   * the next run reaches the node trashed meanwhile. Mutant: the trash's
+   * progress saved from memory after its walk instead of before it.
+   */
+  @Test
+  void testATrashWalkAgainThatLosesTheLockIsWalkedByTheNextRun() throws Exception {
+    failing.add(CreatorAccessUpgradeService.getAccessListsStatement(DOCUMENTS));
+    assertEquals(CreatorAccessUpgradeRunStatus.FAILED, service.run().status());
+
+    failing.clear();
+    Node trashedSince = node("trashedSince");
+    when(guard.getStoredDriveRoot(trashedSince)).thenReturn(DRIVE);
+    results.put(CreatorAccessUpgradeService.getAccessListsStatement(TRASH), List.of(trashedSince));
+    // the reset, the drive's progress, then the trashed node's turn
+    when(heldLock.check()).thenReturn(true, true, false, true);
+    assertEquals(CreatorAccessUpgradeRunStatus.LOCK_LOST, service.run().status());
+    assertTrue(unit("drive:id-team").isDone());
+    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("trash"));
+
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+    assertEquals(List.of("trashedSince"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
+  }
+
+  /**
+   * The lock is checked before the trash is recorded as not walked: a run that
+   * lost it writes nothing, the trash left as it was stored. Mutant: the check
+   * dropped (the reset written by a run that no longer holds the lock).
+   */
+  @Test
+  void testARunThatLostItsLockDoesNotRecordTheTrashWalkAgain() throws Exception {
+    failing.add(CreatorAccessUpgradeService.getAccessListsStatement(DOCUMENTS));
+    assertEquals(CreatorAccessUpgradeRunStatus.FAILED, service.run().status());
+    failing.clear();
+    when(heldLock.check()).thenReturn(false);
+
+    assertEquals(CreatorAccessUpgradeRunStatus.LOCK_LOST, service.run().status());
+
+    assertTrue(unit("trash").isDone());
+    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:id-team"));
+  }
+
+  /**
    * A trashed node left failed is read again by its id at the next run: a
    * node gone since is done, one found is resolved and handled. Mutant: the
    * failed ids handed to the helper with no space resolved.
