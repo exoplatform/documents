@@ -81,8 +81,11 @@ class CreatorAccessUpgradePluginTest {
 
   /**
    * The declaration the Kernel reads: run once, asynchronously after startup,
-   * on social's version line as D-28's step, before the retry when both run at
-   * one startup. Mutants: either flag removed from the XML.
+   * on social's version line as D-28's step. The order only places its
+   * submission before the retry's: the upgrade service runs each asynchronous
+   * plugin on a thread of its own, so the two may run at once, the step reading
+   * the retry's records at each node's turn. Mutants: either flag removed from
+   * the XML.
    */
   @Test
   void testThePluginIsDeclaredRunOnceAndAsynchronous() {

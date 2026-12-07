@@ -395,7 +395,7 @@ class CreatorAccessUpgradeServiceTest {
     assertEquals(CreatorAccessUpgradeRunStatus.FAILED, first.status());
     assertEquals(1, first.written());
     assertEquals(1, first.failed());
-    assertEquals(new UpgradeUnitProgress(true, Set.of("n2"), true), unit("drive:team"));
+    assertEquals(new UpgradeUnitProgress(true, Set.of("n2"), true), unit("drive:id-team"));
     assertTrue(unit("trash").isDone());
     verify(heldLock).release();
 
@@ -425,33 +425,101 @@ class CreatorAccessUpgradeServiceTest {
 
     assertEquals(CreatorAccessUpgradeRunStatus.FAILED, run.status());
     assertEquals(List.of("n2"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
-    assertEquals(Set.of("n1"), unit("drive:team").failedIds());
+    assertEquals(Set.of("n1"), unit("drive:id-team").failedIds());
   }
 
   /**
-   * A drive's node holding an arrival's or a D-41 restore's record of that
-   * drive is left to the retry, and the unit is done; a version restore's
-   * record, a record of another drive, and a trashed node's records leave the
-   * node to the step. Mutants: the check dropped; a version restore's record
-   * skipping; the drive not compared; the check made in the trash pass.
+   * A node holding an arrival's or a D-41 restore's record is read again by its
+   * id and left to the retry when it lies, by its own path, in a drive such a
+   * record names, whichever unit selected it: a trashed node restored into its
+   * drive since its selection too. A version restore's record, a record of
+   * another drive, and a node trashed since its record leave it to the step; a
+   * node gone at that read is done, one whose read fails is a failure.
+   * Mutants: the check dropped; a version restore's record skipping; the drive
+   * not compared; the check made from the selecting unit or in the drive pass
+   * alone; a failed read skipped or written.
    */
   @Test
-  void testANodeHeldByTheRetryInItsDriveIsLeftToTheRetry() throws Exception {
-    selects(DOCUMENTS, "arrival", "restore", "versionRestore", "elsewhere");
+  void testANodeLyingInADriveItsRetryRecordNamesIsLeftToTheRetry() throws Exception {
+    selects(DOCUMENTS, "arrival", "restore", "versionRestore", "elsewhere", "trashedSince", "goneAtRead", "unreadable");
     records.put("arrival", Map.of("k1", ArrivalFailureRecord.arrival("arrival", WS, DRIVE, "folder", Map.of())));
+    located("arrival", DOCUMENTS + "/arrival", DRIVE);
     records.put("restore", Map.of("k2", ArrivalFailureRecord.restore("restore", WS, DRIVE, Map.of(), "folder", null)));
+    located("restore", DOCUMENTS + "/restore", DRIVE);
     records.put("versionRestore",
                 Map.of("k3", ArrivalFailureRecord.versionRestore("versionRestore", WS, DRIVE, Map.of(), Map.of())));
     records.put("elsewhere", Map.of("k4", ArrivalFailureRecord.arrival("elsewhere", WS, OTHER, "folder", Map.of())));
+    located("elsewhere", DOCUMENTS + "/elsewhere", DRIVE);
+    records.put("trashedSince", Map.of("k5", ArrivalFailureRecord.arrival("trashedSince", WS, DRIVE, "folder", Map.of())));
+    located("trashedSince", TRASH + "/trashedSince", null);
+    records.put("goneAtRead", Map.of("k6", ArrivalFailureRecord.arrival("goneAtRead", WS, DRIVE, "folder", Map.of())));
+    when(session.getNodeByIdentifier("goneAtRead")).thenThrow(new ItemNotFoundException("gone"));
+    records.put("unreadable", Map.of("k7", ArrivalFailureRecord.arrival("unreadable", WS, DRIVE, "folder", Map.of())));
+    when(session.getNodeByIdentifier("unreadable")).thenThrow(new RepositoryException("read failed"));
     Node trashed = node("trashed");
+    Node restoredMeanwhile = node("restoredMeanwhile");
     when(guard.getStoredDriveRoot(trashed)).thenReturn(DRIVE);
-    results.put(CreatorAccessUpgradeService.getAccessListsStatement(TRASH), List.of(trashed));
-    records.put("trashed", Map.of("k5", ArrivalFailureRecord.arrival("trashed", WS, DRIVE, "folder", Map.of())));
+    when(guard.getStoredDriveRoot(restoredMeanwhile)).thenReturn(DRIVE);
+    results.put(CreatorAccessUpgradeService.getAccessListsStatement(TRASH), List.of(trashed, restoredMeanwhile));
+    records.put("trashed", Map.of("k8", ArrivalFailureRecord.arrival("trashed", WS, DRIVE, "folder", Map.of())));
+    located("trashed", TRASH + "/trashed", null);
+    records.put("restoredMeanwhile",
+                Map.of("k9", ArrivalFailureRecord.restore("restoredMeanwhile", WS, DRIVE, Map.of(), "folder", null)));
+    located("restoredMeanwhile", DOCUMENTS + "/restoredMeanwhile", DRIVE);
 
     CreatorAccessUpgradeRun run = service.run();
 
-    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, run.status());
-    assertEquals(List.of("versionRestore", "elsewhere", "trashed"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
+    assertEquals(CreatorAccessUpgradeRunStatus.FAILED, run.status());
+    assertEquals(List.of("versionRestore", "elsewhere", "trashedSince", "trashed"),
+                 requests.stream().map(NodeArrivalRequest::nodeId).toList());
+    assertEquals(Set.of("unreadable"), unit("drive:id-team").failedIds());
+    assertTrue(unit("trash").isDone());
+  }
+
+  /**
+   * A record written while the unit is walked, here during an earlier node's
+   * handling, is seen at the later node's turn: the records are read at each
+   * turn, never with the selection. Mutant: the records read once, before the
+   * first turn.
+   */
+  @Test
+  void testARecordWrittenDuringTheWalkIsSeenAtTheNodesTurn() throws Exception {
+    selects(DOCUMENTS, "n1", "n2");
+    located("n2", DOCUMENTS + "/n2", DRIVE);
+    doAnswer(invocation -> {
+      NodeArrivalRequest request = invocation.getArgument(0);
+      requests.add(request);
+      if ("n1".equals(request.nodeId())) {
+        records.put("n2", Map.of("k1", ArrivalFailureRecord.arrival("n2", WS, DRIVE, "folder", Map.of())));
+      }
+      return NodeArrivalOutcome.of(NodeArrivalStatus.WRITTEN, null);
+    }).when(arrival).handleNode(any());
+
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+    assertEquals(List.of("n1"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
+  }
+
+  /**
+   * A drive is recorded by its node's identifier, whatever its group name's
+   * length: the settings key fits the store's 200 characters. A listed drive
+   * gone at its turn is done; one whose node cannot be read is walked again at
+   * the next run. Mutants: the key built from the group name; a gone drive
+   * read as a failure; a failed read read as gone.
+   */
+  @Test
+  void testADriveIsRecordedByItsNodesIdentifier() throws Exception {
+    String longName = "s".repeat(255);
+    drives("team", longName, "gone", "unreadable");
+    when(session.getNodeByIdentifier("id-gone")).thenThrow(new ItemNotFoundException("deleted"));
+    when(session.getNodeByIdentifier("id-unreadable")).thenThrow(new RepositoryException("read failed"));
+
+    assertEquals(CreatorAccessUpgradeRunStatus.FAILED, service.run().status());
+
+    assertTrue(stored.keySet().stream().allMatch(key -> key.length() <= 200), stored.keySet().toString());
+    verify(spaceService).getSpaceByGroupId("/spaces/" + longName);
+    assertTrue(unit("drive:id-long").isDone());
+    assertTrue(unit("drive:id-gone").isDone());
+    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:id-unreadable"));
   }
 
   /**
@@ -471,7 +539,7 @@ class CreatorAccessUpgradeServiceTest {
     CreatorAccessUpgradeRun first = service.run();
 
     assertEquals(CreatorAccessUpgradeRunStatus.FAILED, first.status());
-    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:team"));
+    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:id-team"));
     assertEquals(List.of("t1"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
     assertTrue(unit("trash").isDone());
 
@@ -494,7 +562,7 @@ class CreatorAccessUpgradeServiceTest {
     failing.add(CreatorAccessUpgradeService.getFilesStatement(DOCUMENTS));
 
     assertEquals(CreatorAccessUpgradeRunStatus.FAILED, service.run().status());
-    assertEquals(new UpgradeUnitProgress(true, Set.of(), false), unit("drive:team"));
+    assertEquals(new UpgradeUnitProgress(true, Set.of(), false), unit("drive:id-team"));
 
     failing.clear();
     requests.clear();
@@ -524,7 +592,7 @@ class CreatorAccessUpgradeServiceTest {
     when(spaceService.getSpaceByGroupId("/spaces/orphan")).thenThrow(new IllegalStateException("social down"));
 
     assertEquals(CreatorAccessUpgradeRunStatus.FAILED, service.run().status());
-    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:orphan"));
+    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:id-orphan"));
   }
 
   /**
@@ -571,7 +639,7 @@ class CreatorAccessUpgradeServiceTest {
   @Test
   void testAFailedTrashedNodeIsReadAgainByIdAtTheNextRun() throws Exception {
     stored.put(CreatorAccessUpgradeProgress.LISTED_KEY, "true");
-    stored.put("drive:team", CreatorAccessUpgradeProgress.format(UpgradeUnitProgress.DONE));
+    stored.put("drive:id-team", CreatorAccessUpgradeProgress.format(UpgradeUnitProgress.DONE));
     stored.put("trash", CreatorAccessUpgradeProgress.format(new UpgradeUnitProgress(true, Set.of("gone", "back"), true)));
     when(session.getNodeByIdentifier("gone")).thenThrow(new ItemNotFoundException("gone"));
     Node back = node("back");
@@ -612,7 +680,7 @@ class CreatorAccessUpgradeServiceTest {
 
     assertEquals(0, run.written());
     assertEquals(4, run.failed());
-    assertEquals(Set.of("failed", "changed", "folderOutside", "thrown"), unit("drive:team").failedIds());
+    assertEquals(Set.of("failed", "changed", "folderOutside", "thrown"), unit("drive:id-team").failedIds());
   }
 
   /**
@@ -629,7 +697,7 @@ class CreatorAccessUpgradeServiceTest {
 
     assertEquals(CreatorAccessUpgradeRunStatus.LOCK_LOST, run.status());
     assertEquals(List.of("n1"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
-    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:team"));
+    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:id-team"));
     verify(heldLock, never()).release();
   }
 
@@ -646,7 +714,7 @@ class CreatorAccessUpgradeServiceTest {
 
     assertEquals(CreatorAccessUpgradeRunStatus.LOCK_LOST, service.run().status());
 
-    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:team"));
+    assertEquals(UpgradeUnitProgress.NOT_WALKED, unit("drive:id-team"));
     verify(heldLock, never()).release();
   }
 
@@ -682,7 +750,7 @@ class CreatorAccessUpgradeServiceTest {
     service.run();
 
     verify(spacesNode, times(1)).getNodes();
-    assertFalse(stored.containsKey("drive:late"));
+    assertFalse(stored.containsKey("drive:id-late"));
   }
 
   /**
@@ -713,11 +781,18 @@ class CreatorAccessUpgradeServiceTest {
     return CreatorAccessUpgradeProgress.parse(key, stored.containsKey(key) ? SettingValue.create(stored.get(key)) : null);
   }
 
+  /**
+   * The children of the spaces' node, each readable by its id, {@code id-<name>},
+   * or {@code id-long} for a name longer than 40 characters
+   */
   private void drives(String... names) throws RepositoryException {
     List<Node> children = new ArrayList<>();
     for (String name : names) {
-      Node child = mock(Node.class);
+      String id = name.length() > 40 ? "id-long" : "id-" + name;
+      ExtendedNode child = mock(ExtendedNode.class);
       lenient().when(child.getName()).thenReturn(name);
+      lenient().when(child.getIdentifier()).thenReturn(id);
+      lenient().when(session.getNodeByIdentifier(id)).thenReturn(child);
       children.add(child);
     }
     lenient().when(spacesNode.getNodes()).thenAnswer(invocation -> iterator(children));
@@ -737,6 +812,14 @@ class CreatorAccessUpgradeServiceTest {
       nodes.add(node(id));
     }
     results.put(CreatorAccessUpgradeService.getFilesStatement(path), nodes);
+  }
+
+  /** A node read again by its id at its turn, lying at that path, in that drive by its own path */
+  private void located(String id, String path, String drive) throws RepositoryException {
+    Node node = node(id);
+    lenient().when(node.getPath()).thenReturn(path);
+    lenient().when(session.getNodeByIdentifier(id)).thenReturn(node);
+    lenient().when(guard.getDriveRootOf(path)).thenReturn(drive);
   }
 
   private static Node node(String id) throws RepositoryException {

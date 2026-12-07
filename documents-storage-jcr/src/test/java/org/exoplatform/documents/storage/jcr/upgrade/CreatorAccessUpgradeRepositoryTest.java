@@ -123,6 +123,12 @@ class CreatorAccessUpgradeRepositoryTest {
 
   private CreatorAccessUpgradeService service;
 
+  /** Run once, when the drive's selection has been read whole, before the first turn */
+  private Runnable                    afterDriveSelection;
+
+  /** Whether the drive's selection is handed out in the reverse of the tree's order */
+  private boolean                     reversed;
+
   @BeforeAll
   static void setUpRepository() throws Exception {
     repository = JcrAclRepository.start();
@@ -217,7 +223,15 @@ class CreatorAccessUpgradeRepositoryTest {
 
       @Override
       protected NodeIterator execute(Session session, String statement) throws RepositoryException {
-        return select(session, statement);
+        boolean drive = statement.equals(CreatorAccessUpgradeService.getAccessListsStatement(documents));
+        return select(session, statement, drive && reversed, drive ? () -> {
+          Runnable hook = afterDriveSelection;
+          afterDriveSelection = null;
+          if (hook != null) {
+            hook.run();
+          }
+        } : () -> {
+        });
       }
     };
   }
@@ -310,22 +324,114 @@ class CreatorAccessUpgradeRepositoryTest {
     assertEquals(Map.of("*:/spaces/team", List.of(EVERY_RIGHT)), accessList(report));
   }
 
+  /**
+   * A document selected, then moved out of the drive's Documents node before
+   * its turn, into another node of the space's group, which the helper's own
+   * drive check still reads as the space's, is left as it is; the other is
+   * written. Mutant: the drive's Documents path not handed to the helper (the
+   * moved document written).
+   */
+  @Test
+  void testADocumentMovedOutBetweenTheSelectionAndItsTurnIsLeftAsItIs() throws Exception {
+    String moved = document(JOHN, documents + "/moved", Map.of("john", EVERY_RIGHT, "*:/spaces/team", EVERY_RIGHT));
+    String stays = document(JOHN, documents + "/stays", Map.of("john", EVERY_RIGHT, "*:/spaces/team", EVERY_RIGHT));
+    folder(root + "/Groups/spaces/team/ApplicationData", Map.of("*:/spaces/team", EVERY_RIGHT));
+    afterDriveSelection = () -> move(moved, root + "/Groups/spaces/team/ApplicationData/moved");
+
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+
+    assertEquals(Map.of("john", List.of(EVERY_RIGHT), "*:/spaces/team", List.of(EVERY_RIGHT)), accessList(moved));
+    assertEquals(Map.of("*:/spaces/team", List.of(EVERY_RIGHT)), accessList(stays));
+  }
+
+  /**
+   * A folder and the document in it, both created by a former member and
+   * both naming them, lose the creator's entry whichever the selection hands
+   * out first (55210 TR-N1, order independence in the upgrade step): the
+   * folder's own entry for its creator is no grant by name to the same
+   * person.
+   */
+  @Test
+  void testAFolderAndItsDocumentLoseTheCreatorsEntryInTheTreesOrder() throws Exception {
+    assertFolderAndDocumentLoseTheCreatorsEntry();
+  }
+
+  /** The same, the document handed out before its folder. */
+  @Test
+  void testAFolderAndItsDocumentLoseTheCreatorsEntryInTheReverseOrder() throws Exception {
+    reversed = true;
+    assertFolderAndDocumentLoseTheCreatorsEntry();
+  }
+
   // ---------------------------------------------------------------- helpers
+
+  private void assertFolderAndDocumentLoseTheCreatorsEntry() throws Exception {
+    String project = ownedFolder(JOHN, documents + "/project", Map.of("john", EVERY_RIGHT, "*:/spaces/team", EVERY_RIGHT));
+    String plan = document(JOHN, documents + "/project/plan", Map.of("john", EVERY_RIGHT, "*:/spaces/team", EVERY_RIGHT));
+
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+
+    assertEquals(Map.of("*:/spaces/team", List.of(EVERY_RIGHT)), accessList(project));
+    assertEquals(Map.of("*:/spaces/team", List.of(EVERY_RIGHT)), accessList(plan));
+  }
+
+  /** Creates a folder with its creator's own session, so that its owner is the creator. */
+  private String ownedFolder(Identity creator, String path, Map<String, String[]> list) throws Exception {
+    Session session = UserSessions.of(repository, WORKSPACE, creator);
+    try {
+      String parentPath = path.substring(0, path.lastIndexOf('/'));
+      Node folder = ((Node) session.getItem(parentPath)).addNode(path.substring(path.lastIndexOf('/') + 1), "nt:folder");
+      folder.addMixin("exo:owneable");
+      folder.addMixin("exo:privilegeable");
+      ((ExtendedNode) folder).setPermissions(list);
+      session.save();
+      assertEquals(creator.getUserId(), ((ExtendedNode) folder).getACL().getOwner());
+      return ((ExtendedNode) folder).getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private void move(String id, String to) {
+    try {
+      Session session = repository.getSystemSession(WORKSPACE);
+      try {
+        session.move(((ExtendedSession) session).getNodeByIdentifier(id).getPath(), to);
+        session.save();
+      } finally {
+        session.logout();
+      }
+    } catch (RepositoryException e) {
+      throw new IllegalStateException(e);
+    }
+  }
 
   /**
    * The statement's selection over the tree: the nodes under its path that
    * carry their own list, or its files.
    */
-  private static NodeIterator select(Session session, String statement) throws RepositoryException {
+  private static NodeIterator select(Session session,
+                                     String statement,
+                                     boolean reversedOrder,
+                                     Runnable whenRead) throws RepositoryException {
     String path = StringUtils.substringBetween(statement, "LIKE '", "/%'").replace("''", "'");
     boolean files = statement.startsWith("SELECT * FROM nt:file");
     List<Node> nodes = new ArrayList<>();
     if (session.itemExists(path)) {
       collect((Node) session.getItem(path), files, nodes);
     }
+    if (reversedOrder) {
+      java.util.Collections.reverse(nodes);
+    }
     Iterator<Node> iterator = nodes.iterator();
     NodeIterator nodeIterator = mock(NodeIterator.class);
-    when(nodeIterator.hasNext()).thenAnswer(invocation -> iterator.hasNext());
+    when(nodeIterator.hasNext()).thenAnswer(invocation -> {
+      boolean more = iterator.hasNext();
+      if (!more) {
+        whenRead.run();
+      }
+      return more;
+    });
     lenient().when(nodeIterator.nextNode()).thenAnswer(invocation -> iterator.next());
     return nodeIterator;
   }

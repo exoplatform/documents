@@ -26,7 +26,9 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
@@ -76,7 +78,9 @@ import org.exoplatform.social.core.space.spi.SpaceService;
  * of its own beside the retry's).
  * <p>
  * The units are the space drives, listed once, as the children of the groups'
- * {@code spaces} node, and the trash with the quarantine as one last unit. In a
+ * {@code spaces} node, each recorded by its node's identifier, which a group
+ * name of any length fits in a settings key beside, and the trash with the
+ * quarantine as one last unit. In a
  * drive, the Listing's statement
  * ({@link JCRSpaceDocumentsExposureStorage#ACCESS_LISTS_QUERY}) on the space's
  * {@code Documents} node selects the nodes that carry their own access list,
@@ -92,10 +96,14 @@ import org.exoplatform.social.core.space.spi.SpaceService;
  * that it still belongs to the space, removes its creator's permissions but
  * those its folder grants them by name, keeps them for a creator still a member
  * whom no other entry matches (480367), and logs CREATOR_ACCESS_REMOVED. Before
- * that, the retry's records of the node are read: a node of a drive holding an
- * arrival's or a D-41 restore's record of that drive is left to the retry. A
- * node whose records or handling fail is left as it is and recorded in the
- * unit's progress ({@link CreatorAccessUpgradeProgress}).
+ * that, the retry's records of the node are read: a node holding an arrival's
+ * or a D-41 restore's record is read again by its id, and left to the retry
+ * when it lies, by its own path, in a drive such a record names, whichever
+ * unit selected it; a node trashed since its record is the step's. A node
+ * whose records, its read or its handling fail is left as it is and recorded
+ * in the unit's progress ({@link CreatorAccessUpgradeProgress}). One window
+ * remains per node, the spec's: a record written, or a move or a change of the
+ * node's list committed, between that check and the helper's write.
  * <p>
  * After a drive's walk, a reindex of every file under its {@code Documents}
  * node is queued, a document with no list of its own carrying its creator in
@@ -112,7 +120,7 @@ public class CreatorAccessUpgradeService {
 
   public static final String           LOCK_NAME           = "DocumentCreatorAccessUpgradeLock";
 
-  /** The key prefix of a drive's unit, followed by its group name */
+  /** The key prefix of a drive's unit, followed by its group node's identifier */
   public static final String           DRIVE_UNIT_PREFIX   = "drive:";
 
   /** The key of the trash and quarantine unit, walked after every drive */
@@ -299,8 +307,8 @@ public class CreatorAccessUpgradeService {
   }
 
   /**
-   * @return the drives' units, by their group names' order, then the trash's;
-   *         null when the run lost its lock while reading them
+   * @return the drives' units, by their keys' order, then the trash's; null
+   *         when the run lost its lock while reading them
    */
   private List<String> listUnits(CreatorAccessUpgradeRunState state) throws RepositoryException {
     String spacesPath = nodeHierarchyCreator.getJcrPath(JCRDocumentsUtil.GROUPS_PATH_ALIAS)
@@ -315,7 +323,7 @@ public class CreatorAccessUpgradeService {
           if (!checkLockWhenDue(state)) {
             return null;
           }
-          units.add(DRIVE_UNIT_PREFIX + drives.nextNode().getName());
+          units.add(DRIVE_UNIT_PREFIX + ((ExtendedNode) drives.nextNode()).getIdentifier());
         }
       }
     } finally {
@@ -336,12 +344,18 @@ public class CreatorAccessUpgradeService {
     if (TRASH_UNIT.equals(unit)) {
       return handleTrashUnit(before, state);
     }
-    String groupName = unit.substring(DRIVE_UNIT_PREFIX.length());
+    String driveId = unit.substring(DRIVE_UNIT_PREFIX.length());
+    String groupName;
     Space space;
     try {
+      groupName = readName(driveId);
+      if (groupName == null) {
+        LOG.info("Drive {} was deleted since it was listed: it is done", driveId);
+        return UpgradeUnitProgress.DONE;
+      }
       space = spaceService.getSpaceByGroupId(SPACES_GROUP_PREFIX + groupName);
-    } catch (RuntimeException e) {
-      LOG.error("The space of drive {} could not be read: the drive is walked again at the next run", groupName, e);
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.error("Drive {} or its space could not be read: the drive is walked again at the next run", driveId, e);
       return before;
     }
     if (space == null) {
@@ -565,9 +579,24 @@ public class CreatorAccessUpgradeService {
                 e);
       return UpgradeNodeResult.FAILED;
     }
-    if (underPath != null && isHeldByRetry(records, space)) {
-      LOG.debug("Node {} holds a failed arrival or restore of the retry: the retry handles it", nodeId);
-      return UpgradeNodeResult.HELD_BY_RETRY;
+    Set<String> retryDrives = getRetryDrives(records);
+    if (!retryDrives.isEmpty()) {
+      String path;
+      try {
+        path = readPath(nodeId);
+      } catch (RepositoryException | RuntimeException e) {
+        LOG.error("Node {} could not be read: it is left as it is, the next run tries it again", nodeId, e);
+        return UpgradeNodeResult.FAILED;
+      }
+      if (path == null) {
+        LOG.debug("Node {} is gone, nothing left to upgrade", nodeId);
+        return UpgradeNodeResult.LEFT;
+      }
+      if (retryDrives.contains(getDocumentSpaceGuard().getDriveRootOf(path))) {
+        LOG.debug("Node {} holds a failed arrival or restore of the retry in the drive it lies in: the retry handles it",
+                  nodeId);
+        return UpgradeNodeResult.HELD_BY_RETRY;
+      }
     }
     NodeArrivalOutcome outcome;
     try {
@@ -596,19 +625,51 @@ public class CreatorAccessUpgradeService {
   }
 
   /**
-   * @return true when one of the node's records is an arrival's or a D-41
-   *         restore's naming the space's drive, the retry's to handle; a
-   *         version restore's record leaves the node to the step
+   * @return the drives the node's arrival and D-41 restore records name, where
+   *         the retry handles it; a version restore's record leaves the node to
+   *         the step
    */
-  private boolean isHeldByRetry(Map<String, ArrivalFailureRecord> records, Space space) {
+  private static Set<String> getRetryDrives(Map<String, ArrivalFailureRecord> records) {
     if (records == null || records.isEmpty()) {
-      return false;
+      return Set.of();
     }
-    String drive = getDocumentSpaceGuard().getDriveRoot(space);
     return records.values()
                   .stream()
-                  .anyMatch(record -> (record.failureCase() == ArrivalFailureCase.ARRIVAL
-                      || record.failureCase() == ArrivalFailureCase.RESTORE) && drive.equals(record.drive()));
+                  .filter(record -> record.failureCase() == ArrivalFailureCase.ARRIVAL
+                      || record.failureCase() == ArrivalFailureCase.RESTORE)
+                  .map(ArrivalFailureRecord::drive)
+                  .filter(Objects::nonNull)
+                  .collect(Collectors.toSet());
+  }
+
+  /**
+   * @return the path of the node of that id, read through a system session,
+   *         null when no node has that id any more
+   */
+  private String readPath(String nodeId) throws RepositoryException {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      return ((ExtendedSession) getSession(systemProvider)).getNodeByIdentifier(nodeId).getPath();
+    } catch (ItemNotFoundException e) {
+      return null;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * @return the name of the node of that id, read through a system session,
+   *         null when no node has that id any more
+   */
+  private String readName(String nodeId) throws RepositoryException {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      return ((ExtendedSession) getSession(systemProvider)).getNodeByIdentifier(nodeId).getName();
+    } catch (ItemNotFoundException e) {
+      return null;
+    } finally {
+      systemProvider.close();
+    }
   }
 
   /**
