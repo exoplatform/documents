@@ -137,8 +137,8 @@ class CreatorAccessUpgradePluginTest {
   }
 
   @Test
-  void testALockThatCannotBeTakenThrows() throws Exception {
-    RepositoryException cause = new RepositoryException("lock node unreadable");
+  void testARepositoryReadThatFailsThrows() throws Exception {
+    RepositoryException cause = new RepositoryException("spaces node unreadable");
     when(upgradeService.run()).thenThrow(cause);
 
     assertSame(cause, assertThrows(IllegalStateException.class, () -> plugin.processUpgrade("7.3.0", "7.3.1")).getCause());

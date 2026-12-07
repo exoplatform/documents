@@ -192,7 +192,9 @@ public class CreatorAccessUpgradeService {
    * FAILED otherwise.
    *
    * @return how the run ended, with its figures
-   * @throws RepositoryException when the lock node cannot be read or locked
+   * @throws RepositoryException when the lock node cannot be read, created or
+   *           locked, or the repository cannot be read to list the drives or to
+   *           read the trash's failed nodes: the run changed no document
    * @throws RuntimeException when the progress cannot be read or written: the
    *           run stops there, its lock released
    */

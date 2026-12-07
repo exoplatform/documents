@@ -50,8 +50,9 @@ public class CreatorAccessUpgradePlugin extends UpgradeProductPlugin {
     try {
       run = getUpgradeService().run();
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The lock of the upgrade step that removes the creators' own access could not be "
-          + "taken: the step writes nothing and runs again at the next startup", e);
+      throw new IllegalStateException("The upgrade step that removes the creators' own access could not take its lock "
+          + "or read the repository (the spaces' drives or the trash's failed nodes): this run changed no document, and "
+          + "the step runs again at the next startup", e);
     }
     CreatorAccessUpgradeRunStatus status = run.status();
     if (status != CreatorAccessUpgradeRunStatus.COMPLETED && status != CreatorAccessUpgradeRunStatus.ALREADY_COMPLETED) {

@@ -58,6 +58,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.stereotype.Service;
 
 import org.exoplatform.commons.api.settings.SettingService;
 import org.exoplatform.commons.api.settings.SettingValue;
@@ -275,6 +276,18 @@ class CreatorAccessUpgradeServiceTest {
       }
     };
     service.clock = clock;
+  }
+
+  /**
+   * The startup plugin finds the service through the Kernel
+   * (CommonsUtils#getService), to which the Kernel-Spring bridge exports only
+   * an {@code @Service} class: with {@code @Component} instead, the context
+   * starts, the plugin's lookup returns null and the step never runs. Kills
+   * that mutant.
+   */
+  @Test
+  void testTheServiceIsExportedToTheKernelForTheStartupPlugin() {
+    assertTrue(CreatorAccessUpgradeService.class.isAnnotationPresent(Service.class));
   }
 
   /**
