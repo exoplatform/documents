@@ -4333,9 +4333,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   public FileVersion restoreVersion(String versionId, String aclIdentity, boolean keepAccessList) {
     Identity identity = identityRegistry.getIdentity(String.valueOf(aclIdentity));
     FileVersion versionFileNode = new FileVersion();
+    SessionProvider sessionProvider = getUserSessionProvider(repositoryService, identity);
     try {
       ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
-      Session session = getUserSessionProvider(repositoryService, identity).getSession(COLLABORATION, manageableRepository);
+      Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
       Version version = (Version) session.getNodeByUUID(versionId);
       Node frozen = version.getNode(NodeTypeConstants.JCR_FROZEN_NODE);
       Node node;
@@ -4349,12 +4350,12 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
           Map<String, Map<String, String[]>> descendantsPermissions = JCRDocumentsUtil.getDescendantsOwnPermissions(node);
           // read before the restore, so that a put-back failure names the drive the document was in
           String drive = keepAccessList ? getStoredDriveRoot(node) : null;
-          node.restore(version, true);
-          if (!node.isCheckedOut()) {
-            node.checkout();
-          }
           String nodeUuid = node.getUUID();
+          node.restore(version, true);
           try {
+            if (!node.isCheckedOut()) {
+              node.checkout();
+            }
             JCRDocumentsUtil.putBackOwnPermissions(manageableRepository,
                                                   COLLABORATION,
                                                   nodeUuid,
@@ -4386,6 +4387,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       session.save();
     } catch (RepositoryException e) {
       throw new IllegalStateException("Error while restoring version", e);
+    } finally {
+      sessionProvider.close();
     }
     return versionFileNode;
   }

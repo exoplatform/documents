@@ -147,6 +147,9 @@ public class JCRDocumentFileStorageTest {
 
   private JCRDocumentFileStorage         jcrDocumentFileStorage;
 
+  /** The user's session provider of a restore mocked by mockRestoreWhosePutBackFails */
+  private SessionProvider                restoreSessionProvider;
+
   @AfterClass
   public static void afterRunBare() {
     JCR_DOCUMENTS_UTIL.close();
@@ -1723,6 +1726,8 @@ public class JCRDocumentFileStorageTest {
     verify(node, times(1)).checkin();
     verify(guard, never()).getAccessList(any());
     verify(guard, never()).restoreAccessList(any(), any());
+    // the user's session is not left open: mutant, the provider not closed
+    verify(sessionProvider).close();
   }
 
   @Test
@@ -2162,6 +2167,34 @@ public class JCRDocumentFileStorageTest {
                                                                           "111",
                                                                           "/Groups/spaces/team",
                                                                           ownPermissions));
+    // the user's session is not left open when the restore fails either
+    verify(restoreSessionProvider).close();
+  }
+
+  /**
+   * A restored document that cannot be checked out again is recorded too: the
+   * restore left it with the version's list. Mutant: the checkout run before
+   * the put-back's failure handling.
+   */
+  @Test
+  public void restoreVersionRecordsARestoredDocumentThatCannotBeCheckedOut() throws Exception {
+    Node node = mockRestoreWhosePutBackFails("444");
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
+    doReturn(recorder).when(jcrDocumentFileStorage).getArrivalFailureRecorder();
+    when(guard.getStoredDriveRoot(node)).thenReturn("/Groups/spaces/team");
+    doThrow(new RepositoryException("checkout refused")).when(node).checkout();
+
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.restoreVersion("123", "user", true));
+
+    JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.putBackOwnPermissions(any(), any(), any(), any(), any()), never());
+    JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.recordFailedPutBack(eq(recorder),
+                                                                          eq(guard),
+                                                                          eq(repositoryService),
+                                                                          eq("collaboration"),
+                                                                          eq("444"),
+                                                                          eq("/Groups/spaces/team"),
+                                                                          any()));
   }
 
   /**
@@ -2216,9 +2249,10 @@ public class JCRDocumentFileStorageTest {
     ManageableRepository manageableRepository = mock(ManageableRepository.class);
     when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
     Session session = mock(Session.class);
-    SessionProvider sessionProvider = mock(SessionProvider.class);
-    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity)).thenReturn(sessionProvider);
-    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
+    restoreSessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity))
+                      .thenReturn(restoreSessionProvider);
+    when(restoreSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
     Version version = mock(Version.class);
     Node frozen = mock(Node.class);
     Node node = mock(Node.class);
