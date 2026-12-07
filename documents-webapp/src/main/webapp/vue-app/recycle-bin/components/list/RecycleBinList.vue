@@ -112,7 +112,15 @@ export default {
         {value: 'size', width: '100px', desktop: true},
         {value: 'actions', width: '140px', sortable: false},
       ];
-      return columns
+      // The select-all box takes the padding of each row's select cell
+      // (px-2 in RecycleBinItem), so that it stands above the rows' boxes.
+      const selectColumn = {
+        text: '',
+        value: 'data-table-select',
+        sortable: false,
+        class: 'recycle-bin-column-select px-2',
+      };
+      return [selectColumn, ...columns
         .filter(column => !column.desktop || !this.isMobile)
         .map(column => ({
           text: this.$t(`recycleBin.column.${column.value}`),
@@ -121,7 +129,7 @@ export default {
           sortable: column.sortable !== false,
           width: column.width,
           class: `recycle-bin-column-${column.value} text-no-wrap`,
-        }));
+        }))];
     },
     // What the list shows: it is read again only when one of these changes.
     query() {
