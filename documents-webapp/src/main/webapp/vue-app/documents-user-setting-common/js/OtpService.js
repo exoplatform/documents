@@ -17,8 +17,11 @@
 
 export async function sendOtpCode(optMethod) {
   const resp = await fetch(`/social/rest/otp?method=${optMethod}`, {
-    method: 'GET',
-    credentials: 'include'
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+    },
   });
   if (!resp?.ok) {
     const msg = resp ? await resp.text() : 'Unkown error';
