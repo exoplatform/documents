@@ -247,9 +247,9 @@ class ArrivalRecordFoldTest {
   }
 
   /**
-   * A record holding a list after the version restore does not give the start
-   * back: the fold still starts from no list of its own, and expects the last
-   * record's list. Kills a start taken from the later record's list.
+   * A record holding the list the version restore left does not give the
+   * start back: the fold still starts from no list of its own, and expects the
+   * last record's list. Kills a start taken from the later record's list.
    */
   @Test
   void testAVersionRestoreWithNoBeforeBetweenRecordsDropsTheOwnListExpectingTheLastOnesList() {

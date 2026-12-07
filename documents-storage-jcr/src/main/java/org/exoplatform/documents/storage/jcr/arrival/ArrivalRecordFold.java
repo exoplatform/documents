@@ -67,12 +67,13 @@ final class ArrivalRecordFold {
    * last record, from the node's current list, by the current-list test. A
    * version restore always holds a starting list, the one from before it, null
    * for a document that read its parent's list: when the first record that
-   * holds one is such a version restore, unless the last record is an arrival
+   * holds one, from the last change by another writer when there is one
+   * (below), is such a version restore, unless the last record is an arrival
    * or a restore that recorded none (the current-list test above), the fold
-   * starts from no list of its own, which no later record gives back (an
-   * arrival or a restore writes nothing on a node with none, a version restore
-   * keeps the list), so the node's own list is taken away, while it is the one
-   * the last failure left.
+   * starts from no list of its own, which no later record holding the list the
+   * one before it left gives back (an arrival or a restore writes nothing on a
+   * node with none, a version restore keeps the list), so the node's own list
+   * is taken away, while it is the one the last failure left.
    * <p>
    * A record that holds a starting list another writer changed since the
    * records before it (a drawer save between two failures) starts the fold
