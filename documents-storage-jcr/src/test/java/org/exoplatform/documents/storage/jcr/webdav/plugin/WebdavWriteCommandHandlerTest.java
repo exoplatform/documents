@@ -303,8 +303,7 @@ public class WebdavWriteCommandHandlerTest {
 
   /**
    * A document outside every space drive is restored: the guard reads the
-   * drive it lies in, and neither reads nor writes its list, which the
-   * own-permissions helper puts back.
+   * drive it lies in, and neither reads nor writes its list.
    */
   @Test
   @SneakyThrows
