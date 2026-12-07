@@ -80,6 +80,9 @@ export default {
     // blocks, this one included, so the section lives beside them until its
     // back arrow, or another section, gives the page back.
     open() {
+      // The skin of the bin is filtered, and this page's portlet, another
+      // application's, does not name it: the section imports it as it opens.
+      this.$utils.importSkin('portal', 'DocumentsRecycleBin').catch(() => null);
       const page = this.$root;
       const section = this.section;
       const spaceId = String(this.spaceId);

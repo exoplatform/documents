@@ -104,9 +104,11 @@ export default {
       return Math.min(...this.itemsPerPageOptions);
     },
     headers() {
+      // The bin of a drive an administrator opens fills an expanded drawer:
+      // there the location takes the room of the long paths, the name the rest.
       const columns = [
         {value: 'name', align: 'start'},
-        {value: 'originalLocation', width: '270px', desktop: true},
+        {value: 'originalLocation', width: this.bin.scope === 'DRIVE' && '40%' || '270px', desktop: true},
         {value: 'deletedDate', width: '160px'},
         {value: 'deletedBy', width: '120px', desktop: true},
         {value: 'size', width: '100px', desktop: true},

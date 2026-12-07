@@ -28,20 +28,32 @@
       <template v-if="drawer" #content>
         <div class="pa-4 text-start">
           <div class="text-header pb-3">{{ $t('recycleBin.configure.general') }}</div>
-          <div class="d-flex align-center pb-6">
-            <div class="flex-grow-1 font-weight-bold text-start pe-2">{{ $t('recycleBin.configure.retention.label') }}</div>
-            <number-input
-              id="recycleBinRetentionDays"
-              v-model="retentionDays"
-              :min="minDays"
-              :max="maxDays"
-              :step="1"
-              :label="$t('recycleBin.configure.retention.label')"
-              :minus-title="$t('recycleBin.configure.retention.decrease')"
-              :plus-title="$t('recycleBin.configure.retention.increase')"
-              editable
-              @valid="inRange = $event" />
-            <div class="ps-2">{{ $t('recycleBin.configure.retention.unit') }}</div>
+          <div class="pb-6">
+            <div class="d-flex align-center">
+              <div class="flex-grow-1 font-weight-bold text-start pe-2">{{ $t('recycleBin.configure.retention.label') }}</div>
+              <number-input
+                id="recycleBinRetentionDays"
+                ref="retentionInput"
+                :key="retentionInputKey"
+                v-model="retentionDays"
+                :min="minDays"
+                :max="maxDays"
+                :step="1"
+                :label="$t('recycleBin.configure.retention.label')"
+                :minus-title="$t('recycleBin.configure.retention.decrease')"
+                :plus-title="$t('recycleBin.configure.retention.increase')"
+                editable
+                @input.native="checkTypedDays($event.target.value)"
+                @valid="inRange = $event" />
+              <div class="ps-2">{{ $t('recycleBin.configure.retention.unit') }}</div>
+            </div>
+            <div
+              v-if="maxReached"
+              id="recycleBinRetentionMaxWarning"
+              class="text-caption warning--text text-end pt-1"
+              role="status">
+              {{ $t('recycleBin.configure.retention.max', {0: maxDays}) }}
+            </div>
           </div>
           <div class="text-header pb-3">{{ $t('recycleBin.configure.overview') }}</div>
           <documents-recycle-bin-overview ref="overview" @open-drive="openDrive" />
@@ -94,6 +106,9 @@ export default {
     savedDays: null,
     minDays: 1,
     maxDays: 365,
+    // Whether a period typed above the maximum was brought back to it
+    maxReached: false,
+    retentionInputKey: 0,
   }),
   computed: {
     valid() {
@@ -101,6 +116,13 @@ export default {
           && Number.isInteger(this.retentionDays)
           && this.retentionDays >= this.minDays
           && this.retentionDays <= this.maxDays;
+    },
+  },
+  watch: {
+    retentionDays() {
+      if (this.retentionDays !== this.maxDays) {
+        this.maxReached = false;
+      }
     },
   },
   created() {
@@ -115,12 +137,31 @@ export default {
         .then(settings => {
           this.savedDays = settings?.retentionDays || null;
           this.retentionDays = this.savedDays;
+          this.maxReached = false;
           this.$refs.drawer.open();
         })
         .catch(this.displayError);
     },
     close() {
       this.$refs.drawer.close();
+    },
+    // A period typed above the maximum is brought back to it, and the field
+    // says why. The shared number-input saves the maximum but keeps showing
+    // what was typed, in red: it is created again from the maximum, and the
+    // focus goes back to its end so that the typing goes on.
+    checkTypedDays(typed) {
+      if (Number(typed) > this.maxDays) {
+        this.retentionDays = this.maxDays;
+        this.maxReached = true;
+        this.retentionInputKey++;
+        this.$nextTick(() => {
+          const input = this.$refs.retentionInput?.$el?.querySelector?.('input');
+          if (input) {
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+          }
+        });
+      }
     },
     apply() {
       // The period shown is saved even when unchanged: it replaces a stored

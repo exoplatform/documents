@@ -105,6 +105,17 @@
                 <exclude>**/PublicLinkFolderDownloadTest.java</exclude>
                 <exclude>**/JCRRecycleBinStorageQueryTest.java</exclude>
                 <exclude>**/TrashAllUsersAccessTest.java</exclude>
+                <exclude>**/TrashRestoreRightTest.java</exclude>
+                <exclude>**/VersionRestoreAccessListTest.java</exclude>
+                <exclude>**/WebdavUncheckoutAccessListTest.java</exclude>
+                <exclude>**/ShareDocumentShortcutAccessListRepositoryTest.java</exclude>
+                <exclude>**/ShareDocumentToSpaceRepositoryTest.java</exclude>
+                <exclude>**/TrashStorageImplQueryTest.java</exclude>
+                <exclude>**/TrashedDocumentReadByIdTest.java</exclude>
+                <exclude>**/TrashedDocumentWriteByIdTest.java</exclude>
+                <exclude>**/WebdavLockOwnerTest.java</exclude>
+                <exclude>**/ActionThreadSessionTest.java</exclude>
+                <exclude>**/PercentFolderNameUpgradePluginTest.java</exclude>
               </excludes>
             </configuration>
           </execution>
@@ -119,6 +130,17 @@
                 <include>**/PublicLinkFolderDownloadTest.java</include>
                 <include>**/JCRRecycleBinStorageQueryTest.java</include>
                 <include>**/TrashAllUsersAccessTest.java</include>
+                <include>**/TrashRestoreRightTest.java</include>
+                <include>**/VersionRestoreAccessListTest.java</include>
+                <include>**/WebdavUncheckoutAccessListTest.java</include>
+                <include>**/ShareDocumentShortcutAccessListRepositoryTest.java</include>
+                <include>**/ShareDocumentToSpaceRepositoryTest.java</include>
+                <include>**/TrashStorageImplQueryTest.java</include>
+                <include>**/TrashedDocumentReadByIdTest.java</include>
+                <include>**/TrashedDocumentWriteByIdTest.java</include>
+                <include>**/WebdavLockOwnerTest.java</include>
+                <include>**/ActionThreadSessionTest.java</include>
+                <include>**/PercentFolderNameUpgradePluginTest.java</include>
               </includes>
             </configuration>
           </execution>
