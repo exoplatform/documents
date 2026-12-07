@@ -105,6 +105,9 @@
                 <exclude>**/PublicLinkFolderDownloadTest.java</exclude>
                 <exclude>**/JCRRecycleBinStorageQueryTest.java</exclude>
                 <exclude>**/TrashAllUsersAccessTest.java</exclude>
+                <exclude>**/TrashRestoreRightTest.java</exclude>
+                <exclude>**/VersionRestoreAccessListTest.java</exclude>
+                <exclude>**/WebdavUncheckoutAccessListTest.java</exclude>
               </excludes>
             </configuration>
           </execution>
@@ -119,6 +122,9 @@
                 <include>**/PublicLinkFolderDownloadTest.java</include>
                 <include>**/JCRRecycleBinStorageQueryTest.java</include>
                 <include>**/TrashAllUsersAccessTest.java</include>
+                <include>**/TrashRestoreRightTest.java</include>
+                <include>**/VersionRestoreAccessListTest.java</include>
+                <include>**/WebdavUncheckoutAccessListTest.java</include>
               </includes>
             </configuration>
           </execution>

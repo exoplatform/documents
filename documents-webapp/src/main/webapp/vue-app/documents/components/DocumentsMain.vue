@@ -696,7 +696,11 @@ export default {
           // Bin, which the message points to. A space drive's Recycle Bin is
           // not every member's, so its deletions keep the generic
           // doneSuccessfully message, as does a delete this page did not start.
-          const messageKey = fromOwnDrive && 'documents.bulk.delete.sentToRecycleBin' || `documents.bulk.${actionName}.doneSuccessfully`;
+          // A delete of one element has a message of its own, in the singular.
+          let messageKey = fromOwnDrive && 'documents.bulk.delete.sentToRecycleBin' || `documents.bulk.${actionName}.doneSuccessfully`;
+          if (actionName === 'delete' && treatedItems.length === 1) {
+            messageKey = `${messageKey}.one`;
+          }
           this.displayMessage({
             type: 'success',
             message: this.$t(messageKey, {0: treatedItems.length})
