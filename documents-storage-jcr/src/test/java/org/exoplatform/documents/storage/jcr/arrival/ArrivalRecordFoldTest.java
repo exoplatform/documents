@@ -184,7 +184,7 @@ class ArrivalRecordFoldTest {
   /**
    * Two version restores, the first of a document that read its parent's
    * list: the node's own list is taken away, while it is the one the last
-   * restore brought back, never the second one's 'before', the first
+   * restore's failure left, never the second one's 'before', the first
    * version's list. Kills a start taken from the next record's list.
    */
   @Test

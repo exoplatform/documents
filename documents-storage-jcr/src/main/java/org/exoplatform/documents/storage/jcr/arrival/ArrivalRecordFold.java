@@ -48,9 +48,9 @@ import org.exoplatform.services.jcr.access.PermissionType;
  * starts again from that list, the changed-list test applied to it with the
  * folder of the last arrival or restore before it. The result is written only
  * while the node's list is still the one the last failure left: its recorded
- * list, or the list the version restore brought back, null read as "no list of
- * its own"; for a restore the space does not keep, that list with or without
- * its creator's entries.
+ * list, or the list the document held once its version restore's put-back
+ * failed, null read as "no list of its own"; for a restore the space does not
+ * keep, that list with or without its creator's entries.
  */
 final class ArrivalRecordFold {
 
@@ -181,9 +181,10 @@ final class ArrivalRecordFold {
 
   /**
    * @return whether a list is the one a record left: its recorded list, or the
-   *         list a version restore brought back; for a restore whose recorded
-   *         list the space does not keep, that list with its creator's entries
-   *         taken away too, as a removal leaves it
+   *         list the document held once its version restore's put-back failed;
+   *         for a restore whose recorded list the space does not keep, that
+   *         list with its creator's entries taken away too, as a removal
+   *         leaves it
    */
   private static boolean isLeftBy(ArrivalFailureRecord leaving,
                                   Map<String, List<String>> list,
@@ -247,7 +248,8 @@ final class ArrivalRecordFold {
 
   /**
    * @return the list a record recorded as its failure left it: its own list,
-   *         or the list a version restore brought back
+   *         or the list the document held once its version restore's put-back
+   *         failed
    */
   private static Map<String, List<String>> getLeftList(ArrivalFailureRecord record) {
     return isVersionRestore(record) ? record.broughtBack() : record.accessList();

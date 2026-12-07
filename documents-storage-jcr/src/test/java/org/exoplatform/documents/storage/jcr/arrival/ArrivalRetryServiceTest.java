@@ -869,10 +869,11 @@ class ArrivalRetryServiceTest {
   }
 
   /**
-   * A version restore of a document with no list of its own that brought back
-   * none either (both lists recorded null): nothing to take away, no audit,
-   * the record cleared. Kills the null check dropped, whose exception would
-   * keep the node recorded for good.
+   * A version restore of a document with no list of its own whose list could
+   * not be read once its put-back failed (both lists recorded null, the second
+   * read literally as no list of its own): nothing to take away, no audit, the
+   * record cleared. Kills the null check dropped, whose exception would keep
+   * the node recorded for good.
    */
   @Test
   void testAVersionRestoreThatLeftNoListOfItsOwnIsClearedWithNoAudit() throws Exception {

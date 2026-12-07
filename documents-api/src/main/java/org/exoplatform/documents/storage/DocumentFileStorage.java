@@ -1025,9 +1025,9 @@ public interface DocumentFileStorage {
    * @param versionId   version id
    * @param aclIdentity current user identity
    * @return {@link FileVersion}
-   * @deprecated use {@link #restoreVersion(String, String, boolean)}, which
-   *             says whether the document keeps its access list; not for
-   *             removal
+   * @deprecated use {@link #restoreVersion(String, String, boolean)}, whose
+   *             flag says whether a put-back that fails is recorded for the
+   *             retry: this one records none; not for removal
    */
   @Deprecated(since = "7.3.0")
   default FileVersion restoreVersion(String versionId, String aclIdentity) {
@@ -1035,12 +1035,14 @@ public interface DocumentFileStorage {
   }
 
   /**
-   * Restores a document's version, as a new version of it
+   * Restores a document's version, as a new version of it. The document keeps
+   * its current access list, and so do the nodes below it.
    *
    * @param versionId version id
    * @param aclIdentity current user identity
-   * @param keepAccessList true to keep the document's current access list,
-   *          rather than the version's
+   * @param keepAccessList true for a document of a space, or whose space
+   *          cannot be read: an access list that cannot be put back is then
+   *          recorded for the retry
    * @return the version created
    * @throws IllegalStateException when the version cannot be restored, or when
    *           the access list kept cannot be put back once it is
