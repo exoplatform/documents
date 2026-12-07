@@ -21,6 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -46,7 +50,9 @@ import org.exoplatform.commons.upgrade.UpgradePluginExecutionContext;
 import org.exoplatform.commons.upgrade.UpgradeProductPlugin;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
+import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.JcrAclTestContainer;
+import org.exoplatform.documents.storage.jcr.TrashStorageImpl;
 import org.exoplatform.documents.storage.jcr.model.PercentFolderNameReport;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.webdav.entity.WebDavPathMappingEntity;
@@ -357,6 +363,11 @@ class PercentFolderNameUpgradePluginTest {
       WebDavPathMappingStorage getWebDavPathMappingStorage() {
         throw new IllegalStateException("The storage is not started");
       }
+
+      @Override
+      TrashStorage getTrashStorage() {
+        return trashStorage("/Trash", workspace());
+      }
     };
 
     PercentFolderNameReport report = plugin.upgrade();
@@ -533,6 +544,262 @@ class PercentFolderNameUpgradePluginTest {
   }
 
   @Test
+  void aTrashedFolderNamedPercentIsGivenTheTitlePercentInTheSaveOfItsRestorePath() throws Exception {
+    Node drive = drive(users);
+    session.save();
+    Node untitled = trashedFolder(tag + "untitled", drive.getPath() + "/%");
+    Node blank = trashedFolder(tag + "blank", drive.getPath() + "/%");
+    blank.addMixin("exo:rss-enable");
+    blank.setProperty("exo:title", " ");
+    Node titled = trashedFolder(tag + "titled", drive.getPath() + "/%");
+    titled.addMixin("exo:rss-enable");
+    titled.setProperty("exo:title", "Budget");
+    Node left = trashedFolder(tag + "left", drive.getPath() + "/100%");
+    session.save();
+
+    PercentFolderNameReport report = plugin().upgrade();
+
+    assertEquals(0, report.getFailed());
+    assertEquals(3, report.getRestorePathsUpdated());
+    assertEquals("%", JCRDocumentsUtil.getTitle(untitled));
+    assertEquals("%", untitled.getProperty("exo:title").getString());
+    assertEquals("%", blank.getProperty("exo:title").getString());
+    assertEquals("Budget", titled.getProperty("exo:title").getString());
+    assertFalse(left.hasProperty("exo:title"), "a trashed folder that is not restored as a folder named '%' is left as it is");
+    assertFalse(left.isNodeType("exo:rss-enable"));
+  }
+
+  @Test
+  void aTrashedFolderThatCannotBeGivenItsTitleFailsThePassAndNoneIsSaved() throws Exception {
+    Node drive = drive(users);
+    session.save();
+    Node writable = trashedFolder(tag + "writable", drive.getPath() + "/%");
+    Node locked = checkedIn(trashedFolder(tag + "locked", drive.getPath() + "/%"));
+    session.save();
+
+    plugin().upgrade();
+
+    assertFalse(writable.hasProperty("exo:title"));
+    assertFalse(locked.hasProperty("exo:title"));
+  }
+
+  @Test
+  void aRestorePathBelowATrashedPercentFolderThatCannotBeWrittenFailsThePassWithNeitherItsTitleNorItsRestorePathSaved() throws Exception {
+    Node drive = drive(users);
+    session.save();
+    Node percent = trashedFolder(tag + "percent", drive.getPath() + "/%");
+    Node locked = checkedIn(trashedFile(tag + "locked", drive.getPath() + "/%/b.docx"));
+    session.save();
+
+    PercentFolderNameReport report = plugin().upgrade();
+
+    assertEquals(1, report.getFailed());
+    assertEquals(0, report.getRestorePathsUpdated());
+    assertFalse(percent.hasProperty("exo:title"));
+    assertEquals(drive.getPath() + "/%", restorePath(percent));
+    assertEquals(drive.getPath() + "/%/b.docx", restorePath(locked));
+  }
+
+  @Test
+  void theRestorePathsOfTheItemsTrashedFromInsideATrashedPercentFolderFollowItAndTheOthersStay() throws Exception {
+    Node drive = drive(users);
+    Node otherDrive = drive(users);
+    session.save();
+    String parent = drive.getPath();
+    Node percent = trashedFolder(tag + "percent", parent + "/%");
+    Node below = trashedFile(tag + "below", parent + "/%/reports/q1.docx");
+    Node belowFolder = trashedFolder(tag + "belowFolder", parent + "/%/reports");
+    Node sibling = trashedFile(tag + "sibling", parent + "/%abc/q1.docx");
+    Node unrelated = trashedFile(tag + "unrelated", parent + "/reports/q1.docx");
+    Node other = trashedFile(tag + "other", otherDrive.getPath() + "/%/q1.docx");
+    session.save();
+
+    PercentFolderNameReport report = plugin().upgrade();
+
+    assertEquals(0, report.getFailed());
+    assertEquals(3, report.getRestorePathsUpdated());
+    assertEquals(parent + "/%25", restorePath(percent));
+    assertEquals(parent + "/%25/reports/q1.docx", restorePath(below));
+    assertEquals(parent + "/%25/reports", restorePath(belowFolder));
+    assertEquals(parent + "/%abc/q1.docx", restorePath(sibling));
+    assertEquals(parent + "/reports/q1.docx", restorePath(unrelated));
+    assertEquals(otherDrive.getPath() + "/%/q1.docx", restorePath(other));
+  }
+
+  @Test
+  void aRestorePathUnderTwoTrashedPercentFoldersTakesTheNameOfBoth() throws Exception {
+    Node drive = drive(users);
+    session.save();
+    String parent = drive.getPath();
+    Node outer = trashedFolder(tag + "outer", parent + "/%");
+    Node inner = trashedFolder(tag + "inner", parent + "/%/%");
+    Node below = trashedFile(tag + "below", parent + "/%/%/q1.docx");
+    session.save();
+
+    PercentFolderNameReport report = plugin().upgrade();
+
+    assertEquals(3, report.getRestorePathsUpdated());
+    assertEquals(parent + "/%25", restorePath(outer));
+    assertEquals(parent + "/%25/%25", restorePath(inner));
+    assertEquals(parent + "/%25/%25/q1.docx", restorePath(below));
+  }
+
+  @Test
+  void theItemsOfTheTrashHomeTheTrashIsConfiguredWithAreTheOnesGivenTheNewPath() throws Exception {
+    Node drive = drive(users);
+    Node otherDrive = drive(users);
+    folder(drive, "%");
+    session.save();
+    Node bin = trashHome();
+    String home = bin.getPath() + "/";
+    Node inBin = trashedFile(bin, tag + "inBin", drive.getPath() + "/%/a.docx");
+    Node percentInBin = trashedFolder(bin, tag + "percentInBin", otherDrive.getPath() + "/%");
+    Node inTrash = trashedFile(tag + "inTrash", drive.getPath() + "/%/b.docx");
+    Node percentInTrash = trashedFolder(tag + "percentInTrash", otherDrive.getPath() + "/%");
+    session.save();
+    PercentFolderNameUpgradePlugin plugin = newPlugin(null, trashStorage(home, workspace()), repositoryService);
+
+    List<ILoggingEvent> warnings = warningsLogged(() -> assertEquals(0, plugin.upgrade().getFailed()));
+
+    assertEquals(drive.getPath() + "/%25/a.docx", restorePath(inBin));
+    assertEquals(otherDrive.getPath() + "/%25", restorePath(percentInBin));
+    assertEquals(drive.getPath() + "/%/b.docx", restorePath(inTrash), "the default trash home is not the configured one");
+    assertEquals(otherDrive.getPath() + "/%", restorePath(percentInTrash));
+    assertEquals(0, warnings.stream().filter(event -> event.getFormattedMessage().contains("trash configuration")).count());
+  }
+
+  @Test
+  void whenTheTrashConfigurationCannotBeReadTheDefaultTrashHomeIsUsedAndThatIsLoggedOnce() throws Exception {
+    for (TrashStorage unreadable : new TrashStorage[] { null, mock(TrashStorage.class), trashStorage(" ", workspace()),
+        trashStorage("/Trash", null) }) {
+      Node drive = drive(users);
+      folder(drive, "%");
+      Node other = drive(users);
+      folder(other, "%");
+      session.save();
+      Node below = trashedFile(tag + "below" + COUNTER.incrementAndGet(), drive.getPath() + "/%/a.docx");
+      Node otherBelow = trashedFile(tag + "otherBelow" + COUNTER.incrementAndGet(), other.getPath() + "/%/a.docx");
+      session.save();
+      PercentFolderNameUpgradePlugin plugin = newPlugin(null, unreadable, repositoryService);
+
+      List<ILoggingEvent> warnings = warningsLogged(() -> {
+        assertEquals(0, plugin.upgrade().getFailed());
+        assertEquals(0, plugin.upgrade().getFailed());
+      });
+
+      assertEquals(drive.getPath() + "/%25/a.docx", restorePath(below));
+      assertEquals(other.getPath() + "/%25/a.docx", restorePath(otherBelow));
+      assertEquals(1, warnings.stream().filter(event -> event.getFormattedMessage().contains("trash configuration")).count());
+    }
+  }
+
+  @Test
+  void whenTheTrashStorageCannotBeLookedUpTheDefaultTrashHomeIsUsedAndThatIsLoggedOnce() throws Exception {
+    Node drive = drive(users);
+    folder(drive, "%");
+    session.save();
+    Node below = trashedFile(tag + "below", drive.getPath() + "/%/a.docx");
+    session.save();
+    PercentFolderNameUpgradePlugin plugin = new PercentFolderNameUpgradePlugin(initParams(), repositoryService) {
+      @Override
+      TrashStorage getTrashStorage() {
+        throw new IllegalStateException("The container is not started");
+      }
+
+      @Override
+      WebDavPathMappingStorage getWebDavPathMappingStorage() {
+        return null;
+      }
+    };
+
+    List<ILoggingEvent> warnings = warningsLogged(() -> {
+      assertEquals(0, assertDoesNotThrow(plugin::upgrade).getFailed());
+      assertEquals(0, assertDoesNotThrow(plugin::upgrade).getFailed());
+    });
+
+    assertEquals(drive.getPath() + "/%25/a.docx", restorePath(below));
+    assertEquals(1, warnings.stream().filter(event -> event.getFormattedMessage().contains("trash configuration")).count());
+  }
+
+  @Test
+  void anItemThatIsRestoredIntoAnotherWorkspaceKeepsItsRestorePath() throws Exception {
+    Node drive = drive(users);
+    folder(drive, "%");
+    Node otherDrive = drive(users);
+    session.save();
+    Node here = trashedFile(tag + "here", drive.getPath() + "/%/a.docx");
+    Node elsewhere = restoreLocation(file(session.getRootNode().getNode("Trash"), tag + "elsewhere"),
+                                     drive.getPath() + "/%/b.docx",
+                                     "another-workspace");
+    Node elsewherePercent = restoreLocation(folder(session.getRootNode().getNode("Trash"), tag + "elsewherePercent"),
+                                            otherDrive.getPath() + "/%",
+                                            "another-workspace");
+    session.save();
+
+    plugin().upgrade();
+
+    assertEquals(drive.getPath() + "/%25/a.docx", restorePath(here));
+    assertEquals(drive.getPath() + "/%/b.docx", restorePath(elsewhere));
+    assertEquals(otherDrive.getPath() + "/%", restorePath(elsewherePercent));
+    assertFalse(elsewherePercent.hasProperty("exo:title"));
+  }
+
+  @Test
+  void aTrashInAnotherWorkspaceIsOpenedThroughTheWorkspaceItIsConfiguredWith() throws Exception {
+    Node drive = drive(users);
+    folder(drive, "%");
+    Node otherDrive = drive(users);
+    session.save();
+    Node below = trashedFile(tag + "below", drive.getPath() + "/%/a.docx");
+    Node percent = trashedFolder(tag + "percent", otherDrive.getPath() + "/%");
+    session.save();
+    List<String> savedBy = new ArrayList<>();
+    AtomicInteger opened = new AtomicInteger();
+    RepositoryService service = repositoryWithTrashWorkspace("trash-workspace", savedBy, opened);
+
+    PercentFolderNameReport report = newPlugin(null, trashStorage("/Trash", "trash-workspace"), service).upgrade();
+
+    assertEquals(0, report.getFailed());
+    assertEquals(1, report.getRenamed());
+    assertEquals(2, report.getRestorePathsUpdated());
+    assertEquals(drive.getPath() + "/%25/a.docx", restorePath(below));
+    assertEquals(otherDrive.getPath() + "/%25", restorePath(percent));
+    assertTrue(session.itemExists(drive.getPath() + "/%25"));
+    assertEquals(4,
+                 opened.get(),
+                 "the trash workspace is opened once for the trashed folders, twice for the folders under /Users and once under /Groups/spaces");
+    assertEquals(List.of("trash", "trash", "folders"),
+                 savedBy,
+                 "the trashed folders, then the restore paths of the rename, then the folder");
+  }
+
+  @Test
+  void aRestorePathOfATrashInAnotherWorkspaceThatCannotBeWrittenKeepsTheFolderUnderItsName() throws Exception {
+    Node drive = drive(users);
+    folder(drive, "%");
+    Node freeDrive = drive(users);
+    folder(freeDrive, "%");
+    session.save();
+    Node writable = trashedFile(tag + "writable", drive.getPath() + "/%/a.docx");
+    Node locked = checkedIn(trashedFile(tag + "locked", drive.getPath() + "/%/b.docx"));
+    Node free = trashedFile(tag + "free", freeDrive.getPath() + "/%/a.docx");
+    session.save();
+    List<String> savedBy = new ArrayList<>();
+    RepositoryService service = repositoryWithTrashWorkspace("trash-workspace", savedBy, new AtomicInteger());
+
+    PercentFolderNameReport report = newPlugin(null, trashStorage("/Trash", "trash-workspace"), service).upgrade();
+
+    assertEquals(1, report.getFailed());
+    assertEquals(1, report.getRenamed());
+    assertTrue(session.itemExists(drive.getPath() + "/%"));
+    assertFalse(session.itemExists(drive.getPath() + "/%25"));
+    assertEquals(drive.getPath() + "/%/a.docx", restorePath(writable), "the restore path of the other item is not saved either");
+    assertEquals(drive.getPath() + "/%/b.docx", restorePath(locked));
+    assertTrue(session.itemExists(freeDrive.getPath() + "/%25"));
+    assertEquals(freeDrive.getPath() + "/%25/a.docx", restorePath(free));
+  }
+
+  @Test
   void aRunThatEndedInAnExceptionIsRetriedWhateverTheProductVersionAndARunThatEndedNormallyIsNot() {
     PercentFolderNameUpgradePlugin plugin = pluginWith(true, null);
 
@@ -602,12 +869,62 @@ class PercentFolderNameUpgradePluginTest {
   }
 
   private PercentFolderNameUpgradePlugin newPlugin(WebDavPathMappingStorage storage) {
-    return new PercentFolderNameUpgradePlugin(initParams(), repositoryService) {
+    return newPlugin(storage, trashStorage("/Trash", workspace()), repositoryService);
+  }
+
+  private PercentFolderNameUpgradePlugin newPlugin(WebDavPathMappingStorage storage,
+                                                   TrashStorage trashStorage,
+                                                   RepositoryService service) {
+    return new PercentFolderNameUpgradePlugin(initParams(), service) {
       @Override
       WebDavPathMappingStorage getWebDavPathMappingStorage() {
         return storage;
       }
+
+      @Override
+      TrashStorage getTrashStorage() {
+        return trashStorage;
+      }
     };
+  }
+
+  private TrashStorageImpl trashStorage(String home, String trashWorkspace) {
+    TrashStorageImpl trashStorage = mock(TrashStorageImpl.class);
+    when(trashStorage.getTrashHome()).thenReturn(home);
+    when(trashStorage.getTrashWorkspace()).thenReturn(trashWorkspace);
+    return trashStorage;
+  }
+
+  /**
+   * A repository service whose repository opens the workspace the trash is
+   * configured in, which is not the workspace of the folders, as a new session
+   * on the one workspace the test repository has: the plugin then keeps the
+   * folders and the trash in two sessions. Counts the sessions opened for the
+   * trash and records which session saves, in order.
+   */
+  private RepositoryService repositoryWithTrashWorkspace(String trashWorkspace,
+                                                         List<String> savedBy,
+                                                         AtomicInteger opened) throws Exception {
+    ManageableRepository delegating = mock(ManageableRepository.class, delegatesTo(repository));
+    doAnswer(invocation -> {
+      opened.incrementAndGet();
+      return recordingSaves(repository.getSystemSession(workspace()), "trash", savedBy);
+    }).when(delegating).getSystemSession(trashWorkspace);
+    doAnswer(invocation -> recordingSaves(repository.getSystemSession(workspace()), "folders", savedBy)).when(delegating)
+                                                                                                         .getSystemSession(workspace());
+    RepositoryService service = mock(RepositoryService.class);
+    when(service.getDefaultRepository()).thenReturn(delegating);
+    return service;
+  }
+
+  private Session recordingSaves(Session real, String name, List<String> savedBy) throws Exception {
+    Session recording = mock(Session.class, delegatesTo(real));
+    doAnswer(invocation -> {
+      savedBy.add(name);
+      real.save();
+      return null;
+    }).when(recording).save();
+    return recording;
   }
 
   private InitParams initParams() {
@@ -673,19 +990,36 @@ class PercentFolderNameUpgradePluginTest {
   }
 
   private Node trashedFolder(String name, String restorePath) throws Exception {
-    return restoreLocation(folder(session.getRootNode().getNode("Trash"), name), restorePath);
+    return trashedFolder(session.getRootNode().getNode("Trash"), name, restorePath);
+  }
+
+  private Node trashedFolder(Node trash, String name, String restorePath) throws Exception {
+    return restoreLocation(folder(trash, name), restorePath, workspace());
   }
 
   private Node trashedFile(String name, String restorePath) throws Exception {
-    return restoreLocation(file(session.getRootNode().getNode("Trash"), name), restorePath);
+    return trashedFile(session.getRootNode().getNode("Trash"), name, restorePath);
   }
 
-  private Node restoreLocation(Node item, String restorePath) throws Exception {
+  private Node trashedFile(Node trash, String name, String restorePath) throws Exception {
+    return restoreLocation(file(trash, name), restorePath, workspace());
+  }
+
+  private Node restoreLocation(Node item, String restorePath, String restoreWorkspace) throws Exception {
     item.addMixin("exo:restoreLocation");
     item.setProperty("exo:restorePath", restorePath);
-    item.setProperty("exo:restoreWorkspace", workspace());
+    item.setProperty("exo:restoreWorkspace", restoreWorkspace);
     createdRoots.add(item.getPath());
     return item;
+  }
+
+  /**
+   * A trash home of its own, next to the default one
+   */
+  private Node trashHome() throws Exception {
+    Node home = session.getRootNode().addNode(tag + "bin's", "nt:unstructured");
+    createdRoots.add(home.getPath());
+    return home;
   }
 
   /**

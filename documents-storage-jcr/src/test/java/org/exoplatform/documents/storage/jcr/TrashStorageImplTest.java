@@ -339,6 +339,12 @@ public class TrashStorageImplTest {
   }
 
   @Test
+  public void trashHomeAndTrashWorkspaceAreTheOnesTheStorageIsConfiguredWith() {
+    assertEquals("trashHomeNodePath", trashStorage.getTrashHome());
+    assertEquals("trashWorkspace", trashStorage.getTrashWorkspace());
+  }
+
+  @Test
   public void getTrashElementsTest() throws Exception {
 
     when(repositoryService.getCurrentRepository()).thenReturn(repository);

@@ -267,6 +267,24 @@ public class TrashStorageImpl implements TrashStorage {
   }
 
   /**
+   * @return the path of the trash home node, as this storage is configured with
+   *         it: the {@code trashHomeNodePath} parameter, or the File Explorer
+   *         portlet's preference when it differs
+   */
+  public String getTrashHome() {
+    return trashHome;
+  }
+
+  /**
+   * @return the workspace of the trash home node, as this storage is configured
+   *         with it: the {@code trashWorkspace} parameter, or the File Explorer
+   *         portlet's preference when it differs
+   */
+  public String getTrashWorkspace() {
+    return trashWorkspace;
+  }
+
+  /**
    * {@inheritDoc}
    */
   public Node getTrashHomeNode() {

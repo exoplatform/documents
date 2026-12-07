@@ -17,9 +17,12 @@
 package org.exoplatform.documents.storage.jcr.upgrade;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
@@ -34,8 +37,11 @@ import org.exoplatform.commons.upgrade.UpgradePluginExecutionContext;
 import org.exoplatform.commons.upgrade.UpgradeProductPlugin;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.xml.InitParams;
+import org.exoplatform.documents.storage.TrashStorage;
+import org.exoplatform.documents.storage.jcr.TrashStorageImpl;
 import org.exoplatform.documents.storage.jcr.model.PercentFolderNameReport;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.documents.storage.jcr.util.JCRSQLUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeNameUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.documents.storage.jcr.webdav.listener.WebDavPathMappingUpdaterAction;
@@ -76,15 +82,32 @@ import org.exoplatform.services.log.Log;
  * {@code %25}: the save of the rename gives it the title {@code %}.
  * <p>
  * A trashed item is restored to the exact path it was trashed from, which
- * needs that path's parent. The save of the rename gives the restore paths of
- * the items trashed from below the folder (a restore path that is the folder's
- * old path, or starts with it and a separator) the folder's new path; a sibling
- * whose name starts like the folder's is left as it is. A folder named
- * {@code %} that is in the trash is not under the trees the search covers: its
- * restore path, when it is under one of them, is given {@code %25} as its last
- * segment, so that restoring it does not bring back a folder named
- * {@code %}. The trashed items are the nodes that carry
- * {@code exo:restoreLocation} under the trash home ({@code /Trash}).
+ * needs that path's parent. The trashed items are the nodes under the trash
+ * home that carry {@code exo:restoreLocation} and are restored into the
+ * workspace of the folders. The trash home and its workspace are those
+ * {@link TrashStorageImpl} is configured with
+ * ({@link TrashStorageImpl#getTrashHome()},
+ * {@link TrashStorageImpl#getTrashWorkspace()}); when they cannot be read,
+ * {@code /Trash} in the default workspace is assumed, which is logged once.
+ * <p>
+ * The save of the rename gives the restore paths of the items trashed from
+ * below the folder (a restore path that is the folder's old path, or starts
+ * with it and a separator) the folder's new path; a sibling whose name starts
+ * like the folder's is left as it is. A trashed item whose restore path cannot
+ * be written keeps its folder under its old name until it can, retried at each
+ * start and logged. When the trash is in another workspace than the folders,
+ * the restore paths and the folder cannot share a save: the restore paths are
+ * saved first, so a folder whose own save fails is retried with its restore
+ * paths already given.
+ * <p>
+ * A folder named {@code %} that is in the trash is not under the trees the
+ * search covers: its restore path, when it is under one of them and its node is
+ * a folder, is given {@code %25} as its last segment, and so is the restore
+ * path of each item trashed from inside it before it was (a restore path that
+ * starts with the folder's and a separator). The pass is once per run, in one
+ * save, and gives such a folder the title {@code %} when it has none, so that
+ * restoring it does not bring back a folder named {@code %},
+ * nor shows it under its node name.
  * <p>
  * The WebDAV path mappings: {@link WebDavPathMappingUpdaterAction} refreshes
  * the moved folder's own mapping during the save, and {@link WebDavMappingsMover}
@@ -111,18 +134,34 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
                                                      "SELECT * FROM nt:base WHERE jcr:path LIKE '%s/%%' AND fn:name() = '_x0025_'";
 
   /**
-   * The items in the trash: the trash home is the one the Documents trash
-   * storage is configured with, in the workspace the folders are in
+   * The items under the trash home
    */
-  private static final String     TRASHED_QUERY      = "SELECT * FROM exo:restoreLocation WHERE jcr:path LIKE '/Trash/%'";
+  private static final String     TRASHED_QUERY      = "SELECT * FROM exo:restoreLocation WHERE jcr:path LIKE '%s/%%'";
+
+  /**
+   * Where the trash is when its configuration cannot be read
+   */
+  private static final String     DEFAULT_TRASH_HOME = "/Trash";
 
   private static final String     PERCENT_NAME       = "%";
+
+  /**
+   * The longest restore path first, so that a restore path under two folders
+   * named {@code %} is given the name of the deeper one before the shallower
+   * one's
+   */
+  private static final Comparator<String> LONGEST_FIRST =
+                                                        Comparator.<String> comparingInt(String::length)
+                                                                  .reversed()
+                                                                  .thenComparing(Comparator.naturalOrder());
 
   private final RepositoryService repositoryService;
 
   private WebDavPathMappingStorage webDavPathMappingStorage;
 
   private boolean                  missingStorageLogged;
+
+  private boolean                  missingTrashConfigurationLogged;
 
   public PercentFolderNameUpgradePlugin(InitParams initParams, RepositoryService repositoryService) {
     super(initParams);
@@ -164,12 +203,13 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
    */
   PercentFolderNameReport upgrade() {
     PercentFolderNameReport report = new PercentFolderNameReport();
-    upgradeTrashedPercentFolders(report);
+    TrashHome trash = trashHome();
+    upgradeTrashedPercentFolders(trash, report);
     Set<String> handled = new HashSet<>();
     for (String treePath : WebDavPathMappingUpdaterAction.SUPPORTED_PATHS) {
       boolean hasMore;
       do {
-        hasMore = upgradeChunk(treePath, handled, report);
+        hasMore = upgradeChunk(treePath, trash, handled, report);
       } while (hasMore);
     }
     return report;
@@ -177,23 +217,25 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
 
   /**
    * Gives the restore path of each folder named {@code %} in the trash
-   * {@code %25} as its last segment
+   * {@code %25} as its last segment, and the folder the title {@code %} when it
+   * has none, then the restore path of each item trashed from inside such a
+   * folder the same name for it, in one save
    */
-  private void upgradeTrashedPercentFolders(PercentFolderNameReport report) {
+  private void upgradeTrashedPercentFolders(TrashHome trash, PercentFolderNameReport report) {
     Session session = null;
     try {
-      session = openSession();
-      int rewritten = 0;
-      NodeIterator trashed = trashedNodes(session);
-      while (trashed.hasNext()) {
-        Node node = trashed.nextNode();
-        String restorePath = restorePath(node);
-        if (isRestoredAsPercentFolder(node, restorePath)) {
-          node.setProperty(NodeTypeConstants.RESTORE_PATH,
-                           StringUtils.substringBeforeLast(restorePath, "/") + "/" + NodeNameUtil.appNodeName(PERCENT_NAME));
-          rewritten++;
+      String workspace = defaultWorkspaceName();
+      session = openSession(trash.workspace() == null ? workspace : trash.workspace());
+      List<TrashedItem> items = trashedItems(session, trash, workspace);
+      Map<String, String> renamed = new TreeMap<>(LONGEST_FIRST);
+      for (TrashedItem item : items) {
+        if (isRestoredAsPercentFolder(item)) {
+          renamed.put(item.restorePath(),
+                      StringUtils.substringBeforeLast(item.restorePath(), "/") + "/" + NodeNameUtil.appNodeName(PERCENT_NAME));
+          giveTitleIfMissing(item.node());
         }
       }
+      int rewritten = rewriteRestorePaths(items, renamed);
       session.save();
       report.restorePathsRewritten(rewritten);
     } catch (Exception e) {
@@ -208,21 +250,24 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
     }
   }
 
-  private boolean isRestoredAsPercentFolder(Node trashed, String restorePath) throws RepositoryException {
-    return restorePath != null
-        && PERCENT_NAME.equals(StringUtils.substringAfterLast(restorePath, "/"))
-        && WebDavPathMappingUpdaterAction.SUPPORTED_PATHS.stream().anyMatch(treePath -> restorePath.startsWith(treePath + "/"))
-        && JCRDocumentsUtil.isFolder(trashed);
+  private boolean isRestoredAsPercentFolder(TrashedItem item) throws RepositoryException {
+    return PERCENT_NAME.equals(StringUtils.substringAfterLast(item.restorePath(), "/"))
+        && WebDavPathMappingUpdaterAction.SUPPORTED_PATHS.stream()
+                                                         .anyMatch(treePath -> item.restorePath().startsWith(treePath + "/"))
+        && JCRDocumentsUtil.isFolder(item.node());
   }
 
-  private boolean upgradeChunk(String treePath, Set<String> handled, PercentFolderNameReport report) {
+  private boolean upgradeChunk(String treePath, TrashHome trash, Set<String> handled, PercentFolderNameReport report) {
     Session session = null;
+    Session trashSession = null;
     try {
-      session = openSession();
+      String workspace = defaultWorkspaceName();
+      session = openSession(workspace);
+      trashSession = trash.isIn(workspace) ? session : openSession(trash.workspace());
       List<String> paths = selectChunk(session, treePath, handled);
       for (String path : paths) {
         handled.add(path);
-        upgradeFolder(session, path, report);
+        upgradeFolder(session, trashSession, trash, workspace, path, report);
       }
       return !paths.isEmpty();
     } catch (Exception e) {
@@ -230,6 +275,9 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       LOG.warn("Cannot select the folders named '%' under {}. Retried at the next start", treePath, e);
       return false;
     } finally {
+      if (trashSession != null && trashSession != session) {
+        trashSession.logout();
+      }
       if (session != null) {
         session.logout();
       }
@@ -249,10 +297,18 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
     return paths;
   }
 
-  private void upgradeFolder(Session session, String path, PercentFolderNameReport report) {
+  private void upgradeFolder(Session session,
+                             Session trashSession,
+                             TrashHome trash,
+                             String workspace,
+                             String path,
+                             PercentFolderNameReport report) {
     String newName = NodeNameUtil.appNodeName(PERCENT_NAME);
     try {
       session.refresh(false);
+      if (trashSession != session) {
+        trashSession.refresh(false);
+      }
       if (!session.itemExists(path)) {
         return;
       }
@@ -272,7 +328,10 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
         node.setProperty(NodeTypeConstants.EXO_NAME, newName);
       }
       giveTitleIfMissing(node);
-      int restorePaths = rewriteRestorePaths(session, path, newPath);
+      int restorePaths = rewriteRestorePaths(trashedItems(trashSession, trash, workspace), Map.of(path, newPath));
+      if (trashSession != session) {
+        trashSession.save();
+      }
       session.save();
       report.folderRenamed();
       report.restorePathsRewritten(restorePaths);
@@ -298,33 +357,51 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
   }
 
   /**
-   * Gives the new path to the restore path of each trashed item that is the
-   * folder's old path or starts with it and a separator, in the session's
-   * pending changes
+   * Gives the new path to the restore path of each trashed item that is an old
+   * path or starts with it and a separator, in the session's pending changes.
    *
+   * @param items the trashed items
+   * @param moved the new path of each old path, in the order they are applied:
+   *          the longest old path first
    * @return how many restore paths were rewritten
    */
-  private int rewriteRestorePaths(Session session, String oldPath, String newPath) throws RepositoryException {
+  private int rewriteRestorePaths(List<TrashedItem> items, Map<String, String> moved) throws RepositoryException {
     int rewritten = 0;
-    NodeIterator trashed = trashedNodes(session);
-    while (trashed.hasNext()) {
-      Node node = trashed.nextNode();
-      String restorePath = restorePath(node);
-      String movedPath = WebDavMappingsMover.moved(restorePath, oldPath, newPath);
-      if (restorePath != null && !restorePath.equals(movedPath)) {
-        node.setProperty(NodeTypeConstants.RESTORE_PATH, movedPath);
+    for (TrashedItem item : items) {
+      String movedPath = item.restorePath();
+      for (Map.Entry<String, String> entry : moved.entrySet()) {
+        movedPath = WebDavMappingsMover.moved(movedPath, entry.getKey(), entry.getValue());
+      }
+      if (!item.restorePath().equals(movedPath)) {
+        item.node().setProperty(NodeTypeConstants.RESTORE_PATH, movedPath);
         rewritten++;
       }
     }
     return rewritten;
   }
 
-  private NodeIterator trashedNodes(Session session) throws RepositoryException {
-    return session.getWorkspace().getQueryManager().createQuery(TRASHED_QUERY, Query.SQL).execute().getNodes();
+  /**
+   * The items under the trash home that have a restore path and are restored
+   * into the workspace of the folders
+   */
+  private List<TrashedItem> trashedItems(Session session, TrashHome trash, String workspace) throws RepositoryException {
+    List<TrashedItem> items = new ArrayList<>();
+    Query query = session.getWorkspace()
+                         .getQueryManager()
+                         .createQuery(TRASHED_QUERY.formatted(JCRSQLUtil.escapePath(trash.path())), Query.SQL);
+    NodeIterator nodes = query.execute().getNodes();
+    while (nodes.hasNext()) {
+      Node node = nodes.nextNode();
+      String restorePath = stringProperty(node, NodeTypeConstants.RESTORE_PATH);
+      if (restorePath != null && workspace.equals(stringProperty(node, NodeTypeConstants.RESTORE_WORKSPACE))) {
+        items.add(new TrashedItem(node, restorePath));
+      }
+    }
+    return items;
   }
 
-  private String restorePath(Node trashed) throws RepositoryException {
-    return trashed.hasProperty(NodeTypeConstants.RESTORE_PATH) ? trashed.getProperty(NodeTypeConstants.RESTORE_PATH).getString() : null;
+  private String stringProperty(Node node, String name) throws RepositoryException {
+    return node.hasProperty(name) ? node.getProperty(name).getString() : null;
   }
 
   private void updateMappings(String oldPath, String newPath, PercentFolderNameReport report) {
@@ -347,9 +424,44 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
     }
   }
 
-  private Session openSession() throws RepositoryException, RepositoryConfigurationException {
+  private String defaultWorkspaceName() throws RepositoryException, RepositoryConfigurationException {
+    return repositoryService.getDefaultRepository().getConfiguration().getDefaultWorkspaceName();
+  }
+
+  private Session openSession(String workspace) throws RepositoryException, RepositoryConfigurationException {
     ManageableRepository repository = repositoryService.getDefaultRepository();
-    return repository.getSystemSession(repository.getConfiguration().getDefaultWorkspaceName());
+    return repository.getSystemSession(workspace);
+  }
+
+  /**
+   * The trash home and its workspace, as the trash storage is configured with
+   * them. When that cannot be read, {@code /Trash} in the default workspace,
+   * which is logged once.
+   */
+  private TrashHome trashHome() {
+    TrashStorage storage = null;
+    RuntimeException failure = null;
+    try {
+      storage = getTrashStorage();
+    } catch (RuntimeException e) {
+      failure = e;
+    }
+    if (storage instanceof TrashStorageImpl trashStorage
+        && StringUtils.isNotBlank(trashStorage.getTrashHome())
+        && StringUtils.isNotBlank(trashStorage.getTrashWorkspace())) {
+      return new TrashHome(StringUtils.removeEnd(trashStorage.getTrashHome(), "/"), trashStorage.getTrashWorkspace());
+    }
+    if (!missingTrashConfigurationLogged) {
+      missingTrashConfigurationLogged = true;
+      LOG.warn("The trash configuration cannot be read: the trash home '{}' of the default workspace is assumed",
+               DEFAULT_TRASH_HOME,
+               failure);
+    }
+    return new TrashHome(DEFAULT_TRASH_HOME, null);
+  }
+
+  TrashStorage getTrashStorage() {
+    return ExoContainerContext.getService(TrashStorage.class);
   }
 
   WebDavPathMappingStorage getWebDavPathMappingStorage() {
@@ -357,6 +469,25 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       webDavPathMappingStorage = ExoContainerContext.getService(WebDavPathMappingStorage.class);
     }
     return webDavPathMappingStorage;
+  }
+
+  /**
+   * @param path the path of the trash home node
+   * @param workspace the workspace of the trash home node, null for the default
+   *          workspace
+   */
+  private record TrashHome(String path, String workspace) {
+
+    /**
+     * @param folderWorkspace the workspace of the folders
+     * @return true when the trash is in the workspace of the folders
+     */
+    boolean isIn(String folderWorkspace) {
+      return workspace == null || workspace.equals(folderWorkspace);
+    }
+  }
+
+  private record TrashedItem(Node node, String restorePath) {
   }
 
 }
