@@ -381,8 +381,8 @@ class CreatorAccessUpgradeServiceTest {
    * A node the helper fails on is left as it is and recorded in its unit,
    * walked to its end and reindexed; the run ends FAILED. The next run
    * selects nothing again in that unit: it retries the failed node alone,
-   * queues the reindex again, and completes. Mutants: the failed node not
-   * recorded; the unit walked in full again.
+   * queues the reindex again, walks the trash again, and completes. Mutants:
+   * the failed node not recorded; the unit walked in full again.
    */
   @Test
   void testAFailedNodeIsRecordedAndOnlyItIsRetriedAtTheNextRun() throws Exception {
@@ -406,7 +406,8 @@ class CreatorAccessUpgradeServiceTest {
 
     assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, second.status());
     assertEquals(List.of("n2"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
-    assertEquals(List.of(CreatorAccessUpgradeService.getFilesStatement(DOCUMENTS)), executed);
+    assertEquals(CreatorAccessUpgradeService.getFilesStatement(DOCUMENTS), executed.get(0));
+    assertFalse(executed.contains(CreatorAccessUpgradeService.getAccessListsStatement(DOCUMENTS)));
     verify(indexingService, times(2)).reindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "f1");
     assertEquals(Map.of(CreatorAccessUpgradeProgress.COMPLETED_KEY, "true"), stored);
   }
@@ -472,6 +473,9 @@ class CreatorAccessUpgradeServiceTest {
     assertEquals(CreatorAccessUpgradeRunStatus.FAILED, run.status());
     assertEquals(List.of("versionRestore", "elsewhere", "trashedSince", "trashed"),
                  requests.stream().map(NodeArrivalRequest::nodeId).toList());
+    assertEquals(4, run.written());
+    assertEquals(1, run.failed());
+    assertEquals(3, run.heldByRetry());
     assertEquals(Set.of("unreadable"), unit("drive:id-team").failedIds());
     assertTrue(unit("trash").isDone());
   }
@@ -525,8 +529,8 @@ class CreatorAccessUpgradeServiceTest {
   /**
    * A drive whose statement fails is left not walked, nothing recorded for
    * it, while the others are walked; the run ends FAILED, and the next run
-   * walks it in full. Mutants: the unit recorded as walked; the run stopped
-   * at the failure.
+   * walks it in full, then the trash again. Mutants: the unit recorded as
+   * walked; the run stopped at the failure.
    */
   @Test
   void testAFailedSelectionLeavesTheUnitToBeWalkedInFullAtTheNextRun() throws Exception {
@@ -546,7 +550,7 @@ class CreatorAccessUpgradeServiceTest {
     failing.clear();
     requests.clear();
     assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
-    assertEquals(List.of("n1"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
+    assertEquals(List.of("n1", "t1"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
   }
 
   /**
@@ -569,7 +573,8 @@ class CreatorAccessUpgradeServiceTest {
     executed.clear();
     assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
     assertTrue(requests.isEmpty());
-    assertEquals(List.of(CreatorAccessUpgradeService.getFilesStatement(DOCUMENTS)), executed);
+    assertEquals(CreatorAccessUpgradeService.getFilesStatement(DOCUMENTS), executed.get(0));
+    assertFalse(executed.contains(CreatorAccessUpgradeService.getAccessListsStatement(DOCUMENTS)));
     verify(indexingService).reindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, "f1");
   }
 
@@ -628,7 +633,30 @@ class CreatorAccessUpgradeServiceTest {
     assertEquals(CreatorAccessUpgradeRunStatus.FAILED, run.status());
     assertEquals(List.of("inX2"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
     assertSame(x2, requests.get(0).space());
+    assertEquals(2, run.withoutSpace());
+    assertEquals(1, run.failed());
     assertEquals(Set.of("unreadable"), unit("trash").failedIds());
+  }
+
+  /**
+   * A node trashed between two runs, from a drive the first run left not
+   * done, is reached by the second: a run that starts with a drive not done
+   * walks the trash and the quarantine in full again, though the first run
+   * walked them to their end. Mutant: the trash unit skipped as done.
+   */
+  @Test
+  void testANodeTrashedBetweenRunsFromADriveLeftIsReached() throws Exception {
+    failing.add(CreatorAccessUpgradeService.getAccessListsStatement(DOCUMENTS));
+    assertEquals(CreatorAccessUpgradeRunStatus.FAILED, service.run().status());
+    assertTrue(unit("trash").isDone());
+
+    failing.clear();
+    Node trashedSince = node("trashedSince");
+    when(guard.getStoredDriveRoot(trashedSince)).thenReturn(DRIVE);
+    results.put(CreatorAccessUpgradeService.getAccessListsStatement(TRASH), List.of(trashedSince));
+
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+    assertEquals(List.of("trashedSince"), requests.stream().map(NodeArrivalRequest::nodeId).toList());
   }
 
   /**

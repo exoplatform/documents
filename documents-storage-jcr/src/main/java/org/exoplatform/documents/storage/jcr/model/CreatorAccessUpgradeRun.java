@@ -25,15 +25,23 @@ import org.exoplatform.documents.storage.jcr.constant.CreatorAccessUpgradeRunSta
  * @param written the nodes whose list the run wrote
  * @param failed the nodes left as they were by a failure, recorded for the
  *          next run
+ * @param heldByRetry the nodes left to the retry, lying in a drive one of
+ *          their arrival or D-41 restore records names
+ * @param withoutSpace the trashed or quarantined nodes whose restore path
+ *          leads to no space, skipped
  */
-public record CreatorAccessUpgradeRun(CreatorAccessUpgradeRunStatus status, int written, int failed) {
+public record CreatorAccessUpgradeRun(CreatorAccessUpgradeRunStatus status,
+                                      int written,
+                                      int failed,
+                                      int heldByRetry,
+                                      int withoutSpace) {
 
   /**
    * @param status a run that wrote no node
    * @return its result
    */
   public static CreatorAccessUpgradeRun of(CreatorAccessUpgradeRunStatus status) {
-    return new CreatorAccessUpgradeRun(status, 0, 0);
+    return new CreatorAccessUpgradeRun(status, 0, 0, 0, 0);
   }
 
 }

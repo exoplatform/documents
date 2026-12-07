@@ -127,7 +127,7 @@ class CreatorAccessUpgradePluginTest {
    */
   @Test
   void testARunThatFailsFindsTheLockHeldOrLosesItThrows() throws Exception {
-    when(upgradeService.run()).thenReturn(new CreatorAccessUpgradeRun(CreatorAccessUpgradeRunStatus.FAILED, 3, 2),
+    when(upgradeService.run()).thenReturn(new CreatorAccessUpgradeRun(CreatorAccessUpgradeRunStatus.FAILED, 3, 2, 0, 0),
                                           CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.LOCK_HELD),
                                           CreatorAccessUpgradeRun.of(CreatorAccessUpgradeRunStatus.LOCK_LOST));
 

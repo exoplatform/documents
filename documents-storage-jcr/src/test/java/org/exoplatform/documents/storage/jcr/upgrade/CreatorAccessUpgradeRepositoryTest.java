@@ -345,11 +345,13 @@ class CreatorAccessUpgradeRepositoryTest {
   }
 
   /**
-   * A folder and the document in it, both created by a former member and
-   * both naming them, lose the creator's entry whichever the selection hands
-   * out first (55210 TR-N1, order independence in the upgrade step): the
-   * folder's own entry for its creator is no grant by name to the same
-   * person.
+   * A folder and the documents under it, all created by a former member and
+   * naming them, lose the creator's entry whichever the selection hands out
+   * first (55210 TR-N1, order independence in the upgrade step): the folder's
+   * own entry for its creator is no grant by name to the same person, and a
+   * document under another member's sub-folder that carries no list of its
+   * own reads that sub-folder, not the folder whose list it inherits. A second
+   * run changes nothing.
    */
   @Test
   void testAFolderAndItsDocumentLoseTheCreatorsEntryInTheTreesOrder() throws Exception {
@@ -368,11 +370,17 @@ class CreatorAccessUpgradeRepositoryTest {
   private void assertFolderAndDocumentLoseTheCreatorsEntry() throws Exception {
     String project = ownedFolder(JOHN, documents + "/project", Map.of("john", EVERY_RIGHT, "*:/spaces/team", EVERY_RIGHT));
     String plan = document(JOHN, documents + "/project/plan", Map.of("john", EVERY_RIGHT, "*:/spaces/team", EVERY_RIGHT));
+    inheritingFolder(MARY, documents + "/project/drafts");
+    String draft = document(JOHN, documents + "/project/drafts/draft", Map.of("john", EVERY_RIGHT, "*:/spaces/team", EVERY_RIGHT));
 
     assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
 
-    assertEquals(Map.of("*:/spaces/team", List.of(EVERY_RIGHT)), accessList(project));
-    assertEquals(Map.of("*:/spaces/team", List.of(EVERY_RIGHT)), accessList(plan));
+    Map<String, List<String>> spaceOnly = Map.of("*:/spaces/team", List.of(EVERY_RIGHT));
+    assertEquals(spaceOnly, accessList(project));
+    assertEquals(spaceOnly, accessList(plan));
+    assertEquals(spaceOnly, accessList(draft));
+    assertEquals(CreatorAccessUpgradeRunStatus.ALREADY_COMPLETED, service.run().status());
+    assertEquals(spaceOnly, accessList(draft));
   }
 
   /** Creates a folder with its creator's own session, so that its owner is the creator. */
@@ -387,6 +395,19 @@ class CreatorAccessUpgradeRepositoryTest {
       session.save();
       assertEquals(creator.getUserId(), ((ExtendedNode) folder).getACL().getOwner());
       return ((ExtendedNode) folder).getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /** Creates a folder with no list of its own, with its creator's own session */
+  private void inheritingFolder(Identity creator, String path) throws Exception {
+    Session session = UserSessions.of(repository, WORKSPACE, creator);
+    try {
+      String parentPath = path.substring(0, path.lastIndexOf('/'));
+      Node folder = ((Node) session.getItem(parentPath)).addNode(path.substring(path.lastIndexOf('/') + 1), "nt:folder");
+      folder.addMixin("exo:owneable");
+      session.save();
     } finally {
       session.logout();
     }

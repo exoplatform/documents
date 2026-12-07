@@ -177,7 +177,9 @@ public class CreatorAccessUpgradeService {
    * when the completion marker is found. The units are listed into the
    * progress the first time; then each unit not done is walked in full, or,
    * walked to its end before, has only its failed nodes retried, or only its
-   * index queued. A run that reaches every unit releases the lock; it ends
+   * index queued. The trash and the quarantine are walked in full again, after
+   * the drives, by any run that starts with a drive not done: a node trashed
+   * since the last run from that drive lies where no drive's walk reaches it. A run that reaches every unit releases the lock; it ends
    * COMPLETED, the progress replaced by the completion marker, when every unit
    * is done, FAILED otherwise.
    *
@@ -265,6 +267,13 @@ public class CreatorAccessUpgradeService {
       progress.list(listed);
       listed.forEach(unit -> units.put(unit, UpgradeUnitProgress.NOT_WALKED));
     }
+    if (units.containsKey(TRASH_UNIT) && units.entrySet()
+                                              .stream()
+                                              .anyMatch(unit -> !TRASH_UNIT.equals(unit.getKey()) && !unit.getValue().isDone())) {
+      // a node trashed since an earlier run, from a drive that run left, is
+      // reached by no drive's walk any more
+      units.put(TRASH_UNIT, UpgradeUnitProgress.NOT_WALKED);
+    }
     List<String> order = new ArrayList<>(units.keySet());
     order.sort(Comparator.comparing((String unit) -> TRASH_UNIT.equals(unit)).thenComparing(Comparator.naturalOrder()));
     LOG.info("The upgrade step that removes the creators' own access walks {} unit(s), {} done before",
@@ -303,7 +312,9 @@ public class CreatorAccessUpgradeService {
     return new CreatorAccessUpgradeRun(left == 0 ? CreatorAccessUpgradeRunStatus.COMPLETED
                                                  : CreatorAccessUpgradeRunStatus.FAILED,
                                        state.getWritten(),
-                                       state.getFailed());
+                                       state.getFailed(),
+                                       state.getHeldByRetry(),
+                                       state.getWithoutSpace());
   }
 
   /**
@@ -744,7 +755,11 @@ public class CreatorAccessUpgradeService {
   private CreatorAccessUpgradeRun lockLost(CreatorAccessUpgradeRunState state) {
     LOG.warn("The upgrade step that removes the creators' own access lost its lock and stops, {} node(s) written: "
         + "the next startup runs it again", state.getWritten());
-    return new CreatorAccessUpgradeRun(CreatorAccessUpgradeRunStatus.LOCK_LOST, state.getWritten(), state.getFailed());
+    return new CreatorAccessUpgradeRun(CreatorAccessUpgradeRunStatus.LOCK_LOST,
+                                       state.getWritten(),
+                                       state.getFailed(),
+                                       state.getHeldByRetry(),
+                                       state.getWithoutSpace());
   }
 
   private Session getSession(SessionProvider systemProvider) throws RepositoryException {
