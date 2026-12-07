@@ -6842,6 +6842,53 @@ public class JCRDocumentFileStorageTest {
   }
 
   /**
+   * The shortcut a listing is told to have been navigated through is sent by the
+   * client, and the breadcrumb of the folder it leads to puts it in place of the
+   * folder: one in the trash is not shown, but to a platform administrator.
+   */
+  @Test
+  public void getBreadcrumbDoesNotShowTheShortcutOfTheNavigationHistoryInTheTrashForAnyoneButAnAdministrator() throws Exception {
+    jcrDocumentFileStorage.clearSymlinksNavHistory();
+    try {
+      SessionImpl session = mockFolderListingSession(SHAREE);
+      openTheSameSessionFor(ADMINISTRATOR, session);
+      Node target = createFolderMock("target", Calendar.getInstance(), session);
+      Node child = createFolderMock("child", Calendar.getInstance(), session);
+      Node shortcut = createSymlinkMock("targetIdentifier", "link");
+      when(getNodeByIdentifier(session, "linkLinkIdentifier")).thenReturn(shortcut);
+      when(child.getParent()).thenReturn(target);
+      for (Node node : List.of(target, child, shortcut)) {
+        when(((ExtendedNode) node).getACL()).thenReturn(new AccessControlList());
+      }
+      when(identityManager.getIdentity("1")).thenReturn(mock(Identity.class));
+      mockFolderListingQueries(session, List.of(), List.of());
+      // the listing of the target, told to have been reached through the shortcut
+      DocumentFolderFilter filter = new DocumentFolderFilter("targetIdentifier", "", 1L, "linkLinkIdentifier");
+      filter.setSortField(DocumentSortField.NAME);
+      filter.setAscending(true);
+      answered(() -> jcrDocumentFileStorage.getFolderChildNodes(filter, SHAREE, 0, 10));
+      when(trashStorage.isInTrash(shortcut)).thenReturn(true);
+
+      assertEquals(List.of("childIdentifier", "targetIdentifier"),
+                   answered(() -> jcrDocumentFileStorage.getBreadcrumb(1L, "childIdentifier", "", SHAREE)).stream()
+                                                                                                         .map(item -> item.getId())
+                                                                                                         .toList());
+      assertEquals(List.of("childIdentifier", "linkLinkIdentifier"),
+                   answered(() -> jcrDocumentFileStorage.getBreadcrumb(1L, "childIdentifier", "", ADMINISTRATOR)).stream()
+                                                                                                                .map(item -> item.getId())
+                                                                                                                .toList());
+
+      when(trashStorage.isInTrash(shortcut)).thenReturn(false);
+      assertEquals(List.of("childIdentifier", "linkLinkIdentifier"),
+                   answered(() -> jcrDocumentFileStorage.getBreadcrumb(1L, "childIdentifier", "", SHAREE)).stream()
+                                                                                                         .map(item -> item.getId())
+                                                                                                         .toList());
+    } finally {
+      jcrDocumentFileStorage.clearSymlinksNavHistory();
+    }
+  }
+
+  /**
    * A folder listing leaves out a shortcut to a file in the trash, as it leaves
    * out one to a file that is gone, but for a platform administrator.
    */

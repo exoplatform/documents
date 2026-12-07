@@ -1113,7 +1113,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
             } else {
               Node parentNode = node.getParent();
               node = parentNode;
-              node = checkSymlinkHistory(node, session, ownerId);
+              node = checkSymlinkHistory(node, session, ownerId, aclIdentity);
               if (node != null) {
                 nodeName =
                          node.hasProperty(NodeTypeConstants.EXO_TITLE) ?
@@ -1152,13 +1152,23 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     return parents;
   }
 
-  Node checkSymlinkHistory(Node node, Session session, Long ownerId) throws RepositoryException {
+  /**
+   * Replaces a folder of the breadcrumb by the shortcut the user navigated
+   * through to reach it. The shortcut is the one the client sent, and it is
+   * resolved with the user's identity: one the user can't read, or that is in the
+   * trash for a user who is not a platform administrator, leaves the folder as it
+   * is.
+   */
+  Node checkSymlinkHistory(Node node, Session session, Long ownerId, Identity aclIdentity) throws RepositoryException {
     List<SymlinkNavigation> history = symlinksNavHistory.get(ownerId);
     if (node != null && history != null && !history.isEmpty()) {
       String id = ((NodeImpl) node).getIdentifier();
       SymlinkNavigation symlink = history.stream().filter(item -> id.equals(item.getSourceId())).findAny().orElse(null);
       if (symlink != null) {
-        node = getNodeByIdentifier(session, symlink.getSymlinkId());
+        Node symlinkNode = getUserNodeByIdentifier(session, symlink.getSymlinkId(), aclIdentity);
+        if (symlinkNode != null) {
+          node = symlinkNode;
+        }
       }
     }
     return node;
