@@ -39,10 +39,14 @@ export default {
         const clickMessage = this.$t('documents.label.undoDelete');
         // A document deleted from the user's own drive goes to the user's
         // Recycle Bin, which the message points to, with the drive test and
-        // the limits of a bulk delete (DocumentsMain). A space drive's Recycle
-        // Bin is not every member's, so its deletions keep the generic message.
+        // the limits of a bulk delete (DocumentsMain). One deleted in a space
+        // drive, on the space's pages or opened from the user's documents
+        // (the folder tree's space drives, a drive card), goes to the space's
+        // Recycle Bin: the message says so, but its second line sends to the
+        // administrator, as not every member opens it.
         const ownDrive = !eXo.env.portal.spaceId && String(this.$root.ownerId) === String(eXo.env.portal.userIdentityId);
-        const message = this.$t(ownDrive && 'documents.label.sentToRecycleBin' || 'documents.label.deleteSuccess', {'0': file.folder ? this.$t('documents.label.folder') : this.$t('documents.label.file') });
+        const spaceDrive = !!(eXo.env.portal.spaceId || this.$root.spaceId);
+        const message = this.$t((ownDrive || spaceDrive) && 'documents.label.sentToRecycleBin' || 'documents.label.deleteSuccess', {'0': file.folder ? this.$t('documents.label.folder') : this.$t('documents.label.file') });
         const administratorMessage = this.isMobile ? '' : this.$t(ownDrive && 'documents.label.restoreFromRecycleBin' || 'documents.label.contact.administrator');
         this.$root.$emit('document-notification-alert', {
           message,
