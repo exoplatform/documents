@@ -42,6 +42,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
 import org.exoplatform.commons.upgrade.UpgradePluginException;
+import org.exoplatform.commons.upgrade.UpgradePluginExecutionContext;
 import org.exoplatform.commons.upgrade.UpgradeProductPlugin;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
@@ -276,7 +277,7 @@ class PercentFolderNameUpgradePluginTest {
 
     UpgradePluginException failure = assertThrows(UpgradePluginException.class, () -> plugin.processUpgrade("1", "2"));
 
-    assertTrue(failure.getMessage().contains("re-attempted next startup"), failure.getMessage());
+    assertTrue(failure.getMessage().contains("retried at the next start, whatever the product version"), failure.getMessage());
     assertTrue(session.itemExists(freeDrive.getPath() + "/%25"));
     assertFalse(session.itemExists(freeDrive.getPath() + "/%"));
     assertTrue(session.itemExists(refusingDrive.getPath() + "/%"));
@@ -532,6 +533,35 @@ class PercentFolderNameUpgradePluginTest {
   }
 
   @Test
+  void aRunThatEndedInAnExceptionIsRetriedWhateverTheProductVersionAndARunThatEndedNormallyIsNot() {
+    PercentFolderNameUpgradePlugin plugin = pluginWith(true, null);
+
+    assertTrue(plugin.shouldProceedToUpgrade("7.3.0", "7.3.0", null), "the first run");
+    assertTrue(plugin.shouldProceedToUpgrade("7.3.0", "7.3.0", new UpgradePluginExecutionContext("7.3.0", 0)),
+               "a run that failed at the same version");
+    assertTrue(plugin.shouldProceedToUpgrade("7.4.0", "7.3.0", new UpgradePluginExecutionContext("7.3.0", 0)),
+               "a run that failed at an earlier version");
+    assertFalse(plugin.shouldProceedToUpgrade("7.3.0", "7.3.0", new UpgradePluginExecutionContext("7.3.0", 1)),
+                "a run that ended normally, at the same version");
+    assertFalse(plugin.shouldProceedToUpgrade("7.4.0", "7.3.0", new UpgradePluginExecutionContext("7.3.0", 1)),
+                "a run that ended normally, at a later version");
+  }
+
+  @Test
+  void theTargetVersionDoesNotGateThePlugin() {
+    PercentFolderNameUpgradePlugin plugin = pluginWith(true, "7.2.0");
+
+    assertTrue(plugin.shouldProceedToUpgrade("7.4.0", "7.3.0", new UpgradePluginExecutionContext("7.3.0", 0)));
+  }
+
+  @Test
+  void aPluginThatIsNotExecutedOnlyOnceProceedsAfterARunThatEndedNormally() {
+    PercentFolderNameUpgradePlugin plugin = pluginWith(false, null);
+
+    assertTrue(plugin.shouldProceedToUpgrade("7.3.0", "7.3.0", new UpgradePluginExecutionContext("7.3.0", 1)));
+  }
+
+  @Test
   void aStorageThatIsNotAvailableIsLoggedOnceWhateverTheNumberOfRenamedFolders() throws Exception {
     Node drive = drive(users);
     folder(drive, "%");
@@ -587,6 +617,22 @@ class PercentFolderNameUpgradePluginTest {
     group.setValue("org.exoplatform.social");
     initParams.addParam(group);
     return initParams;
+  }
+
+  private PercentFolderNameUpgradePlugin pluginWith(boolean executeOnce, String targetVersion) {
+    InitParams initParams = initParams();
+    addParam(initParams, UpgradeProductPlugin.UPGRADE_PLUGIN_EXECUTE_ONCE_PARAMETER, String.valueOf(executeOnce));
+    if (targetVersion != null) {
+      addParam(initParams, UpgradeProductPlugin.UPGRADE_PLUGIN_TARGET_PARAMETER, targetVersion);
+    }
+    return new PercentFolderNameUpgradePlugin(initParams, repositoryService);
+  }
+
+  private void addParam(InitParams initParams, String name, String value) {
+    ValueParam param = new ValueParam();
+    param.setName(name);
+    param.setValue(value);
+    initParams.addParam(param);
   }
 
   private Node drive(Node tree) throws Exception {

@@ -30,6 +30,7 @@ import javax.jcr.query.Query;
 import org.apache.commons.lang3.StringUtils;
 
 import org.exoplatform.commons.upgrade.UpgradePluginException;
+import org.exoplatform.commons.upgrade.UpgradePluginExecutionContext;
 import org.exoplatform.commons.upgrade.UpgradeProductPlugin;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.xml.InitParams;
@@ -59,11 +60,17 @@ import org.exoplatform.services.log.Log;
  * the trees the WebDAV mappings cover, and handles them in chunks. It can run
  * again: a renamed folder no longer matches. A folder is left as it is, and
  * logged, when its parent already holds a node named {@code %25}, and when its
- * rename fails; only the second case makes the run end in an exception, which
- * the upgrade service runs again at the next start. The plugin runs
- * asynchronously, so a folder named {@code %25} created in the parent between
- * that check and the move makes the save fail: the folder is counted as failed
- * and retried.
+ * rename fails; only the second case makes the run end in an exception. The
+ * plugin runs asynchronously, so a folder named {@code %25} created in the
+ * parent between that check and the move makes the save fail: the folder is
+ * counted as failed and retried.
+ * <p>
+ * A run that ends in an exception is retried at the next start, whatever the
+ * product version: the plugin overrides the three-argument
+ * {@code shouldProceedToUpgrade} (see
+ * {@link #shouldProceedToUpgrade(String, String, UpgradePluginExecutionContext)}),
+ * so {@code plugin.upgrade.target.version} no longer gates it. A run that ends
+ * normally is not run again, as {@code plugin.upgrade.execute.once} says.
  * <p>
  * A folder that has no title is shown under its node name, which is now
  * {@code %25}: the save of the rename gives it the title {@code %}.
@@ -122,12 +129,30 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
     this.repositoryService = repositoryService;
   }
 
+  /**
+   * Proceeds at every start until a run has ended normally, whatever the
+   * product version: the upgrade service counts a run only once
+   * {@code processUpgrade} has returned, so a run that ended in an exception
+   * leaves the count at 0 and is retried, at the version it failed at or at a
+   * later one. This override does not call the base gates, so the version of
+   * the product and {@code plugin.upgrade.target.version} no longer gate the
+   * plugin; {@code plugin.upgrade.execute.once} does, through
+   * {@link #isExecuteOnlyOnce()}.
+   */
+  @Override
+  public boolean shouldProceedToUpgrade(String newVersion,
+                                        String previousGroupVersion,
+                                        UpgradePluginExecutionContext previousUpgradePluginExecution) {
+    int executionCount = previousUpgradePluginExecution == null ? 0 : previousUpgradePluginExecution.getExecutionCount();
+    return !isExecuteOnlyOnce() || executionCount == 0;
+  }
+
   @Override
   public void processUpgrade(String oldVersion, String newVersion) {
     PercentFolderNameReport report = upgrade();
     LOG.info("Folders named '%': {}", report);
     if (report.getFailed() > 0) {
-      throw new UpgradePluginException("Some folders named '%%' were not renamed. They will be re-attempted next startup. Report: %s".formatted(report));
+      throw new UpgradePluginException("Some folders named '%%' were not renamed. They are retried at the next start, whatever the product version. Report: %s".formatted(report));
     }
   }
 
@@ -173,7 +198,7 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       report.restorePathsRewritten(rewritten);
     } catch (Exception e) {
       report.failure();
-      LOG.warn("Cannot give the restore paths of the trashed folders named '%' the name '{}'. Re-attempted next startup",
+      LOG.warn("Cannot give the restore paths of the trashed folders named '%' the name '{}'. Retried at the next start",
                NodeNameUtil.appNodeName(PERCENT_NAME),
                e);
     } finally {
@@ -202,7 +227,7 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       return !paths.isEmpty();
     } catch (Exception e) {
       report.failure();
-      LOG.warn("Cannot select the folders named '%' under {}. Re-attempted next startup", treePath, e);
+      LOG.warn("Cannot select the folders named '%' under {}. Retried at the next start", treePath, e);
       return false;
     } finally {
       if (session != null) {
@@ -254,7 +279,7 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       updateMappings(path, newPath, report);
     } catch (Exception e) {
       report.failure();
-      LOG.warn("Cannot rename the folder {} to '{}'. Re-attempted next startup", path, newName, e);
+      LOG.warn("Cannot rename the folder {} to '{}'. Retried at the next start", path, newName, e);
     }
   }
 
