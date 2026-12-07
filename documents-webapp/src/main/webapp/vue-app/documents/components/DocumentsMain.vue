@@ -273,6 +273,14 @@ export default {
     },
   },
   created() {
+    // Ids of the bulk deletes this page started while showing the user's own
+    // drive, outside a space's page. Their message names the user's Recycle
+    // Bin: it follows the drive the page shows, as the drive's menu does, not
+    // the drive the documents are in. A document of another drive listed
+    // there (through a folder shortcut, as a shared document found by a
+    // search, in another drive's folder the page reaches without opening that
+    // drive) goes to its own drive's bin while the message names the user's.
+    this.bulkDeletesFromOwnDrive = new Set();
     this.viewType = this.$documentsUtils.getViewType(this.$root.appId);
     document.addEventListener('categories-updated', this.refreshDocument);
     document.addEventListener('categories-drawer-closed', this.resetMultiSelection);
@@ -667,6 +675,12 @@ export default {
           this.refreshFiles();
         }
       } else {
+        // A delete's id is released first, by its last message: a cancelled
+        // delete still ends with a done status, and a failed one carries no
+        // treated items, which the line below does not expect.
+        const fromOwnDrive = actionName === 'delete'
+          && ['done_successfully', 'done_with_errors', 'failed'].includes(actionStatus)
+          && this.bulkDeletesFromOwnDrive.delete(String(actionData.actionId));
         const treatedItems = this.selectedDocuments.filter(file => actionData.treatedItemsIds.includes(file.id));
         this.resetSelections();
         if (actionStatus === 'done_with_errors') {
@@ -678,9 +692,14 @@ export default {
         }
         if (actionStatus === 'done_successfully') {
           this.setMultiActionLoading(false);
+          // Documents deleted from the user's own drive go to the user's Recycle
+          // Bin, which the message points to. A space drive's Recycle Bin is
+          // not every member's, so its deletions keep the generic
+          // doneSuccessfully message, as does a delete this page did not start.
+          const messageKey = fromOwnDrive && 'documents.bulk.delete.sentToRecycleBin' || `documents.bulk.${actionName}.doneSuccessfully`;
           this.displayMessage({
             type: 'success',
-            message: this.$t(`documents.bulk.${actionName}.doneSuccessfully`, {0: treatedItems.length})
+            message: this.$t(messageKey, {0: treatedItems.length})
           });
           if (actionName === 'move') {
             this.handleBulkMoveRedirect();
@@ -957,10 +976,16 @@ export default {
       const max = Math.floor(9999);
       const random = crypto.getRandomValues(new Uint32Array(1))[0];
       const actionId =random % max;
+      if (!eXo.env.portal.spaceId && String(this.$root.ownerId) === String(eXo.env.portal.userIdentityId)) {
+        this.bulkDeletesFromOwnDrive.add(String(actionId));
+      }
       this.setMultiActionLoading(true, 'delete');
       return this.$documentFileService
         .bulkDeleteDocuments(actionId,this.selectedDocuments)
-        .catch(e => console.error(e));
+        .catch(e => {
+          this.bulkDeletesFromOwnDrive.delete(String(actionId));
+          console.error(e);
+        });
     },
     undoDeleteDocument(){
       const deletedDocument = localStorage.getItem('deletedDocument');
