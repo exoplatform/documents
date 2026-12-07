@@ -20,7 +20,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
@@ -30,6 +38,7 @@ import java.util.Calendar;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import javax.jcr.Node;
@@ -43,12 +52,17 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.jcr.impl.core.SessionImpl;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityRegistry;
@@ -80,6 +94,12 @@ class VersionRestoreAccessListTest {
 
   private static final String[]         READ        = new String[] { PermissionType.READ };
 
+  private static final String           DRIVE       = "/Groups" + SPACE_GROUP;
+
+  private static RepositoryService      repositoryService;
+
+  private static IdentityRegistry       identityRegistry;
+
   private static Session                systemSession;
 
   private static Node                   folder;
@@ -88,7 +108,7 @@ class VersionRestoreAccessListTest {
 
   @BeforeAll
   static void setUpRepository() throws Exception {
-    RepositoryService repositoryService = JcrAclTestContainer.start().getComponentInstanceOfType(RepositoryService.class);
+    repositoryService = JcrAclTestContainer.start().getComponentInstanceOfType(RepositoryService.class);
     ManageableRepository repository = repositoryService.getDefaultRepository();
     repositoryService.setCurrentRepositoryName(repository.getConfiguration().getName());
     systemSession = repository.getSystemSession("collaboration");
@@ -96,7 +116,7 @@ class VersionRestoreAccessListTest {
     folder.addMixin("exo:privilegeable");
     ((ExtendedNode) folder).setPermissions(Map.of("*:" + SPACE_GROUP, EDIT));
     systemSession.save();
-    IdentityRegistry identityRegistry = mock(IdentityRegistry.class);
+    identityRegistry = mock(IdentityRegistry.class);
     when(identityRegistry.getIdentity(EDITOR.getUserId())).thenReturn(EDITOR);
     IdentityManager identityManager = mock(IdentityManager.class);
     storage = new JCRDocumentFileStorage(null,
@@ -344,6 +364,158 @@ class VersionRestoreAccessListTest {
     storage.restoreVersion(firstVersion.getUUID(), EDITOR.getUserId());
 
     assertEquals(before, entriesOf(reload(versionedFolder).getNode("child.txt")));
+  }
+
+  /**
+   * A put-back whose save is refused leaves the document with the version's
+   * list, which the record holds: read through a session of its own, the
+   * refused save's pending list does not reach it. The record also names the
+   * drive read before the restore and the list to put back. Mutants: the two
+   * lists swapped; the record skipped when the lists differ.
+   */
+  @Test
+  void aRefusedPutBackIsRecordedWithTheListTheDocumentHolds() throws Exception {
+    Node document = addDocumentWhoseVersionHoldsAnotherList("recorded.txt");
+
+    ArrivalFailureRecord record = recordedOnly(restoreFailing(document, 1, false));
+
+    assertEquals(document.getUUID(), record.nodeId());
+    assertEquals("collaboration", record.workspace());
+    assertEquals(DRIVE, record.drive());
+    assertEquals(Map.of("*:" + SPACE_GROUP, Set.of(EDIT), "guest", Set.of(READ)), asSets(record.before()));
+    assertEquals(Map.of("*:" + SPACE_GROUP, Set.of(EDIT)), asSets(record.broughtBack()));
+  }
+
+  /**
+   * The document's own list is put back and the save of the lists below it is
+   * refused: the document holds the list to put back, nothing is recorded.
+   * Mutant: recorded whatever the list the document holds.
+   */
+  @Test
+  void aPutBackRefusedOnlyBelowTheDocumentIsNotRecorded() throws Exception {
+    Node document = addDocumentWhoseVersionHoldsAnotherList("refused-below.txt");
+
+    ArrivalFailureRecorder recorder = restoreFailing(document, 2, false);
+
+    assertTrue(entriesOf(reload(document)).contains("guest read"), "the document's own list is put back");
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * The document cannot be read again once its put-back is refused: the
+   * failure is recorded with no list held. Mutant: not recorded then.
+   */
+  @Test
+  void aPutBackRefusedOnADocumentThatCannotBeReadAgainIsRecordedWithNoListHeld() throws Exception {
+    Node document = addDocumentWhoseVersionHoldsAnotherList("unreadable-after.txt");
+
+    ArrivalFailureRecord record = recordedOnly(restoreFailing(document, 1, true));
+
+    assertEquals(Map.of("*:" + SPACE_GROUP, Set.of(EDIT), "guest", Set.of(READ)), asSets(record.before()));
+    assertNull(record.broughtBack());
+  }
+
+  /**
+   * @return a document of the space whose first version holds the space's
+   *         entry alone, and whose current list adds a guest's
+   */
+  private static Node addDocumentWhoseVersionHoldsAnotherList(String name) throws Exception {
+    Node document = addVersionedFile(name);
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermissions(Map.of("*:" + SPACE_GROUP, EDIT));
+    systemSession.save();
+    document.checkin();
+    document.checkout();
+    ((ExtendedNode) document).setPermissions(Map.of("*:" + SPACE_GROUP, EDIT, "guest", READ));
+    systemSession.save();
+    return document;
+  }
+
+  /**
+   * Restores the document's base version, for a document of a space, through
+   * a repository whose first system session, the put-back's, refuses its
+   * refusedSave-th save; the second one, reading the list the document holds,
+   * cannot be opened when unreadableAfter. The failure reaches the caller.
+   *
+   * @return the recorder the restore was given
+   */
+  private static ArrivalFailureRecorder restoreFailing(Node document,
+                                                       int refusedSave,
+                                                       boolean unreadableAfter) throws Exception {
+    String versionId = document.getBaseVersion().getUUID();
+    ManageableRepository failingRepository = spy(repositoryService.getCurrentRepository());
+    AtomicInteger systemSessions = new AtomicInteger();
+    AtomicInteger depth = new AtomicInteger();
+    doAnswer(invocation -> {
+      // the repository's own calls to its overload are not requests for a session
+      if (depth.get() > 0) {
+        return invocation.callRealMethod();
+      }
+      int index = systemSessions.incrementAndGet();
+      if (index == 2 && unreadableAfter) {
+        throw new RepositoryException("no session");
+      }
+      SessionImpl session;
+      depth.incrementAndGet();
+      try {
+        session = (SessionImpl) invocation.callRealMethod();
+      } finally {
+        depth.decrementAndGet();
+      }
+      if (index != 1) {
+        return session;
+      }
+      SessionImpl failingSession = spy(session);
+      AtomicInteger saves = new AtomicInteger();
+      doAnswer(save -> {
+        if (saves.incrementAndGet() == refusedSave) {
+          throw new RepositoryException("refused");
+        }
+        return save.callRealMethod();
+      }).when(failingSession).save();
+      return failingSession;
+    }).when(failingRepository).getSystemSession(anyString());
+    RepositoryService failingService = spy(repositoryService);
+    doReturn(failingRepository).when(failingService).getCurrentRepository();
+    JCRDocumentFileStorage failingStorage = spy(new JCRDocumentFileStorage(null,
+                                                                           failingService,
+                                                                           null,
+                                                                           mock(IdentityManager.class),
+                                                                           null,
+                                                                           null,
+                                                                           null,
+                                                                           identityRegistry,
+                                                                           null,
+                                                                           null,
+                                                                           null,
+                                                                           null));
+    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
+    when(guard.getAccessList(any())).thenCallRealMethod();
+    when(guard.getStoredDriveRoot(any())).thenReturn(DRIVE);
+    doReturn(guard).when(failingStorage).getDocumentSpaceGuard();
+    ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
+    doReturn(recorder).when(failingStorage).getArrivalFailureRecorder();
+
+    assertThrows(IllegalStateException.class, () -> failingStorage.restoreVersion(versionId, EDITOR.getUserId(), true));
+    return recorder;
+  }
+
+  private static ArrivalFailureRecord recordedOnly(ArrivalFailureRecorder recorder) {
+    ArgumentCaptor<ArrivalFailureRecord> record = ArgumentCaptor.forClass(ArrivalFailureRecord.class);
+    verify(recorder).record(record.capture());
+    return record.getValue();
+  }
+
+  /**
+   * @return the list with each identity's permissions as a set, compared as
+   *         the retry compares lists, identity by identity whatever the order
+   *         (ArrivalRecordFold#isSameList)
+   */
+  private static Map<String, Set<String>> asSets(Map<String, List<String>> accessList) {
+    return accessList == null ? null
+                              : accessList.entrySet()
+                                          .stream()
+                                          .collect(Collectors.toMap(Map.Entry::getKey, entry -> Set.copyOf(entry.getValue())));
   }
 
   private static Node addVersionedFolder(String name) throws Exception {

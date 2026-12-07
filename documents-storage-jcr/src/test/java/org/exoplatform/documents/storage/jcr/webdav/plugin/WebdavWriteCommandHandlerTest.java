@@ -184,11 +184,6 @@ public class WebdavWriteCommandHandlerTest {
   @InjectMocks
   private WebdavWriteCommandHandler handler;
 
-  @Mock
-  private NodeImpl                  storedNode;
-
-  private SessionImpl               uncheckoutSystemSession;
-
   /** The system session a COPY writes the copy's names and runs its arrival through */
   private SessionImpl               copySystemSession;
 
@@ -306,54 +301,33 @@ public class WebdavWriteCommandHandlerTest {
     verify(node, never()).getProperty(anyString());
   }
 
-  @SneakyThrows
-  private void givenUncheckoutInSpace(DocumentSpaceGuard guard) {
-    Space space = new Space();
-    space.setGroupId("/spaces/team");
-    when(guard.getDocumentSpace(node)).thenReturn(space);
-    when(guard.getDriveRoot(space)).thenReturn("/Groups/spaces/team");
-    recorder = mock(ArrivalFailureRecorder.class);
-    doReturn(recorder).when(spiedHandler).getArrivalFailureRecorder();
-  }
-
   /**
-   * A document outside every space, restored by a user the guard allows,
-   * takes the version's list: the branch where nothing is put back. Mutant:
-   * the list put back whatever the document's space.
+   * A document outside every space drive is restored: the guard reads the
+   * drive it lies in, and neither reads nor writes its list.
    */
   @Test
   @SneakyThrows
-  public void testUncheckoutOutsideEverySpaceRestoresTheVersionsList() {
-    DocumentSpaceGuard guard = mockUncheckout(null);
+  public void testUncheckoutOutsideEverySpaceDriveReadsOnlyItsDriveFromTheGuard() {
+    DocumentSpaceGuard guard = mockUncheckout();
 
     spiedHandler.uncheckout(session, JCR_PATH);
 
     verify(node).restore(version, true);
+    verify(guard).getStoredDriveRoot(node);
     verify(guard, never()).getAccessList(any());
     verify(guard, never()).restoreAccessList(any(), any());
   }
 
   @SneakyThrows
-  private DocumentSpaceGuard mockUncheckout(String refusal) {
+  private DocumentSpaceGuard mockUncheckout() {
     Node rootNode = mock(Node.class);
     when(session.getRootNode()).thenReturn(rootNode);
     when(rootNode.getNode("jcr/path")).thenReturn(node);
-    when(session.getUserID()).thenReturn("mary");
     WorkspaceImpl workspace = mock(WorkspaceImpl.class);
     when(workspace.getName()).thenReturn("collaboration");
     when(session.getWorkspace()).thenReturn(workspace);
     when(node.getBaseVersion()).thenReturn(version);
-    when(node.getIdentifier()).thenReturn("documentId");
-    ManageableRepository repository = mock(ManageableRepository.class);
-    RepositoryEntry repositoryEntry = new RepositoryEntry();
-    repositoryEntry.setName("repository");
-    when(repository.getConfiguration()).thenReturn(repositoryEntry);
-    when(repositoryService.getCurrentRepository()).thenReturn(repository);
-    uncheckoutSystemSession = mock(SessionImpl.class);
-    when(repository.getSystemSession("collaboration")).thenReturn(uncheckoutSystemSession);
-    when(uncheckoutSystemSession.getNodeByIdentifier("documentId")).thenReturn(storedNode);
     DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
-    when(guard.getAccessListChangeRefusal(node, "mary", null)).thenReturn(refusal);
     spiedHandler = spy(handler);
     doReturn(guard).when(spiedHandler).getDocumentSpaceGuard();
     return guard;
