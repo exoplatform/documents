@@ -79,7 +79,6 @@ import org.exoplatform.services.cms.documents.DocumentService;
 import org.exoplatform.services.context.DocumentContext;
 import org.exoplatform.services.cms.documents.NewDocumentTemplate;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
-import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -4348,20 +4347,30 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
           // current access list, in the new version too
           Map<String, String[]> ownPermissions = JCRDocumentsUtil.getOwnPermissions(node);
           Map<String, Map<String, String[]>> descendantsPermissions = JCRDocumentsUtil.getDescendantsOwnPermissions(node);
+          // read before the restore, so that a put-back failure names the drive the document was in
+          String drive = keepAccessList ? getStoredDriveRoot(node) : null;
           node.restore(version, true);
           if (!node.isCheckedOut()) {
             node.checkout();
           }
+          String nodeUuid = node.getUUID();
           try {
             JCRDocumentsUtil.putBackOwnPermissions(manageableRepository,
                                                   COLLABORATION,
-                                                  node.getUUID(),
+                                                  nodeUuid,
                                                   ownPermissions,
                                                   descendantsPermissions);
           } catch (RepositoryException | RuntimeException e) {
-            LOG.error("Version of document {} restored, but its access list could not be kept: check its access",
-                      node.getUUID(),
-                      e);
+            LOG.error("Version of document {} restored, but its access list could not be kept: check its access", nodeUuid, e);
+            if (keepAccessList) {
+              JCRDocumentsUtil.recordFailedPutBack(getArrivalFailureRecorder(),
+                                                   getDocumentSpaceGuard(),
+                                                   repositoryService,
+                                                   COLLABORATION,
+                                                   nodeUuid,
+                                                   drive,
+                                                   ownPermissions);
+            }
             throw e;
           }
           Version newVersion = node.checkin();
@@ -4379,48 +4388,6 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       throw new IllegalStateException("Error while restoring version", e);
     }
     return versionFileNode;
-  }
-
-  /**
-   * @param nodeId a document's identifier
-   * @return its access list, read through a system session, null when it has
-   *         none of its own
-   */
-  private Map<String, List<String>> getStoredAccessList(String nodeId) throws RepositoryException {
-    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
-    try {
-      return getDocumentSpaceGuard().getAccessList(getSystemNode(sessionProvider, nodeId));
-    } finally {
-      sessionProvider.close();
-    }
-  }
-
-  /**
-   * Puts back, through a system session, an access list a version restore
-   * changed: a failure leaves the restored version's access list on the
-   * document, so it is an error, never a refusal, recorded for the retry with
-   * the list the restore brought back, read before the put-back since a
-   * failed save leaves its pending changes readable in the session.
-   */
-  private void putBackAccessList(String nodeId, Map<String, List<String>> accessList) {
-    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
-    Node node = null;
-    Map<String, List<String>> broughtBack = null;
-    try {
-      node = getSystemNode(sessionProvider, nodeId);
-      broughtBack = getDocumentSpaceGuard().getAccessList(node);
-      getDocumentSpaceGuard().restoreAccessList(node, accessList);
-    } catch (Exception e) {
-      LOG.error("Version of document {} restored, but its access list could not be put back", nodeId, e);
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.versionRestore(nodeId,
-                                                                             COLLABORATION,
-                                                                             getStoredDriveRoot(node),
-                                                                             accessList,
-                                                                             broughtBack));
-      throw new IllegalStateException("The access list of document " + nodeId + " could not be put back", e);
-    } finally {
-      sessionProvider.close();
-    }
   }
 
   /**

@@ -972,12 +972,14 @@ public interface DocumentFileStorage {
   }
 
   /**
-   * Restores a document's version, as a new version of it
+   * Restores a document's version, as a new version of it. The document keeps
+   * its current access list, and so do the nodes below it.
    *
    * @param versionId version id
    * @param aclIdentity current user identity
-   * @param keepAccessList true to keep the document's current access list,
-   *          rather than the version's
+   * @param keepAccessList true for a document of a space, or whose space
+   *          cannot be read: an access list that cannot be put back is then
+   *          recorded for the retry
    * @return the version created
    * @throws IllegalStateException when the version cannot be restored, or when
    *           the access list kept cannot be put back once it is

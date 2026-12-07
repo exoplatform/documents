@@ -317,18 +317,19 @@ public class WebdavWriteCommandHandlerTest {
   }
 
   /**
-   * A document outside every space, restored by a user the guard allows,
-   * takes the version's list: the branch where nothing is put back. Mutant:
-   * the list put back whatever the document's space.
+   * A document outside every space drive is restored and its lists put back
+   * by the own-permissions helper, not the guard, which only reads the drive
+   * the document lies in.
    */
   @Test
   @SneakyThrows
-  public void testUncheckoutOutsideEverySpaceRestoresTheVersionsList() {
+  public void testUncheckoutOutsideEverySpaceDriveReadsOnlyItsDriveFromTheGuard() {
     DocumentSpaceGuard guard = mockUncheckout(null);
 
     spiedHandler.uncheckout(session, JCR_PATH);
 
     verify(node).restore(version, true);
+    verify(guard).getStoredDriveRoot(node);
     verify(guard, never()).getAccessList(any());
     verify(guard, never()).restoreAccessList(any(), any());
   }

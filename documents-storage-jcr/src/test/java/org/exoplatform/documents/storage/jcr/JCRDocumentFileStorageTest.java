@@ -2134,6 +2134,104 @@ public class JCRDocumentFileStorageTest {
     assertEquals("the error is logged with it", "refused", errors.get(0).getThrowableProxy().getMessage());
   }
 
+  /**
+   * A version restore of a document of a space whose list cannot be put back
+   * is recorded for the retry, with the drive read before the restore and the
+   * list to put back. Mutants: the drive read after the restore, or not read;
+   * the recording removed.
+   */
+  @Test
+  public void restoreVersionRecordsAPutBackThatFailsOnADocumentOfASpace() throws Exception {
+    Node node = mockRestoreWhosePutBackFails("111");
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
+    doReturn(recorder).when(jcrDocumentFileStorage).getArrivalFailureRecorder();
+    when(guard.getStoredDriveRoot(node)).thenReturn("/Groups/spaces/team");
+    Map<String, String[]> ownPermissions = Map.of("*:/spaces/team", new String[] { "read" });
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getOwnPermissions(node)).thenReturn(ownPermissions);
+
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.restoreVersion("123", "user", true));
+
+    InOrder inOrder = inOrder(guard, node);
+    inOrder.verify(guard).getStoredDriveRoot(node);
+    inOrder.verify(node).restore(any(Version.class), eq(true));
+    JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.recordFailedPutBack(recorder,
+                                                                          guard,
+                                                                          repositoryService,
+                                                                          "collaboration",
+                                                                          "111",
+                                                                          "/Groups/spaces/team",
+                                                                          ownPermissions));
+  }
+
+  /**
+   * A document the service does not tell to record, outside every space, is
+   * not recorded. Mutant: recorded whatever the flag.
+   */
+  @Test
+  public void restoreVersionDoesNotRecordAPutBackThatFailsOutsideEverySpace() throws Exception {
+    Node node = mockRestoreWhosePutBackFails("222");
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    doReturn(mock(ArrivalFailureRecorder.class)).when(jcrDocumentFileStorage).getArrivalFailureRecorder();
+
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.restoreVersion("123", "user", false));
+
+    verify(guard, never()).getStoredDriveRoot(node);
+    JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.recordFailedPutBack(any(), any(), any(), any(), any(), any(), any()),
+                              never());
+  }
+
+  /**
+   * A document whose drive cannot be read is restored, and recorded with no
+   * drive, which the retry clears. Mutant: an unreadable drive fails the
+   * restore before it runs.
+   */
+  @Test
+  public void restoreVersionRecordsAPutBackThatFailsWithNoDriveWhenItCannotBeRead() throws Exception {
+    Node node = mockRestoreWhosePutBackFails("333");
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
+    doReturn(recorder).when(jcrDocumentFileStorage).getArrivalFailureRecorder();
+    when(guard.getStoredDriveRoot(node)).thenThrow(new RepositoryException("unreadable"));
+
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.restoreVersion("123", "user", true));
+
+    verify(node).restore(any(Version.class), eq(true));
+    JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.recordFailedPutBack(eq(recorder),
+                                                                          eq(guard),
+                                                                          eq(repositoryService),
+                                                                          eq("collaboration"),
+                                                                          eq("333"),
+                                                                          isNull(),
+                                                                          any()));
+  }
+
+  /**
+   * @return the document a restore of version 123 brings back, whose put-back
+   *         fails
+   */
+  private Node mockRestoreWhosePutBackFails(String nodeUuid) throws Exception {
+    org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
+    when(identityRegistry.getIdentity("user")).thenReturn(identity);
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    Session session = mock(Session.class);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity)).thenReturn(sessionProvider);
+    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
+    Version version = mock(Version.class);
+    Node frozen = mock(Node.class);
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("123")).thenReturn(version);
+    when(version.getNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(frozen);
+    when(Utils.getStringProperty(frozen, NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn(nodeUuid);
+    when(session.getNodeByUUID(nodeUuid)).thenReturn(node);
+    when(node.getUUID()).thenReturn(nodeUuid);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.putBackOwnPermissions(any(), any(), nullable(String.class), any(), any()))
+                      .thenThrow(new javax.jcr.RepositoryException("refused"));
+    return node;
+  }
+
   @Test
   public void renameDocument() throws Exception {
     org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);

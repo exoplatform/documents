@@ -1139,17 +1139,19 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     if (versionId == null) {
       throw new IllegalArgumentException("version id is mandatory");
     }
-    // The version's content is restored, and its access list too unless the
-    // document belongs to a space, which keeps the current one
+    // The version's content is restored, and the document keeps its current
+    // access list; a list not put back on a document of a space is recorded
+    // for the retry
     return documentFileStorage.restoreVersion(versionId, aclIdentity, keepsAccessListOnRestore(versionId));
   }
 
   /**
-   * Decides whether a version restore keeps the document's current access
-   * list: for every document of a space (US14), since the version's list is
-   * the one the document held when the version was taken, which may name its
-   * creator, or lack the entries the space gave it since, or hold an entry
-   * outside the space removed since. Kept when it cannot be decided.
+   * Decides whether a version restore whose access list cannot be put back is
+   * recorded for the retry: for every document of a space (US14), since the
+   * version's list is the one the document held when the version was taken,
+   * which may name its creator, or lack the entries the space gave it since,
+   * or hold an entry outside the space removed since. Recorded when it cannot
+   * be decided.
    *
    * @param documentId a document's identifier, or one of its versions'
    */
