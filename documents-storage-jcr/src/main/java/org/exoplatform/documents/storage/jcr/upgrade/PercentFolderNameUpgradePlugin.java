@@ -40,6 +40,8 @@ import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.TrashStorageImpl;
 import org.exoplatform.documents.storage.jcr.model.PercentFolderNameReport;
+import org.exoplatform.documents.storage.jcr.model.TrashHome;
+import org.exoplatform.documents.storage.jcr.model.TrashedItem;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.JCRSQLUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeNameUtil;
@@ -107,7 +109,13 @@ import org.exoplatform.services.log.Log;
  * starts with the folder's and a separator). The pass is once per run, in one
  * save, and gives such a folder the title {@code %} when it has none, so that
  * restoring it does not bring back a folder named {@code %},
- * nor shows it under its node name.
+ * nor shows it under its node name. A trashed folder whose parent already holds a
+ * node named {@code %25} keeps its restore path, as a folder of the trees keeps
+ * its name, and is logged.
+ * <p>
+ * Known limit: a folder named {@code %} held by a trashed folder is not renamed,
+ * the search running under the two trees only; it comes back under its name
+ * with the folder that holds it.
  * <p>
  * The WebDAV path mappings: {@link WebDavPathMappingUpdaterAction} refreshes
  * the moved folder's own mapping during the save, and {@link WebDavMappingsMover}
@@ -191,7 +199,7 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
     PercentFolderNameReport report = upgrade();
     LOG.info("Folders named '%': {}", report);
     if (report.getFailed() > 0) {
-      throw new UpgradePluginException("Some folders named '%%' were not renamed. They are retried at the next start, whatever the product version. Report: %s".formatted(report));
+      throw new UpgradePluginException("Some steps of the upgrade of the folders named '%%' failed. They are retried at the next start, whatever the product version. Report: %s".formatted(report));
     }
   }
 
@@ -223,15 +231,25 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
    */
   private void upgradeTrashedPercentFolders(TrashHome trash, PercentFolderNameReport report) {
     Session session = null;
+    Session foldersSession = null;
     try {
       String workspace = defaultWorkspaceName();
       session = openSession(trash.workspace() == null ? workspace : trash.workspace());
+      foldersSession = trash.isIn(workspace) ? session : openSession(workspace);
       List<TrashedItem> items = trashedItems(session, trash, workspace);
       Map<String, String> renamed = new TreeMap<>(LONGEST_FIRST);
       for (TrashedItem item : items) {
         if (isRestoredAsPercentFolder(item)) {
-          renamed.put(item.restorePath(),
-                      StringUtils.substringBeforeLast(item.restorePath(), "/") + "/" + NodeNameUtil.appNodeName(PERCENT_NAME));
+          String newRestorePath = StringUtils.substringBeforeLast(item.restorePath(), "/") + "/"
+              + NodeNameUtil.appNodeName(PERCENT_NAME);
+          if (foldersSession.itemExists(newRestorePath)) {
+            report.folderKeptUnderItsName();
+            LOG.warn("The trashed folder restored to {} keeps its restore path: its parent already holds a node named '{}'. Rename one of them",
+                     item.restorePath(),
+                     NodeNameUtil.appNodeName(PERCENT_NAME));
+            continue;
+          }
+          renamed.put(item.restorePath(), newRestorePath);
           giveTitleIfMissing(item.node());
         }
       }
@@ -244,6 +262,9 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
                NodeNameUtil.appNodeName(PERCENT_NAME),
                e);
     } finally {
+      if (foldersSession != null && foldersSession != session) {
+        foldersSession.logout();
+      }
       if (session != null) {
         session.logout();
       }
@@ -469,25 +490,6 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       webDavPathMappingStorage = ExoContainerContext.getService(WebDavPathMappingStorage.class);
     }
     return webDavPathMappingStorage;
-  }
-
-  /**
-   * @param path the path of the trash home node
-   * @param workspace the workspace of the trash home node, null for the default
-   *          workspace
-   */
-  private record TrashHome(String path, String workspace) {
-
-    /**
-     * @param folderWorkspace the workspace of the folders
-     * @return true when the trash is in the workspace of the folders
-     */
-    boolean isIn(String folderWorkspace) {
-      return workspace == null || workspace.equals(folderWorkspace);
-    }
-  }
-
-  private record TrashedItem(Node node, String restorePath) {
   }
 
 }

@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,19 +49,25 @@ class ActionThreadImportNodeNameTest {
   @Test
   void aFolderOfTheArchiveIsStoredUnderTheNodeNameTheAppGives() throws Exception {
     Node parent = mock(Node.class);
+    Node folder = mock(Node.class);
+    when(parent.addNode("%25", "nt:folder")).thenReturn(folder);
 
     importEntries(parent, write("%/inside.txt"));
 
     assertAddedUnderTheAppsNodeName(parent, "nt:folder");
+    verify(folder).setProperty("exo:title", "%");
   }
 
   @Test
   void aFileOfTheArchiveIsStoredUnderTheNodeNameTheAppGives() throws Exception {
     Node parent = mock(Node.class);
+    Node file = mock(Node.class);
+    when(parent.addNode("%25", "nt:file")).thenReturn(file);
 
     importEntries(parent, write("%"));
 
     assertAddedUnderTheAppsNodeName(parent, "nt:file");
+    verify(file).setProperty("exo:title", "%");
   }
 
   private void importEntries(Node parent, String... entries) throws Exception {

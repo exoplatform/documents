@@ -67,9 +67,10 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 
 /**
- * The upgrade that stores the folders named {@code %} under the node name the
- * Documents app gives them, run on a real repository with its search index.
- * The search the plugin runs is the repository's own: the node name, the trees
+ * The upgrade that stores the folders named {@code %} as {@code %25}, as folder
+ * creation does, run on the in-memory repository with its search index that
+ * the access-list tests start ({@link JcrAclTestContainer}). The search the
+ * plugin runs is the repository's own: the node name, the trees
  * it is looked for in and the nodes that are not folders are checked by what
  * the engine answers. The WebDAV path mappings are an in-memory stand-in for
  * the Elasticsearch index ({@link InMemoryWebDavMappings}).
@@ -89,6 +90,11 @@ class PercentFolderNameUpgradePluginTest {
   private Node                           spaces;
 
   private final List<String>             createdRoots  = new ArrayList<>();
+
+  /**
+   * The sessions {@link #recordingSaves} handed out and nobody closed
+   */
+  private final AtomicInteger            unclosed      = new AtomicInteger();
 
   private String                         tag;
 
@@ -187,6 +193,7 @@ class PercentFolderNameUpgradePluginTest {
     PercentFolderNameReport report = plugin().upgrade();
 
     assertEquals(2, report.getRenamed());
+    assertEquals(0, report.getFailed());
     assertTrue(session.itemExists(drive.getPath() + "/%25/%25/deep"));
     assertEquals(0, countPercentNamed());
   }
@@ -478,6 +485,33 @@ class PercentFolderNameUpgradePluginTest {
   }
 
   @Test
+  void aTrashedPercentFolderWhoseParentHoldsThePercentEscapedNameKeepsItsRestorePath() throws Exception {
+    Node crowded = drive(users);
+    folder(crowded, "%25");
+    Node free = drive(users);
+    session.save();
+    Node kept = trashedFolder(tag + "kept", crowded.getPath() + "/%");
+    Node below = trashedFile(tag + "below", crowded.getPath() + "/%/a.docx");
+    Node given = trashedFolder(tag + "given", free.getPath() + "/%");
+    session.save();
+    PercentFolderNameUpgradePlugin plugin = plugin();
+    PercentFolderNameReport[] report = new PercentFolderNameReport[1];
+
+    List<ILoggingEvent> warnings = warningsLogged(() -> report[0] = plugin.upgrade());
+
+    assertEquals(0, report[0].getFailed());
+    assertEquals(1, report[0].getKeptUnderTheirName());
+    assertEquals(1, report[0].getRestorePathsUpdated());
+    assertEquals(crowded.getPath() + "/%", restorePath(kept));
+    assertEquals(crowded.getPath() + "/%/a.docx", restorePath(below));
+    assertFalse(kept.hasProperty("exo:title"), "a folder that keeps its restore path is not given the title");
+    assertEquals(free.getPath() + "/%25", restorePath(given));
+    assertEquals("%", given.getProperty("exo:title").getString());
+    assertEquals(1, warnings.stream().filter(event -> event.getFormattedMessage().contains("keeps its restore path")).count());
+    assertDoesNotThrow(() -> plugin.processUpgrade("1", "2"));
+  }
+
+  @Test
   void theRestorePathOfEveryOtherTrashedItemIsLeftAsItIs() throws Exception {
     Node drive = drive(users);
     session.save();
@@ -749,25 +783,35 @@ class PercentFolderNameUpgradePluginTest {
     Node drive = drive(users);
     folder(drive, "%");
     Node otherDrive = drive(users);
+    Node crowded = drive(users);
+    folder(crowded, "%25");
     session.save();
     Node below = trashedFile(tag + "below", drive.getPath() + "/%/a.docx");
     Node percent = trashedFolder(tag + "percent", otherDrive.getPath() + "/%");
+    Node kept = trashedFolder(tag + "kept", crowded.getPath() + "/%");
     session.save();
     List<String> savedBy = new ArrayList<>();
     AtomicInteger opened = new AtomicInteger();
-    RepositoryService service = repositoryWithTrashWorkspace("trash-workspace", savedBy, opened);
+    AtomicInteger foldersOpened = new AtomicInteger();
+    RepositoryService service = repositoryWithTrashWorkspace("trash-workspace", savedBy, opened, foldersOpened);
 
     PercentFolderNameReport report = newPlugin(null, trashStorage("/Trash", "trash-workspace"), service).upgrade();
 
     assertEquals(0, report.getFailed());
     assertEquals(1, report.getRenamed());
+    assertEquals(1, report.getKeptUnderTheirName());
     assertEquals(2, report.getRestorePathsUpdated());
     assertEquals(drive.getPath() + "/%25/a.docx", restorePath(below));
     assertEquals(otherDrive.getPath() + "/%25", restorePath(percent));
+    assertEquals(crowded.getPath() + "/%", restorePath(kept), "the node named '%25' is looked for in the workspace of the folders");
     assertTrue(session.itemExists(drive.getPath() + "/%25"));
     assertEquals(4,
                  opened.get(),
                  "the trash workspace is opened once for the trashed folders, twice for the folders under /Users and once under /Groups/spaces");
+    assertEquals(4,
+                 foldersOpened.get(),
+                 "the workspace of the folders is opened once for the trashed folders, and once per chunk");
+    assertEquals(0, unclosed.get(), "every session the run opened is closed");
     assertEquals(List.of("trash", "trash", "folders"),
                  savedBy,
                  "the trashed folders, then the restore paths of the rename, then the folder");
@@ -905,13 +949,25 @@ class PercentFolderNameUpgradePluginTest {
   private RepositoryService repositoryWithTrashWorkspace(String trashWorkspace,
                                                          List<String> savedBy,
                                                          AtomicInteger opened) throws Exception {
+    return repositoryWithTrashWorkspace(trashWorkspace, savedBy, opened, new AtomicInteger());
+  }
+
+  /**
+   * As above, and counts the sessions opened on the workspace of the folders
+   */
+  private RepositoryService repositoryWithTrashWorkspace(String trashWorkspace,
+                                                         List<String> savedBy,
+                                                         AtomicInteger opened,
+                                                         AtomicInteger foldersOpened) throws Exception {
     ManageableRepository delegating = mock(ManageableRepository.class, delegatesTo(repository));
     doAnswer(invocation -> {
       opened.incrementAndGet();
       return recordingSaves(repository.getSystemSession(workspace()), "trash", savedBy);
     }).when(delegating).getSystemSession(trashWorkspace);
-    doAnswer(invocation -> recordingSaves(repository.getSystemSession(workspace()), "folders", savedBy)).when(delegating)
-                                                                                                         .getSystemSession(workspace());
+    doAnswer(invocation -> {
+      foldersOpened.incrementAndGet();
+      return recordingSaves(repository.getSystemSession(workspace()), "folders", savedBy);
+    }).when(delegating).getSystemSession(workspace());
     RepositoryService service = mock(RepositoryService.class);
     when(service.getDefaultRepository()).thenReturn(delegating);
     return service;
@@ -919,11 +975,17 @@ class PercentFolderNameUpgradePluginTest {
 
   private Session recordingSaves(Session real, String name, List<String> savedBy) throws Exception {
     Session recording = mock(Session.class, delegatesTo(real));
+    unclosed.incrementAndGet();
     doAnswer(invocation -> {
       savedBy.add(name);
       real.save();
       return null;
     }).when(recording).save();
+    doAnswer(invocation -> {
+      unclosed.decrementAndGet();
+      real.logout();
+      return null;
+    }).when(recording).logout();
     return recording;
   }
 
