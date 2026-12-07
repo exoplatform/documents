@@ -199,6 +199,7 @@ class DocumentTextExtractorTikaTypesTest {
                          + "      Svgcreator Doe Svgsubject\n   Svgtext hello vector\n\n"),
         Arguments.of("visio", vnd + "visio", "sample.vsd", Status.EXTRACTED, Status.EXTRACTED,
                      "My\n\nfirst test\n\nwith visio\n\n"),
+        // unreadable: tika-config.xml lists xlsb under OfficeParser, which does not read an Office XML package
         Arguments.of("xlsb", vnd + "ms-excel.sheet.binary.macroenabled.12", "sample.xlsb", Status.UNREADABLE,
                      Status.UNREADABLE, null),
         Arguments.of("xltx", vnd + "openxmlformats-officedocument.spreadsheetml.template", "sample.xltx",
