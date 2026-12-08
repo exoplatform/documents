@@ -20,11 +20,14 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.Arrays;
@@ -39,17 +42,22 @@ import javax.jcr.observation.Event;
 import javax.jcr.observation.EventIterator;
 import javax.jcr.observation.ObservationManager;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.arrival.DocumentArrivalHandler;
+import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.impl.core.observation.EventImpl;
 import org.exoplatform.services.jcr.observation.ExtendedEvent;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityConstants;
 
 import jakarta.annotation.PostConstruct;
 
@@ -63,6 +71,9 @@ class DocumentMoveListenerTest {
 
   private static final String    DESTINATION = "/Groups/spaces/team/Documents/folder";
 
+  /** john's identity as the platform builds it from his id */
+  private static final Identity  JOHN        = new Identity("john");
+
   private TrashStorage           trashStorage;
 
   private DocumentArrivalHandler arrivalHandler;
@@ -72,6 +83,8 @@ class DocumentMoveListenerTest {
   private ObservationManager     observationManager;
 
   private DocumentMoveListener   listener;
+
+  private UserACL                userACL;
 
   @BeforeEach
   void setUp() throws Exception {
@@ -91,8 +104,16 @@ class DocumentMoveListenerTest {
     when(session.getWorkspace()).thenReturn(workspace);
     when(workspace.getObservationManager()).thenReturn(observationManager);
     when(trashStorage.getTrashHomePath()).thenReturn(TRASH_HOME);
-    listener = new DocumentMoveListener(trashStorage, arrivalHandler, repositoryService);
+    userACL = mock(UserACL.class);
+    when(userACL.getUserIdentity("john")).thenReturn(JOHN);
+    listener = new DocumentMoveListener(trashStorage, arrivalHandler, repositoryService, userACL);
     listener.init();
+    ConversationState.setCurrent(null);
+  }
+
+  @AfterEach
+  void tearDown() {
+    ConversationState.setCurrent(null);
   }
 
   /**
@@ -122,7 +143,7 @@ class DocumentMoveListenerTest {
       listener.onEvent(events(move(SOURCE, DESTINATION)));
 
       verify(trashStorage).updateRestorePath(SOURCE, DESTINATION);
-      verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION);
+      verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION, JOHN);
       setUp();
     }
   }
@@ -137,7 +158,7 @@ class DocumentMoveListenerTest {
     listener.onEvent(events(move(SOURCE + "/report.docx", DESTINATION + "/report.docx")));
 
     verify(trashStorage, never()).updateRestorePath(anyString(), anyString());
-    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE + "/report.docx", DESTINATION + "/report.docx");
+    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE + "/report.docx", DESTINATION + "/report.docx", JOHN);
   }
 
   /**
@@ -151,7 +172,7 @@ class DocumentMoveListenerTest {
 
     verify(session, never()).getItem(anyString());
     verify(trashStorage, never()).updateRestorePath(anyString(), anyString());
-    verify(arrivalHandler).handleMove(WORKSPACE, TRASH_HOME + "/folder", DESTINATION);
+    verify(arrivalHandler).handleMove(WORKSPACE, TRASH_HOME + "/folder", DESTINATION, JOHN);
   }
 
   /**
@@ -170,8 +191,8 @@ class DocumentMoveListenerTest {
 
     verify(session, never()).getItem(anyString());
     verify(trashStorage, never()).updateRestorePath(any(), any());
-    verify(arrivalHandler, never()).handleMove(any(), isNull(), any());
-    verify(arrivalHandler, never()).handleMove(any(), anyString(), any());
+    verify(arrivalHandler, never()).handleMove(any(), isNull(), any(), any());
+    verify(arrivalHandler, never()).handleMove(any(), anyString(), any(), any());
   }
 
   /**
@@ -184,14 +205,102 @@ class DocumentMoveListenerTest {
     movedNode(DESTINATION, "nt:folder");
     movedNode("/Groups/spaces/team/Documents/other", "nt:folder");
     doThrow(new RepositoryException("down")).when(trashStorage).updateRestorePath(SOURCE, DESTINATION);
-    doThrow(new IllegalStateException("down")).when(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION);
+    doThrow(new IllegalStateException("down")).when(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION, JOHN);
 
     assertDoesNotThrow(() -> listener.onEvent(events(move(SOURCE, DESTINATION),
                                                      move(SOURCE + "2", "/Groups/spaces/team/Documents/other"))));
 
-    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION);
+    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION, JOHN);
     verify(trashStorage).updateRestorePath(SOURCE + "2", "/Groups/spaces/team/Documents/other");
-    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE + "2", "/Groups/spaces/team/Documents/other");
+    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE + "2", "/Groups/spaces/team/Documents/other", JOHN);
+  }
+
+  /**
+   * A move saved through a user's session, on a thread whose identity is
+   * that user's, the request's: the move is that identity's, with the
+   * memberships the request runs with, nothing built. Mutant: the thread's
+   * identity ignored (the identity built again).
+   */
+  @Test
+  void aUsersMoveIsTheirsThroughTheThreadsIdentity() throws Exception {
+    Identity requestIdentity = new Identity("john");
+    ConversationState.setCurrent(new ConversationState(requestIdentity));
+
+    listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", "john")));
+
+    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), same(requestIdentity));
+    verifyNoInteractions(userACL);
+  }
+
+  /**
+   * A move saved through a user's session on a thread whose identity is
+   * another's, or none, as a bulk move on a pool thread: the move is the
+   * session's user's, their identity built from their id. Mutant: the
+   * thread's identity taken whoever it names.
+   */
+  @Test
+  void aUsersMoveOnAThreadOfAnotherIsTheirsBuiltFromTheirId() throws Exception {
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", "john")));
+
+    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, TRASH_HOME + "/folder", JOHN);
+  }
+
+  /**
+   * A move saved through a system session, on a thread whose identity is a
+   * user's (a service's move made on that user's request): the move is that
+   * user's. The repository gives a system session's event the system user,
+   * pinned by {@code DocumentMoveRepositoryTest}. Mutant: a system session's
+   * move read as nobody's.
+   */
+  @Test
+  void aSystemSessionMoveIsTheThreadsUsers() throws Exception {
+    Identity requestIdentity = new Identity("john");
+    ConversationState.setCurrent(new ConversationState(requestIdentity));
+
+    listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", IdentityConstants.SYSTEM)));
+
+    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), same(requestIdentity));
+  }
+
+  /**
+   * A move saved through a system session on a thread with no user, with an
+   * anonymous one or with the system's, and a move saved by an anonymous
+   * session: no user is identified (Q2), nothing built. Mutants: the
+   * thread's identity taken without checking it is a user's; an anonymous
+   * event user read as a user.
+   */
+  @Test
+  void aMoveWithNoUserIsNobodys() throws Exception {
+    for (Identity threadIdentity : new Identity[] { null,
+                                                    new Identity(IdentityConstants.ANONIM),
+                                                    new Identity(IdentityConstants.SYSTEM) }) {
+      for (String eventUser : new String[] { IdentityConstants.SYSTEM, IdentityConstants.ANONIM }) {
+        ConversationState.setCurrent(threadIdentity == null ? null : new ConversationState(threadIdentity));
+
+        listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", eventUser)));
+
+        verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), isNull());
+        verifyNoInteractions(userACL);
+        setUp();
+      }
+    }
+  }
+
+  /**
+   * A mover whose identity cannot be built is nobody: the move still goes to
+   * the arrival, whose nodes then keep their lists, and is not reported
+   * failed. Mutant: the failure not caught where the identity is built (the
+   * arrival never runs).
+   */
+  @Test
+  void aMoverWhoseIdentityCannotBeBuiltIsNobody() throws Exception {
+    when(userACL.getUserIdentity("john")).thenThrow(new IllegalStateException("organization down"));
+
+    assertDoesNotThrow(() -> listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder"))));
+
+    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), isNull());
   }
 
   private void movedNode(String path, String type) throws Exception {
@@ -203,7 +312,11 @@ class DocumentMoveListenerTest {
   }
 
   private static EventImpl move(String source, String destination) {
-    return new EventImpl(ExtendedEvent.NODE_MOVED, destination, "john", Map.of(ExtendedEvent.SRC_ABS_PATH, source));
+    return move(source, destination, "john");
+  }
+
+  private static EventImpl move(String source, String destination, String userId) {
+    return new EventImpl(ExtendedEvent.NODE_MOVED, destination, userId, Map.of(ExtendedEvent.SRC_ABS_PATH, source));
   }
 
   private static EventIterator events(Event... events) {

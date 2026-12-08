@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage.jcr.listener;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -36,6 +37,7 @@ import java.util.UUID;
 
 import javax.jcr.Node;
 import javax.jcr.Session;
+import javax.jcr.observation.EventListener;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -48,6 +50,7 @@ import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.JcrAclRepository;
 import org.exoplatform.documents.storage.jcr.TrashStorageImpl;
 import org.exoplatform.documents.storage.jcr.arrival.DocumentArrivalHandler;
+import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.cms.BasePath;
 import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
@@ -63,9 +66,12 @@ import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.jcr.impl.core.UserSessions;
+import org.exoplatform.services.jcr.observation.ExtendedEvent;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.Authenticator;
+import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
@@ -95,6 +101,12 @@ class DocumentMoveRepositoryTest {
   private static final Identity         JOHN              = new Identity("john",
                                                                          List.of(new MembershipEntry("/spaces/team", "member")));
 
+  /** Another user, who keeps a document of his own in a folder of john's */
+  private static final Identity         PAUL              = new Identity("paul");
+
+  /** Another space, whose members read paul's document */
+  private static final String           OTHER_SPACE       = "*:/spaces/other";
+
   private static final String[]         EVERY_RIGHT       = PermissionType.ALL;
 
   private static RepositoryService      repositoryService;
@@ -117,6 +129,9 @@ class DocumentMoveRepositoryTest {
 
   /** The moves the listener handed to the arrival, source and destination */
   private final List<List<String>>      moves             = new ArrayList<>();
+
+  /** The movers the listener handed to the arrival, one per move */
+  private final List<Identity>          movers            = new ArrayList<>();
 
   @BeforeAll
   static void setUpRepository() throws Exception {
@@ -185,9 +200,10 @@ class DocumentMoveRepositoryTest {
     trashStorage = new TrashStorageImpl(repositoryService, sessionProviderService, mock(ListenerService.class), trashParams());
     DocumentArrivalHandler handler = new DocumentArrivalHandler(trashStorage, repositoryService) {
       @Override
-      public void handleMove(String workspace, String sourcePath, String destinationPath) {
+      public void handleMove(String workspace, String sourcePath, String destinationPath, Identity mover) {
         moves.add(List.of(sourcePath, destinationPath));
-        super.handleMove(workspace, sourcePath, destinationPath);
+        movers.add(mover);
+        super.handleMove(workspace, sourcePath, destinationPath, mover);
       }
 
       @Override
@@ -205,12 +221,16 @@ class DocumentMoveRepositoryTest {
         return recorder;
       }
     };
-    listener = new DocumentMoveListener(trashStorage, handler, repositoryService);
+    UserACL userACL = mock(UserACL.class);
+    when(userACL.getUserIdentity("john")).thenReturn(JOHN);
+    listener = new DocumentMoveListener(trashStorage, handler, repositoryService, userACL);
     listener.init();
+    ConversationState.setCurrent(null);
   }
 
   @AfterEach
   void tearDown() throws Exception {
+    ConversationState.setCurrent(null);
     sharedSystemProvider.close();
     Session session = repository.getSystemSession(WORKSPACE);
     try {
@@ -290,6 +310,95 @@ class DocumentMoveRepositoryTest {
   }
 
   /**
+   * A folder its creator moves into a space with their own session, holding
+   * a document of another user's they cannot read: the move goes through,
+   * and the listener hands the arrival its mover, the session's user, whose
+   * identity is built from their id on a thread that names nobody. The
+   * folder and john's document, which he reads, take the space's entries;
+   * the other document keeps its list, its owner's entry gone, and takes
+   * none, so the space's members do not read it; the move keeps its owner,
+   * on which the read at its source rests. Mutants: the mover not passed
+   * (john's document takes nothing); every node merged (paul's document
+   * opens to the space).
+   */
+  @Test
+  void aFolderMovedByItsCreatorKeepsTheListOfADocumentTheyCannotRead() throws Exception {
+    String folder = root + "/Users/john/Private/project";
+    String[] ids = folderWithAnUnreadableDocument(folder);
+    Session johnSession = sessionOf(JOHN);
+    try {
+      assertDoesNotThrow(() -> johnSession.getWorkspace().move(folder, driveRoot + "/Documents/project"));
+    } finally {
+      johnSession.logout();
+    }
+
+    assertEquals(List.of(JOHN), movers);
+    assertMovedForAReader(ids);
+    assertEquals("paul", owner(ids[2]));
+  }
+
+  /**
+   * A folder moved into a space through a system session, on a thread whose
+   * identity is john's, as processes moves a request's attachments: the
+   * repository gives the move's event the system user, and the listener
+   * hands the arrival the thread's user instead, so the space's entries go
+   * only into what john reads. Mutant: a system session's move read as
+   * nobody's (john's document takes nothing).
+   */
+  @Test
+  void aFolderMovedThroughASystemSessionForAUserIsThatUsers() throws Exception {
+    String folder = root + "/Users/john/Private/project";
+    String[] ids = folderWithAnUnreadableDocument(folder);
+    List<String> eventUsers = new ArrayList<>();
+    EventListener eventUserReader = events -> {
+      while (events.hasNext()) {
+        eventUsers.add(events.nextEvent().getUserID());
+      }
+    };
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      system.getWorkspace().getObservationManager().addEventListener(eventUserReader, ExtendedEvent.NODE_MOVED, root, true, null, null, false);
+      ConversationState.setCurrent(new ConversationState(JOHN));
+      system.move(folder, driveRoot + "/Documents/project");
+      assertDoesNotThrow(system::save);
+    } finally {
+      ConversationState.setCurrent(null);
+      system.getWorkspace().getObservationManager().removeEventListener(eventUserReader);
+      system.logout();
+    }
+
+    assertEquals(List.of(IdentityConstants.SYSTEM), eventUsers);
+    assertEquals(List.of(JOHN), movers);
+    assertMovedForAReader(ids);
+  }
+
+  /**
+   * A folder moved into a space through a system session on a thread with no
+   * user: no user is identified (Q2), and every node carrying its own list
+   * keeps it without its owner's entries, the folder left to the
+   * administrators alone, john's document to the user it was shared with.
+   * Mutant: a system session's move with no user merged as before.
+   */
+  @Test
+  void aFolderMovedThroughASystemSessionWithNoUserKeepsEveryList() throws Exception {
+    String folder = root + "/Users/john/Private/project";
+    String[] ids = folderWithAnUnreadableDocument(folder);
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      system.move(folder, driveRoot + "/Documents/project");
+      assertDoesNotThrow(system::save);
+    } finally {
+      system.logout();
+    }
+
+    assertEquals(1, movers.size());
+    assertNull(movers.get(0));
+    assertEquals(Map.of("*:/platform/administrators", List.of(EVERY_RIGHT)), accessList(ids[0]));
+    assertEquals(Map.of("mary", List.of(PermissionType.READ)), accessList(ids[1]));
+    assertEquals(Map.of(OTHER_SPACE, List.of(PermissionType.READ)), accessList(ids[2]));
+  }
+
+  /**
    * A personal document trashed, then restored by the trash into a space's
    * folder (its restore path rewritten by a folder move, D-41): the restore
    * hands it the space's access, and the restore's own writes after its move,
@@ -357,8 +466,78 @@ class DocumentMoveRepositoryTest {
     verify(recorder, never()).record(any());
   }
 
-  private String document(String path, Map<String, String[]> list) throws Exception {
+  /**
+   * A folder of john's at a path, his alone, holding a document of his
+   * shared with mary and a document of paul's that another space's members
+   * read: paul could add it while the folder named him, then the folder was
+   * made john's alone, so john does not read paul's document, nor does its
+   * folder grant paul anything.
+   *
+   * @return the ids of the folder, john's document and paul's
+   */
+  private String[] folderWithAnUnreadableDocument(String folder) throws Exception {
+    String parentPath = folder.substring(0, folder.lastIndexOf('/'));
+    String name = folder.substring(folder.lastIndexOf('/') + 1);
     Session johnSession = sessionOf(JOHN);
+    String folderId;
+    try {
+      ExtendedNode project = (ExtendedNode) ((Node) johnSession.getItem(parentPath)).addNode(name, "nt:folder");
+      project.addMixin("exo:owneable");
+      project.addMixin("exo:privilegeable");
+      project.setPermissions(Map.of("john", EVERY_RIGHT, "paul", EVERY_RIGHT));
+      johnSession.save();
+      folderId = project.getIdentifier();
+    } finally {
+      johnSession.logout();
+    }
+    String johnsId = document(folder + "/plan.txt", Map.of("john", EVERY_RIGHT, "mary", new String[] { PermissionType.READ }));
+    String paulsId = document(folder + "/secret.txt",
+                              Map.of("paul", EVERY_RIGHT, OTHER_SPACE, new String[] { PermissionType.READ }),
+                              PAUL);
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      ((ExtendedNode) system.getItem(folder)).setPermissions(Map.of("john", EVERY_RIGHT));
+      system.save();
+    } finally {
+      system.logout();
+    }
+    return new String[] { folderId, johnsId, paulsId };
+  }
+
+  /**
+   * Asserts the lists a move by john left: the folder and john's document,
+   * which he reads, take the space's entries, his own gone; paul's keeps its
+   * list, his entry gone since the folder no longer grants it, and takes
+   * nothing.
+   */
+  private void assertMovedForAReader(String[] ids) throws Exception {
+    Map<String, List<String>> folderList = accessList(ids[0]);
+    assertFalse(folderList.containsKey("john"), folderList.toString());
+    assertTrue(folderList.get("*:/spaces/team").containsAll(List.of(EVERY_RIGHT)), folderList.toString());
+    Map<String, List<String>> johns = accessList(ids[1]);
+    assertFalse(johns.containsKey("john"), johns.toString());
+    assertEquals(List.of(PermissionType.READ), johns.get("mary"));
+    assertTrue(johns.get("*:/spaces/team").containsAll(List.of(EVERY_RIGHT)), johns.toString());
+    assertEquals(Map.of(OTHER_SPACE, List.of(PermissionType.READ)), accessList(ids[2]));
+    verify(recorder, never()).record(any());
+  }
+
+  private String owner(String id) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      ExtendedNode node = (ExtendedNode) ((org.exoplatform.services.jcr.core.ExtendedSession) session).getNodeByIdentifier(id);
+      return node.getACL().getOwner();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private String document(String path, Map<String, String[]> list) throws Exception {
+    return document(path, list, JOHN);
+  }
+
+  private String document(String path, Map<String, String[]> list, Identity creator) throws Exception {
+    Session johnSession = sessionOf(creator);
     Session system = repository.getSystemSession(WORKSPACE);
     try {
       String parentPath = path.substring(0, path.lastIndexOf('/'));
@@ -378,7 +557,7 @@ class DocumentMoveRepositoryTest {
       file.addMixin("exo:privilegeable");
       ((ExtendedNode) file).setPermissions(list);
       johnSession.save();
-      assertEquals("john", ((ExtendedNode) file).getACL().getOwner());
+      assertEquals(creator.getUserId(), ((ExtendedNode) file).getACL().getOwner());
       return ((ExtendedNode) file).getIdentifier();
     } finally {
       johnSession.logout();

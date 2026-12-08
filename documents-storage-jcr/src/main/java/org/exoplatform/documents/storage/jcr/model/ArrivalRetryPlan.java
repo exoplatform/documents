@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryPlanKind;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
 
 /**
@@ -40,6 +41,10 @@ import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
  * @param testFolderId the folder whose entries the current-list test merges:
  *          the one the last arrival or restore record names; null for the
  *          folder the node is stored in
+ * @param testOrigin who brought the node and the path it came from, for the
+ *          current-list test's merge, when the last arrival or restore
+ *          record is an arrival's: the merge then needs that user's reading
+ *          of the node at that path; null for a restore's
  * @param versionRestoresOnly true when every record is a version restore's
  */
 public record ArrivalRetryPlan(ArrivalRetryPlanKind kind,
@@ -47,5 +52,6 @@ public record ArrivalRetryPlan(ArrivalRetryPlanKind kind,
                                List<NodeArrivalStep> steps,
                                Map<String, List<String>> expectedList,
                                String testFolderId,
+                               ArrivalOrigin testOrigin,
                                boolean versionRestoresOnly) {
 }

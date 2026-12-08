@@ -53,6 +53,7 @@ import org.exoplatform.documents.webdav.model.WebDavItemProperty;
 import org.exoplatform.documents.webdav.model.WebDavLockResponse;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
@@ -395,7 +396,9 @@ public class WebdavWriteCommandHandler {
     } finally {
       systemProvider.close();
     }
-    if (!handleCopyArrival(workspace.getName(), sourcePath, targetJcrPath, copyId, !replaced, namesWritten)) {
+    // the identity the copy ran under: the arrival merges the space's entries only into what it could read
+    ArrivalOrigin origin = ArrivalOrigin.of(((SessionImpl) session).getUserState().getIdentity(), workspace.getName(), sourcePath);
+    if (!handleCopyArrival(workspace.getName(), origin, targetJcrPath, copyId, !replaced, namesWritten)) {
       throw new WebDavException(HttpStatus.SC_INTERNAL_SERVER_ERROR, COPY_ARRIVAL_FAILED);
     }
     if (!namesWritten) {
@@ -444,13 +447,17 @@ public class WebdavWriteCommandHandler {
    * session; one made over an existing file, which the Overwrite step sent to
    * the trash, is kept, so the user keeps a file, its failed nodes keeping
    * their creator's entry and recorded for the retry, as a copy whose
-   * deletion fails is.
+   * deletion fails is. Each node takes the space's entries only when its
+   * copier could read it at its source, the others keeping their lists
+   * without their owner's entries.
    *
+   * @param origin the copier and the source's workspace and path, which the
+   *          records of a failure keep for the retry
    * @return false when the arrival failed or could not be decided; a copy
    *         whose names could not be written fails the COPY on its own
    */
   private boolean handleCopyArrival(String workspace,
-                                    String sourcePath,
+                                    ArrivalOrigin origin,
                                     String copyPath,
                                     String copyId,
                                     boolean deletable,
@@ -463,6 +470,7 @@ public class WebdavWriteCommandHandler {
       }
       deletableNow = false;
     }
+    String sourcePath = origin.path();
     String drive = getDocumentSpaceGuard().getDriveRootOf(copyPath);
     if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
       return true;
@@ -481,7 +489,7 @@ public class WebdavWriteCommandHandler {
       if (deletableNow && deleteCopy(workspace, copyId)) {
         LOG.error("Copy {} deleted: whether it arrives in a space could not be read", copyId);
       } else {
-        getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null));
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null, origin));
       }
       return false;
     } finally {
@@ -490,7 +498,7 @@ public class WebdavWriteCommandHandler {
     if (space == null) {
       return true;
     }
-    ArrivalOutcome outcome = getDocumentArrival().arrive(workspace, copyId, space);
+    ArrivalOutcome outcome = getDocumentArrival().arrive(workspace, copyId, space, origin);
     if (outcome.isComplete()) {
       return true;
     }
@@ -507,7 +515,7 @@ public class WebdavWriteCommandHandler {
                 outcome.getRemovals());
     } else {
       LOG.error("Copy {}, whose arrival failed on nodes {}, keeps what the arrival left", copyId, outcome.getFailedNodeIds());
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null));
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null, origin));
     }
     return false;
   }

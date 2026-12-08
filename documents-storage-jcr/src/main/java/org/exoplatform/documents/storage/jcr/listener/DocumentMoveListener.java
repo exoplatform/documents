@@ -30,6 +30,7 @@ import org.springframework.stereotype.Component;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.arrival.DocumentArrivalHandler;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
@@ -37,6 +38,9 @@ import org.exoplatform.services.jcr.impl.core.observation.EventImpl;
 import org.exoplatform.services.jcr.observation.ExtendedEvent;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityConstants;
 
 import jakarta.annotation.PostConstruct;
 
@@ -56,7 +60,12 @@ import jakarta.annotation.PostConstruct;
  * trashed and quarantined nodes taken from below it
  * ({@link TrashStorage#updateRestorePath}).</li>
  * <li>A node reaching a space's drive from outside it is handed the space's
- * access ({@link DocumentArrivalHandler#handleMove}).</li>
+ * access ({@link DocumentArrivalHandler#handleMove}), for the user who moved
+ * it: the user of the session that saved the move, through the thread's
+ * identity when it names them, else built from their id, as for a bulk move
+ * a pool thread makes with the user's session; for a system session, the
+ * thread's user, as for a move a service makes on a user's request; no
+ * identified user otherwise, an anonymous one included.</li>
  * </ul>
  */
 @Component
@@ -70,14 +79,18 @@ public class DocumentMoveListener implements EventListener {
 
   private final RepositoryService      repositoryService;
 
+  private final UserACL                userACL;
+
   private String                       workspace;
 
   public DocumentMoveListener(TrashStorage trashStorage,
                               DocumentArrivalHandler arrivalHandler,
-                              RepositoryService repositoryService) {
+                              RepositoryService repositoryService,
+                              UserACL userACL) {
     this.trashStorage = trashStorage;
     this.arrivalHandler = arrivalHandler;
     this.repositoryService = repositoryService;
+    this.userACL = userACL;
   }
 
   /**
@@ -115,7 +128,7 @@ public class DocumentMoveListener implements EventListener {
       }
       updateRestorePaths(sourcePath, destinationPath);
       try {
-        arrivalHandler.handleMove(workspace, sourcePath, destinationPath);
+        arrivalHandler.handleMove(workspace, sourcePath, destinationPath, getMover(event));
       } catch (RuntimeException e) {
         LOG.error("The move from {} to {} could not be handled as an arrival in a space", sourcePath, destinationPath, e);
       }
@@ -146,6 +159,33 @@ public class DocumentMoveListener implements EventListener {
   }
 
   /**
+   * @return who made a move: the user of the session that saved it, through
+   *         the thread's identity when it names them, else built from their
+   *         id; for a system session, the thread's user; null for no user, an
+   *         anonymous one, or an identity that cannot be built
+   */
+  private Identity getMover(Event event) {
+    String userId = event.getUserID();
+    ConversationState state = ConversationState.getCurrent();
+    Identity current = state == null ? null : state.getIdentity();
+    if (IdentityConstants.SYSTEM.equals(userId)) {
+      return current != null && isUser(current.getUserId()) ? current : null;
+    }
+    if (!isUser(userId)) {
+      return null;
+    }
+    if (current != null && userId.equals(current.getUserId())) {
+      return current;
+    }
+    try {
+      return userACL.getUserIdentity(userId);
+    } catch (RuntimeException e) {
+      LOG.warn("The identity of user {}, who made a move, could not be built: it is handled for no identified user", userId, e);
+      return null;
+    }
+  }
+
+  /**
    * @return the moved node's path before the move, null for an event that
    *         carries none, a reorder among them
    */
@@ -160,6 +200,10 @@ public class DocumentMoveListener implements EventListener {
       LOG.warn("A move could not be followed: its source path could not be read", e);
       return null;
     }
+  }
+
+  private static boolean isUser(String userId) {
+    return userId != null && !IdentityConstants.SYSTEM.equals(userId) && !IdentityConstants.ANONIM.equals(userId);
   }
 
   private static boolean isAtOrBelow(String path, String root) {
