@@ -50,7 +50,7 @@
             <div
               v-if="maxReached"
               id="recycleBinRetentionMaxWarning"
-              class="text-caption warning--text text-end pt-1"
+              class="text-caption error-color text-start pt-1"
               role="status">
               {{ $t('recycleBin.configure.retention.max', {0: maxDays}) }}
             </div>
