@@ -74,6 +74,7 @@ import org.exoplatform.documents.webdav.model.WebDavItemProperty;
 import org.exoplatform.documents.webdav.model.constant.PropertyConstants;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
@@ -90,6 +91,7 @@ import org.exoplatform.services.jcr.impl.core.NodeImpl;
 import org.exoplatform.services.jcr.impl.core.SessionImpl;
 import org.exoplatform.services.jcr.impl.core.WorkspaceImpl;
 import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.space.model.Space;
 
 import lombok.SneakyThrows;
@@ -126,6 +128,12 @@ public class WebdavWriteCommandHandlerTest {
 
   /** The drive of the space a copy lands in, the copy's source lying outside it */
   private static final String       COPY_DRIVE         = "/jcr-drive";
+
+  /** The identity the WebDAV session copies under */
+  private static final Identity     COPIER             = new Identity("john");
+
+  /** Who copies and from where, as the arrival and its records take it */
+  private static final ArrivalOrigin COPY_ORIGIN       = ArrivalOrigin.of(COPIER, "collaboration", SOURCE_JCR_PATH);
 
   private static final String       EXO_SORTABLE       = "exo:sortable";
 
@@ -1143,9 +1151,11 @@ public class WebdavWriteCommandHandlerTest {
   /**
    * A COPY into a space's drive from outside it writes the copy's name, title
    * and mapping through a system session, the copy keeping its source's
-   * lists, then runs the arrival on it; nothing is written in the user's
-   * session. Mutants: the names written in the user's session, the arrival
-   * dropped, the arrival before the names.
+   * lists, then runs the arrival on it, for the identity the WebDAV session
+   * copied under, from the source's workspace and path; nothing is written
+   * in the user's session. Mutants: the names written in the user's session,
+   * the arrival dropped, the arrival before the names, the origin built
+   * without the session's identity or with the copy's path.
    */
   @Test
   @SneakyThrows
@@ -1162,7 +1172,7 @@ public class WebdavWriteCommandHandlerTest {
     inOrder.verify(copyNode).setProperty(EXO_TITLE, VISIBLE_NAME);
     inOrder.verify(pathCommandHandler).saveMapping(copySystemSession, WEBDAV_FILE_PATH, VISIBLE_NAME, copyNode);
     inOrder.verify(copySystemSession).save();
-    inOrder.verify(copyArrival).arrive("collaboration", "copyId", space);
+    inOrder.verify(copyArrival).arrive("collaboration", "copyId", space, COPY_ORIGIN);
     verify(copyNode).setProperty(EXO_NAME, TECHNICAL_NAME);
     verify(node, never()).setProperty(eq(EXO_TITLE), anyString());
     verify(session, never()).save();
@@ -1223,7 +1233,7 @@ public class WebdavWriteCommandHandlerTest {
 
     assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false));
 
-    verify(recorder).record(ArrivalFailureRecord.arrival("copyId", "collaboration", COPY_DRIVE, "folderId", null));
+    verify(recorder).record(ArrivalFailureRecord.arrival("copyId", "collaboration", COPY_DRIVE, "folderId", null, COPY_ORIGIN));
   }
 
   /**
@@ -1246,7 +1256,7 @@ public class WebdavWriteCommandHandlerTest {
 
     verify(copySystemSession).refresh(false);
     verify(copyNode).remove();
-    verify(copyArrival, never()).arrive(any(), any(), any());
+    verify(copyArrival, never()).arrive(any(), any(), any(), any());
   }
 
   /**
@@ -1268,7 +1278,7 @@ public class WebdavWriteCommandHandlerTest {
     assertEquals("The copy's name could not be written", exception.getMessage());
 
     verify(copySystemSession).refresh(false);
-    verify(copyArrival).arrive("collaboration", "copyId", space);
+    verify(copyArrival).arrive("collaboration", "copyId", space, COPY_ORIGIN);
     verify(copyNode, never()).remove();
   }
 
@@ -1290,7 +1300,7 @@ public class WebdavWriteCommandHandlerTest {
 
     assertEquals("The copy's name could not be written", exception.getMessage());
 
-    verify(copyArrival).arrive("collaboration", "copyId", space);
+    verify(copyArrival).arrive("collaboration", "copyId", space, COPY_ORIGIN);
   }
 
   /**
@@ -1310,7 +1320,7 @@ public class WebdavWriteCommandHandlerTest {
     handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false);
 
     verify(copyArrival, never()).getArrivalSpace(any(), any());
-    verify(copyArrival, never()).arrive(any(), any(), any());
+    verify(copyArrival, never()).arrive(any(), any(), any(), any());
   }
 
   /**
@@ -1343,7 +1353,7 @@ public class WebdavWriteCommandHandlerTest {
     assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, true));
 
     verify(copyNode, never()).remove();
-    verify(recorder).record(ArrivalFailureRecord.arrival("copyId", "collaboration", COPY_DRIVE, "folderId", null));
+    verify(recorder).record(ArrivalFailureRecord.arrival("copyId", "collaboration", COPY_DRIVE, "folderId", null, COPY_ORIGIN));
   }
 
   /**
@@ -1364,7 +1374,7 @@ public class WebdavWriteCommandHandlerTest {
 
     handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false);
 
-    verify(copyArrival).arrive("collaboration", "copyId", space);
+    verify(copyArrival).arrive("collaboration", "copyId", space, COPY_ORIGIN);
   }
 
   /**
@@ -1393,7 +1403,7 @@ public class WebdavWriteCommandHandlerTest {
 
     handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false);
 
-    verify(copyArrival).arrive("collaboration", "copyId", space);
+    verify(copyArrival).arrive("collaboration", "copyId", space, COPY_ORIGIN);
   }
 
   /**
@@ -1448,7 +1458,7 @@ public class WebdavWriteCommandHandlerTest {
     WebDavException exception = assertStatus(500, () -> handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false));
 
     assertEquals("The copy was made but could not be read", exception.getMessage());
-    verify(copyArrival, never()).arrive(any(), any(), any());
+    verify(copyArrival, never()).arrive(any(), any(), any(), any());
     verify(another, never()).remove();
     verify(copyNode, never()).remove();
   }
@@ -1466,11 +1476,11 @@ public class WebdavWriteCommandHandlerTest {
     when(copyArrival.getArrivalSpace(SOURCE_JCR_PATH, parentNode)).thenReturn(null);
     ArrivalOutcome complete = mock(ArrivalOutcome.class);
     when(complete.isComplete()).thenReturn(true);
-    when(copyArrival.arrive(any(), any(), org.mockito.ArgumentMatchers.isNull())).thenReturn(complete);
+    when(copyArrival.arrive(any(), any(), org.mockito.ArgumentMatchers.isNull(), any())).thenReturn(complete);
 
     handler.copy(session, WEBDAV_SOURCE_PATH, WEBDAV_FILE_PATH, true, false);
 
-    verify(copyArrival, never()).arrive(any(), any(), any());
+    verify(copyArrival, never()).arrive(any(), any(), any(), any());
   }
 
   /**
@@ -1486,13 +1496,15 @@ public class WebdavWriteCommandHandlerTest {
     ArrivalOutcome outcome = mock(ArrivalOutcome.class);
     when(outcome.isComplete()).thenReturn(arrivalCompletes);
     when(outcome.getFailedNodeIds()).thenReturn(arrivalCompletes ? List.of() : List.of("copyId"));
-    when(copyArrival.arrive("collaboration", "copyId", space)).thenReturn(outcome);
+    when(copyArrival.arrive("collaboration", "copyId", space, COPY_ORIGIN)).thenReturn(outcome);
     return space;
   }
 
   @SneakyThrows
   private void givenCopySource() {
     givenMoveSource();
+    when(conversationState.getIdentity()).thenReturn(COPIER);
+    when(session.getUserState()).thenReturn(conversationState);
     when(session.getWorkspace()).thenReturn(workspace);
     when(workspace.getName()).thenReturn("collaboration");
     ManageableRepository repository = mock(ManageableRepository.class);

@@ -92,6 +92,12 @@ class WebdavCopyRepositoryTest {
   private static final Identity       JOHN        = new Identity("john",
                                                                  List.of(new MembershipEntry("/spaces/team", "member")));
 
+  /** Another user, who keeps a document of his own in a folder of john's */
+  private static final Identity       PAUL        = new Identity("paul");
+
+  /** Another space, whose members read paul's document */
+  private static final String         OTHER_SPACE = "*:/spaces/other";
+
   private static ManageableRepository repository;
 
   private static RepositoryService    repositoryService;
@@ -225,7 +231,7 @@ class WebdavCopyRepositoryTest {
     ArrivalOutcome failed = mock(ArrivalOutcome.class);
     when(failed.isComplete()).thenReturn(false);
     when(failed.getFailedNodeIds()).thenReturn(List.of("copy"));
-    doReturn(failed).when(arrival).arrive(eq(WORKSPACE), anyString(), any());
+    doReturn(failed).when(arrival).arrive(eq(WORKSPACE), anyString(), any(), any());
 
     WebDavException exception = assertThrows(WebDavException.class, this::copyAsJohn);
 
@@ -248,6 +254,89 @@ class WebdavCopyRepositoryTest {
 
     assertEquals(500, exception.getHttpError());
     assertFalse(exists(folder + "/report.txt"));
+  }
+
+  /**
+   * A COPY by john of a folder of his holding a document of paul's he cannot
+   * read: the repository copies it all the same, and the arrival runs for
+   * the identity the WebDAV session copies under. The folder and john's
+   * document take the space's entries; the copy of paul's keeps its list
+   * and its owner, paul's entry gone since the folder no longer grants it,
+   * and takes none, so the space's members do not read it. Mutants: the
+   * origin built without the session's identity (john's document takes
+   * nothing); every node merged (paul's document opens to the space).
+   */
+  @Test
+  void aCopyOfAFolderKeepsTheListOfADocumentItsCopierCannotRead() throws Exception {
+    String project = root + "/Users/john/Private/project";
+    Session john = UserSessions.of(repository, WORKSPACE, JOHN);
+    try {
+      ExtendedNode folderNode = (ExtendedNode) ((Node) john.getItem(root + "/Users/john/Private")).addNode("project", "nt:folder");
+      folderNode.addMixin("exo:owneable");
+      folderNode.addMixin("exo:privilegeable");
+      folderNode.setPermissions(Map.of("john", EVERY_RIGHT, "paul", EVERY_RIGHT));
+      john.save();
+    } finally {
+      john.logout();
+    }
+    file(project + "/plan.txt", JOHN, Map.of("john", EVERY_RIGHT, "mary", new String[] { PermissionType.READ }));
+    file(project + "/secret.txt", PAUL, Map.of("paul", EVERY_RIGHT, OTHER_SPACE, new String[] { PermissionType.READ }));
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      ((ExtendedNode) system.getItem(project)).setPermissions(Map.of("john", EVERY_RIGHT));
+      system.save();
+    } finally {
+      system.logout();
+    }
+    when(pathCommandHandler.resolveToJcrPath(any(), eq("/john/project"))).thenReturn(project);
+    when(pathCommandHandler.resolveToJcrPath(any(), eq("/team/project"))).thenThrow(new WebDavException(404, "missing"));
+    when(pathCommandHandler.getLastVisibleSegment("/team/project")).thenReturn("project");
+    when(pathCommandHandler.toTechnicalName("project")).thenReturn("project");
+    when(pathCommandHandler.allocateTechnicalName(any(), eq(folder), eq("project"))).thenReturn("project");
+
+    Session copier = UserSessions.of(repository, WORKSPACE, JOHN);
+    try {
+      handler.copy(copier, "/john/project", "/team/project", true, true);
+    } finally {
+      copier.logout();
+    }
+
+    Map<String, List<String>> folderList = accessList(folder + "/project");
+    assertFalse(folderList.containsKey("john"), folderList.toString());
+    assertTrue(folderList.get("*:/spaces/team").containsAll(List.of(EVERY_RIGHT)), folderList.toString());
+    Map<String, List<String>> johns = accessList(folder + "/project/plan.txt");
+    assertFalse(johns.containsKey("john"), johns.toString());
+    assertEquals(List.of(PermissionType.READ), johns.get("mary"));
+    assertTrue(johns.get("*:/spaces/team").containsAll(List.of(EVERY_RIGHT)), johns.toString());
+    assertEquals(Map.of(OTHER_SPACE, List.of(PermissionType.READ)), accessList(folder + "/project/secret.txt"));
+    assertEquals("paul", owner(folder + "/project/secret.txt"));
+  }
+
+  private void file(String path, Identity creator, Map<String, String[]> list) throws Exception {
+    Session session = UserSessions.of(repository, WORKSPACE, creator);
+    try {
+      String parentPath = path.substring(0, path.lastIndexOf('/'));
+      Node file = ((Node) session.getItem(parentPath)).addNode(path.substring(path.lastIndexOf('/') + 1), "nt:file");
+      Node content = file.addNode("jcr:content", "nt:resource");
+      content.setProperty("jcr:data", new ByteArrayInputStream("text".getBytes(StandardCharsets.UTF_8)));
+      content.setProperty("jcr:mimeType", "text/plain");
+      content.setProperty("jcr:lastModified", Calendar.getInstance());
+      file.addMixin("exo:owneable");
+      file.addMixin("exo:privilegeable");
+      ((ExtendedNode) file).setPermissions(list);
+      session.save();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private String owner(String path) throws Exception {
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      return ((ExtendedNode) system.getItem(path)).getACL().getOwner();
+    } finally {
+      system.logout();
+    }
   }
 
   private void copyAsJohn() throws Exception {

@@ -31,6 +31,7 @@ import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryPlanKind;
 import org.exoplatform.documents.storage.jcr.model.ArrivalRetryPlan;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureCase;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -79,15 +80,22 @@ class ArrivalRecordFoldTest {
 
   private static final Predicate<Map<String, List<String>>> KEPT        = list -> list != null && list.containsKey(MANAGERS);
 
+  /**
+   * An arrival's step merges its folder for the user and the source path its
+   * record names, who are decided again at the node's turn, and the
+   * current-list test reads the same origin. Mutants: the fold's step built
+   * without the record's origin; the plan's test origin dropped.
+   */
   @Test
   void testAnArrivalStartsFromItsListMergesItsFolderAndExpectsItsList() {
     ArrivalRetryPlan plan = fold(List.of(arrival(ARRIVED, "folder")));
 
     assertEquals(ArrivalRetryPlanKind.FOLD, plan.kind());
     assertEquals(ARRIVED, plan.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("folder")), plan.steps());
+    assertEquals(List.of(merge("folder")), plan.steps());
     assertEquals(ARRIVED, plan.expectedList());
     assertEquals("folder", plan.testFolderId());
+    assertEquals(origin("folder"), plan.testOrigin());
     assertFalse(plan.versionRestoresOnly());
   }
 
@@ -95,7 +103,7 @@ class ArrivalRecordFoldTest {
   void testAnArrivalWithNoDestinationFolderMergesTheFolderTheNodeIsStoredIn() {
     ArrivalRetryPlan plan = fold(List.of(arrival(ARRIVED, null)));
 
-    assertEquals(List.of(NodeArrivalStep.arrival(null)), plan.steps());
+    assertEquals(List.of(merge(null)), plan.steps());
     assertNull(plan.testFolderId());
   }
 
@@ -114,7 +122,7 @@ class ArrivalRecordFoldTest {
 
     assertEquals(ArrivalRetryPlanKind.FOLD, plan.kind());
     assertEquals(SECOND, plan.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("first"), NodeArrivalStep.arrival("second")), plan.steps());
+    assertEquals(List.of(merge("first"), merge("second")), plan.steps());
     assertEquals(SECOND, plan.expectedList());
   }
 
@@ -125,6 +133,7 @@ class ArrivalRecordFoldTest {
     assertEquals(List.of(NodeArrivalStep.memberKeep()), plan.steps());
     assertEquals(SAVED, plan.expectedList());
     assertEquals("ancestor", plan.testFolderId());
+    assertNull(plan.testOrigin());
   }
 
   @Test
@@ -146,9 +155,9 @@ class ArrivalRecordFoldTest {
 
   @Test
   void testALeadingRestoreWithNoListIsDecidedOnTheListTheFoldStartsFrom() {
-    assertEquals(List.of(NodeArrivalStep.memberKeep(), NodeArrivalStep.arrival("folder")),
+    assertEquals(List.of(NodeArrivalStep.memberKeep(), merge("folder")),
                  fold(List.of(restore(null, "landing", null), arrival(SAVED, "folder"))).steps());
-    assertEquals(List.of(NodeArrivalStep.arrival("landing"), NodeArrivalStep.arrival("folder")),
+    assertEquals(List.of(NodeArrivalStep.arrival("landing"), merge("folder")),
                  fold(List.of(restore(null, "landing", null), arrival(ARRIVED, "folder"))).steps());
   }
 
@@ -201,7 +210,7 @@ class ArrivalRecordFoldTest {
     ArrivalRetryPlan plan = fold(List.of(versionRestore(BEFORE, ARRIVED), arrival(ARRIVED, "folder")));
 
     assertEquals(BEFORE, plan.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("folder")), plan.steps());
+    assertEquals(List.of(merge("folder")), plan.steps());
     assertEquals(ARRIVED, plan.expectedList());
     assertFalse(plan.versionRestoresOnly());
     assertEquals("folder", plan.testFolderId());
@@ -212,7 +221,7 @@ class ArrivalRecordFoldTest {
     ArrivalRetryPlan plan = fold(List.of(arrival(ARRIVED, "folder"), versionRestore(ARRIVED, BROUGHT)));
 
     assertEquals(ARRIVED, plan.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("folder")), plan.steps());
+    assertEquals(List.of(merge("folder")), plan.steps());
     assertEquals(BROUGHT, plan.expectedList());
     assertEquals("folder", plan.testFolderId());
   }
@@ -300,7 +309,7 @@ class ArrivalRecordFoldTest {
     ArrivalRetryPlan plan = fold(List.of(arrival(SHARED, "first"), arrival(RESHARED, "second")));
 
     assertEquals(RESHARED, plan.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("first"), NodeArrivalStep.arrival("second")), plan.steps());
+    assertEquals(List.of(merge("first"), merge("second")), plan.steps());
     assertEquals(RESHARED, plan.expectedList());
   }
 
@@ -331,7 +340,7 @@ class ArrivalRecordFoldTest {
                                          arrival(ARRIVED, "third")));
 
     assertEquals(ARRIVED, plan.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("second"), NodeArrivalStep.arrival("third")), plan.steps());
+    assertEquals(List.of(merge("second"), merge("third")), plan.steps());
   }
 
   /**
@@ -346,13 +355,13 @@ class ArrivalRecordFoldTest {
                                          arrival(null, "second"),
                                          versionRestore(SHARED, BROUGHT)));
     assertEquals(SHARED, same.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("first"), NodeArrivalStep.arrival("second")), same.steps());
+    assertEquals(List.of(merge("first"), merge("second")), same.steps());
 
     ArrivalRetryPlan changed = fold(List.of(arrival(SHARED, "first"),
                                             arrival(null, "second"),
                                             versionRestore(RESHARED, BROUGHT)));
     assertEquals(RESHARED, changed.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("second")), changed.steps());
+    assertEquals(List.of(merge("second")), changed.steps());
   }
 
   /**
@@ -413,7 +422,7 @@ class ArrivalRecordFoldTest {
     ArrivalRetryPlan plan = fold(List.of(arrival(SHARED, "folder"), versionRestore(withoutCreator, BROUGHT)));
 
     assertEquals(withoutCreator, plan.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("folder")), plan.steps());
+    assertEquals(List.of(merge("folder")), plan.steps());
   }
 
   /**
@@ -485,12 +494,36 @@ class ArrivalRecordFoldTest {
     assertEquals(withoutCreator, plan.expectedList());
   }
 
+  /**
+   * The current-list test after an arrival merges the folder for the origin
+   * the arrival recorded; after a restore, for none (D-41 reads no user).
+   * Mutants: the test's step built without the plan's origin; a restore's
+   * record read as naming one.
+   */
   @Test
   void testTheCurrentListTestKeepsASavedListAndMergesTheFolderIntoAnyOther() {
     ArrivalRetryPlan plan = fold(List.of(arrival(null, "folder")));
 
     assertEquals(NodeArrivalStep.memberKeep(), ArrivalRecordFold.currentListStep(plan, SAVED, KEPT));
-    assertEquals(NodeArrivalStep.arrival("folder"), ArrivalRecordFold.currentListStep(plan, ARRIVED, KEPT));
+    assertEquals(merge("folder"), ArrivalRecordFold.currentListStep(plan, ARRIVED, KEPT));
+    ArrivalRetryPlan afterRestore = fold(List.of(arrival(SHARED, "folder"), restore(null, "landing", null)));
+    assertEquals(NodeArrivalStep.arrival("landing"), ArrivalRecordFold.currentListStep(afterRestore, ARRIVED, KEPT));
+  }
+
+  /**
+   * A record naming no user, as a record written before the arrival read who
+   * brought the node reads back, its user, workspace and path all null: its
+   * step reads no user, who then reads nothing, so the retry merges nothing
+   * into the node. Mutant: such a record's step built with no origin at all,
+   * which merges whoever brought the node.
+   */
+  @Test
+  void testARecordNamingNoUserMergesForNoIdentifiedUser() {
+    ArrivalFailureRecord legacy = ArrivalFailureRecord.arrival("node", WS, DRIVE, "folder", ARRIVED, ArrivalOrigin.of(null, null, null));
+
+    ArrivalRetryPlan plan = fold(List.of(legacy));
+
+    assertEquals(List.of(NodeArrivalStep.arrival("folder", ArrivalOrigin.recorded(null, null, null))), plan.steps());
   }
 
   /**
@@ -503,8 +536,28 @@ class ArrivalRecordFoldTest {
     return ArrivalRecordFold.fold(records, OWNER, current, KEPT);
   }
 
+  /**
+   * @return an arrival's record, its origin the one {@link #origin} gives its
+   *         folder, so that two records of a node name two origins
+   */
   private static ArrivalFailureRecord arrival(Map<String, List<String>> list, String folderId) {
-    return ArrivalFailureRecord.arrival("node", WS, DRIVE, folderId, list);
+    return ArrivalFailureRecord.arrival("node", WS, DRIVE, folderId, list, origin(folderId));
+  }
+
+  /**
+   * @return the origin an arrival's record into a folder names: john, from a
+   *         path of his own per folder
+   */
+  private static ArrivalOrigin origin(String folderId) {
+    return ArrivalOrigin.recorded(OWNER, WS, "/Users/j___/john/Private/from-" + folderId + "/node");
+  }
+
+  /**
+   * @return the step of an arrival's record into a folder: its merge, for the
+   *         record's origin
+   */
+  private static NodeArrivalStep merge(String folderId) {
+    return NodeArrivalStep.arrival(folderId, origin(folderId));
   }
 
   private static ArrivalFailureRecord restore(Map<String, List<String>> list, String landingId, String keptAncestorId) {

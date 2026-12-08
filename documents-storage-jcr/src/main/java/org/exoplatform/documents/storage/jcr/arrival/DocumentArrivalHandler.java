@@ -34,6 +34,7 @@ import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.model.RestoredNode;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.documents.security.NodeArrivalOutcome;
@@ -46,14 +47,17 @@ import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.space.model.Space;
 
 /**
  * Hands a document that reaches a space's drive from outside it the access the
  * space gives (US14, 55581 #28c), through ecms' {@link DocumentArrival}: a move
- * by any channel, which {@code DocumentMoveListener} reports, and a restore
- * from the trash or the quarantine (D-41). The trash and the quarantine lie
- * outside every drive; a rename or a move inside a drive is left alone.
+ * by any channel, which {@code DocumentMoveListener} reports with the user who
+ * made it, each node taking the space's entries only when that user could read
+ * it where it came from; and a restore from the trash or the quarantine
+ * (D-41), whoever restores it. The trash and the quarantine lie outside every
+ * drive; a rename or a move inside a drive is left alone.
  */
 @Component
 public class DocumentArrivalHandler {
@@ -86,8 +90,12 @@ public class DocumentArrivalHandler {
    * @param workspace the workspace of the move
    * @param sourcePath the node's path before the move
    * @param destinationPath the node's path after the move
+   * @param mover the user who made the move, whose reading of each node at its
+   *          source decides whether it takes the space's entries; null for no
+   *          identified user, every node carrying its own list then keeping
+   *          it without its owner's entries, logged. Not read for a restore
    */
-  public void handleMove(String workspace, String sourcePath, String destinationPath) {
+  public void handleMove(String workspace, String sourcePath, String destinationPath, Identity mover) {
     String drive = getDocumentSpaceGuard().getDriveRootOf(destinationPath);
     if (drive == null || isAtOrBelow(sourcePath, drive)) {
       return;
@@ -95,15 +103,17 @@ public class DocumentArrivalHandler {
     if (isAtOrBelow(sourcePath, trashStorage.getTrashHomePath()) || isAtOrBelow(sourcePath, TrashStorage.QUARANTINE_ROOT)) {
       restore(workspace, destinationPath, drive);
     } else {
-      arrive(workspace, sourcePath, destinationPath, drive);
+      arrive(workspace, sourcePath, destinationPath, drive, mover);
     }
   }
 
   /**
-   * Runs the arrival on a node moved into a space's drive. The arrival records
-   * its own failures; a node whose space cannot be resolved is recorded here.
+   * Runs the arrival on a node moved into a space's drive, for its mover, from
+   * its source path. The arrival records its own failures; a node whose space
+   * cannot be resolved is recorded here, with the same origin.
    */
-  private void arrive(String workspace, String sourcePath, String destinationPath, String drive) {
+  private void arrive(String workspace, String sourcePath, String destinationPath, String drive, Identity mover) {
+    ArrivalOrigin origin = ArrivalOrigin.of(mover, workspace, sourcePath);
     String nodeId = null;
     String folderId = null;
     Space space;
@@ -124,15 +134,24 @@ public class DocumentArrivalHandler {
                 destinationPath,
                 e);
       if (nodeId != null) {
-        getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(nodeId, workspace, drive, folderId, null));
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(nodeId, workspace, drive, folderId, null, origin));
       }
       return;
     } finally {
       systemProvider.close();
     }
-    if (space != null) {
-      getDocumentArrival().arrive(workspace, nodeId, space);
+    if (space == null) {
+      return;
     }
+    if (mover == null) {
+      LOG.warn("Node {} moved from {} to {} arrives in space {} for no identified user: "
+          + "each node carrying its own access list keeps it, without its owner's entries",
+               nodeId,
+               sourcePath,
+               destinationPath,
+               space.getSpaceId());
+    }
+    getDocumentArrival().arrive(workspace, nodeId, space, origin);
   }
 
   /**
