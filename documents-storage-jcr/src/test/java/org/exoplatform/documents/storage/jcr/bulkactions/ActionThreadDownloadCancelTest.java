@@ -17,13 +17,15 @@
 package org.exoplatform.documents.storage.jcr.bulkactions;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -80,6 +82,9 @@ class ActionThreadDownloadCancelTest {
     }
 
     assertEquals(ActionStatus.CANCELED.name(), actionData.getStatus());
-    assertFalse(Files.exists(tempDir.resolve("downloadzipcancelled-download.zip")), "no zip is written");
+    assertNull(actionData.getDownloadZipPath(), "no zip is handed over");
+    try (Stream<Path> entries = Files.list(tempDir)) {
+      assertTrue(entries.noneMatch(entry -> entry.getFileName().toString().startsWith("downloadzip")), "no zip is written");
+    }
   }
 }
