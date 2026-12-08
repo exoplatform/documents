@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -509,6 +510,46 @@ class PercentFolderNameUpgradePluginTest {
     assertEquals("%", given.getProperty("exo:title").getString());
     assertEquals(1, warnings.stream().filter(event -> event.getFormattedMessage().contains("keeps its restore path")).count());
     assertDoesNotThrow(() -> plugin.processUpgrade("1", "2"));
+  }
+
+  /**
+   * The check of one trashed item that fails leaves the other trashed folders to
+   * be handled. The repository answers {@code false} to {@code itemExists} for a
+   * path it cannot parse, so the failure is stood in for by a lookup in the
+   * workspace of the folders that throws for that item's new restore path.
+   */
+  @Test
+  void aTrashedItemWhoseCheckFailsKeepsItsRestorePathTheOthersAreHandledAndTheRunFails() throws Exception {
+    Node failingDrive = drive(users);
+    Node drive = drive(users);
+    session.save();
+    Node failing = trashedFolder(tag + "failing", failingDrive.getPath() + "/%");
+    Node handled = trashedFolder(tag + "handled", drive.getPath() + "/%");
+    session.save();
+    String failingLookup = failingDrive.getPath() + "/%25";
+    ManageableRepository delegating = mock(ManageableRepository.class, delegatesTo(repository));
+    doAnswer(invocation -> {
+      Session real = repository.getSystemSession(workspace());
+      Session failingOnOnePath = mock(Session.class, delegatesTo(real));
+      doThrow(new IllegalStateException("lookup failure")).when(failingOnOnePath).itemExists(failingLookup);
+      return failingOnOnePath;
+    }).when(delegating).getSystemSession(workspace());
+    doAnswer(invocation -> repository.getSystemSession(workspace())).when(delegating).getSystemSession("trash-workspace");
+    RepositoryService service = mock(RepositoryService.class);
+    when(service.getDefaultRepository()).thenReturn(delegating);
+    PercentFolderNameUpgradePlugin plugin = newPlugin(null, trashStorage("/Trash", "trash-workspace"), service);
+    PercentFolderNameReport[] report = new PercentFolderNameReport[1];
+
+    List<ILoggingEvent> warnings = warningsLogged(() -> report[0] = plugin.upgrade());
+
+    assertEquals(1, report[0].getFailed());
+    assertEquals(1, report[0].getRestorePathsUpdated());
+    assertEquals(drive.getPath() + "/%25", restorePath(handled));
+    assertEquals("%", handled.getProperty("exo:title").getString());
+    assertEquals(failingDrive.getPath() + "/%", restorePath(failing));
+    assertFalse(failing.hasProperty("exo:title"), "an item whose check fails is not given the title");
+    assertEquals(1, warnings.stream().filter(event -> event.getFormattedMessage().contains("Cannot check the trashed item")).count());
+    assertThrows(UpgradePluginException.class, () -> plugin.processUpgrade("1", "2"));
   }
 
   @Test

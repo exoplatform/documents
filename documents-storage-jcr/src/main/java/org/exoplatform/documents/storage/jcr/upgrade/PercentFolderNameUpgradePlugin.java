@@ -111,7 +111,10 @@ import org.exoplatform.services.log.Log;
  * restoring it does not bring back a folder named {@code %},
  * nor shows it under its node name. A trashed folder whose parent already holds a
  * node named {@code %25} keeps its restore path, as a folder of the trees keeps
- * its name, and is logged.
+ * its name, and is logged. Each trashed item is checked on its own: an item
+ * whose check fails keeps its restore path and is logged, the others are
+ * handled, and the run fails, so that the item is checked again at the next
+ * start.
  * <p>
  * Known limit: a folder named {@code %} held by a trashed folder is not renamed,
  * the search running under the two trees only; it comes back under its name
@@ -239,16 +242,17 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       List<TrashedItem> items = trashedItems(session, trash, workspace);
       Map<String, String> renamed = new TreeMap<>(LONGEST_FIRST);
       for (TrashedItem item : items) {
-        if (isRestoredAsPercentFolder(item)) {
-          String newRestorePath = StringUtils.substringBeforeLast(item.restorePath(), "/") + "/"
-              + NodeNameUtil.appNodeName(PERCENT_NAME);
-          if (foldersSession.itemExists(newRestorePath)) {
-            report.folderKeptUnderItsName();
-            LOG.warn("The trashed folder restored to {} keeps its restore path: its parent already holds a node named '{}'. Rename one of them",
-                     item.restorePath(),
-                     NodeNameUtil.appNodeName(PERCENT_NAME));
-            continue;
-          }
+        String newRestorePath;
+        try {
+          newRestorePath = newRestorePath(item, foldersSession, report);
+        } catch (Exception e) {
+          report.failure();
+          LOG.warn("Cannot check the trashed item restored to {}. It keeps its restore path, the other trashed folders are handled. Retried at the next start",
+                   item.restorePath(),
+                   e);
+          continue;
+        }
+        if (newRestorePath != null) {
           renamed.put(item.restorePath(), newRestorePath);
           giveTitleIfMissing(item.node());
         }
@@ -269,6 +273,30 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
         session.logout();
       }
     }
+  }
+
+  /**
+   * The restore path a trashed item is given: its restore path ending with
+   * {@code %25} for a folder restored as a folder named {@code %}, unless its
+   * parent already holds a node named {@code %25}, which is counted and logged.
+   * Each item is checked on its own, so the check of one that fails leaves the
+   * others to be handled.
+   *
+   * @return the new restore path, or null when the item keeps its own
+   */
+  private String newRestorePath(TrashedItem item, Session foldersSession, PercentFolderNameReport report) throws RepositoryException {
+    if (!isRestoredAsPercentFolder(item)) {
+      return null;
+    }
+    String newRestorePath = StringUtils.substringBeforeLast(item.restorePath(), "/") + "/" + NodeNameUtil.appNodeName(PERCENT_NAME);
+    if (foldersSession.itemExists(newRestorePath)) {
+      report.folderKeptUnderItsName();
+      LOG.warn("The trashed folder restored to {} keeps its restore path: its parent already holds a node named '{}'. Rename one of them",
+               item.restorePath(),
+               NodeNameUtil.appNodeName(PERCENT_NAME));
+      return null;
+    }
+    return newRestorePath;
   }
 
   private boolean isRestoredAsPercentFolder(TrashedItem item) throws RepositoryException {
