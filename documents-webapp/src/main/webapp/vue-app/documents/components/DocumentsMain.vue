@@ -277,7 +277,7 @@ export default {
     // user's own drive, outside a space's page (the user's Recycle Bin), or a
     // space's drive (the space's Recycle Bin, whose restore is left to the
     // space's managers and publishers). The message follows the drive the page shows,
-    // as the drive's menu does, not the drive the documents are in. A document
+    // as the single delete's message does, not the drive the documents are in. A document
     // of another drive listed there (through a folder shortcut, as a shared
     // document found by a search, in another drive's folder the page reaches
     // without opening that drive) goes to its own drive's bin while the
