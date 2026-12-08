@@ -285,6 +285,7 @@ public class WebdavWriteCommandHandler {
 
     Node node = (Node) session.getItem(jcrPath);
     if (canRemoveNode(node)) {
+      checkNoDescendantLockedByOther(node);
       forceUnlock(node);
       SessionProvider sessionProvider = new SessionProvider(((SessionImpl) session).getUserState());
       try {
@@ -312,8 +313,11 @@ public class WebdavWriteCommandHandler {
     checkResourceExists(session, sourceJcrPath);
     checkCanWriteTarget(session, sourceJcrPath, targetParentJcrPath, webDavTargetPath, true);
     checkTargetNameIsStorable(session, targetVisibleName, webDavTargetPath);
-    // A source locked by another user is refused before an existing target is sent to the trash
-    checkLockedByCaller((Node) session.getItem(sourceJcrPath));
+    // A source locked by another user, or a folder holding a document locked by
+    // another user, is refused before an existing target is sent to the trash
+    Node sourceNode = (Node) session.getItem(sourceJcrPath);
+    checkLockedByCaller(sourceNode);
+    checkNoDescendantLockedByOther(sourceNode);
     boolean itemExists = removeExistingTarget(session, sourceJcrPath, targetParentJcrPath, webDavTargetPath, overwrite);
     String targetTechnicalName = pathCommandHandler.allocateTechnicalName(session, targetParentJcrPath, targetVisibleName);
     String targetJcrPath = String.format(PATH_AND_NAME_PATTERN, targetParentJcrPath, targetTechnicalName);
@@ -823,6 +827,49 @@ public class WebdavWriteCommandHandler {
     if (node.isLocked() && !StringUtils.equals(node.getLock().getLockOwner(), node.getSession().getUserID())) {
       throw new WebDavException(HttpStatus.SC_LOCKED, "The resource is locked by another user");
     }
+  }
+
+  /**
+   * Refuses, with a 423 and before anything is changed, the delete, the move or
+   * the replace of a folder that holds a document another user has locked. The
+   * repository looks at the lock of the node written and of its ancestors only,
+   * never of its descendants, and the move to the trash goes through a system
+   * session. The folder is walked through a system session, so that a locked
+   * document the user cannot see stops the request too; a document's own
+   * content is not walked.
+   */
+  @SneakyThrows
+  private void checkNoDescendantLockedByOther(Node node) {
+    if (node.isNodeType(NT_FILE) || !node.hasNodes()) {
+      return;
+    }
+    String userId = node.getSession().getUserID();
+    Session systemSession = sessionProviderService.getSystemSessionProvider(null)
+                                                  .getSession(node.getSession().getWorkspace().getName(),
+                                                              repositoryService.getDefaultRepository());
+    try {
+      if (hasDescendantLockedByOther((Node) systemSession.getItem(node.getPath()), userId)) {
+        throw new WebDavException(HttpStatus.SC_LOCKED, "The resource holds a document locked by another user");
+      }
+    } finally {
+      systemSession.logout();
+    }
+  }
+
+  private boolean hasDescendantLockedByOther(Node folder, String userId) throws RepositoryException {
+    NodeIterator children = folder.getNodes();
+    while (children.hasNext()) {
+      Node child = children.nextNode();
+      if (child.isNodeType(MIX_LOCKABLE)
+          && child.isLocked()
+          && !StringUtils.equals(child.getLock().getLockOwner(), userId)) {
+        return true;
+      }
+      if (!child.isNodeType(NT_FILE) && hasDescendantLockedByOther(child, userId)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

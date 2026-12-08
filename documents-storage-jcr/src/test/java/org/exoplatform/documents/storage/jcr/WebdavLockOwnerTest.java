@@ -68,7 +68,8 @@ import org.exoplatform.services.security.MembershipEntry;
  * it changes anything: the right the write needs is checked first (403), then
  * that the user owns the lock (423). A refused request changes nothing, the
  * lock, the content, the document's place and the trash included; the owner's
- * writes go through. Run on a real repository: its lock manager decides who may
+ * writes go through. A delete, a move or a replace of a folder that holds a
+ * document another user has locked is refused the same way. Run on a real repository: its lock manager decides who may
  * unlock, and the removal for the owner goes through a system session.
  */
 class WebdavLockOwnerTest {
@@ -299,6 +300,58 @@ class WebdavLockOwnerTest {
     assertLockedBy(OWNER, path);
   }
 
+  // A folder that holds a document another user has locked
+
+  @Test
+  void anEditorDeletingAFolderHoldingADocumentLockedByAnotherUserIsRefusedAndTheLockStays() throws Exception {
+    String folderPath = addFolder("editor-delete-folder");
+    String document = addLockedDocument(addFolder("editor-delete-folder/sub") + "/locked.txt");
+
+    assertRefused(423, () -> handler.delete(sessionOf(COLLEAGUE), folderPath));
+
+    assertLockedBy(OWNER, document);
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+  }
+
+  @Test
+  void anEditorMovingAFolderHoldingADocumentLockedByAnotherUserIsRefusedAndTheLockStays() throws Exception {
+    String folderPath = addFolder("editor-move-folder");
+    String document = addLockedDocument(folderPath + "/locked.txt");
+
+    assertRefused(423, () -> handler.move(sessionOf(COLLEAGUE), folderPath, FOLDER_PATH + "/editor-moved-folder", false));
+
+    assertLockedBy(OWNER, document);
+    assertFalse(systemSession.itemExists(FOLDER_PATH + "/editor-moved-folder"), "the folder is not moved");
+  }
+
+  @Test
+  void anEditorReplacingAFolderHoldingADocumentLockedByAnotherUserIsRefusedAndTheFolderStays() throws Exception {
+    String source = addDocument("editor-replace-folder-source.txt");
+    String folderPath = addFolder("editor-replace-folder");
+    String document = addLockedDocument(folderPath + "/locked.txt");
+
+    assertRefused(423, () -> handler.move(sessionOf(COLLEAGUE), source, folderPath, true));
+
+    assertLockedBy(OWNER, document);
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+    assertTrue(systemSession.itemExists(source), "the document is not moved");
+  }
+
+  @Test
+  void theOwnerOfTheLockDeletesAndMovesAFolderHoldingTheirLockedDocument() throws Exception {
+    String movedFolder = addFolder("owner-move-folder");
+    addLockedDocument(addFolder("owner-move-folder/sub") + "/locked.txt");
+    String deletedFolder = addFolder("owner-delete-folder");
+    addLockedDocument(deletedFolder + "/locked.txt");
+
+    handler.move(sessionOf(OWNER), movedFolder, FOLDER_PATH + "/owner-moved-folder", false);
+    handler.delete(sessionOf(OWNER), deletedFolder);
+
+    assertFalse(systemSession.itemExists(movedFolder));
+    assertTrue(systemSession.itemExists(FOLDER_PATH + "/owner-moved-folder/sub/locked.txt"));
+    verify(trashStorage).moveToTrash(any(Node.class), any(SessionProvider.class));
+  }
+
   // The user who owns the lock, and a document nobody has locked
 
   @Test
@@ -401,16 +454,38 @@ class WebdavLockOwnerTest {
     return path;
   }
 
+  /** A folder under the test folder, at the given relative path, which inherits its rights. */
+  private static String addFolder(String relativePath) throws Exception {
+    folder.addNode(relativePath, "nt:folder");
+    systemSession.save();
+    return FOLDER_PATH + "/" + relativePath;
+  }
+
+  /**
+   * A versionable, lockable file whose content is its name: given a name, in
+   * the test folder; given an absolute path, at that path.
+   */
   private static String addDocument(String name) throws Exception {
-    Node file = folder.addNode(name, "nt:file");
+    if (name.startsWith("/")) {
+      Node file = addFile((Node) systemSession.getItem(StringUtils.substringBeforeLast(name, "/")),
+                          StringUtils.substringAfterLast(name, "/"));
+      systemSession.save();
+      return file.getPath();
+    }
+    addFile(folder, name);
+    systemSession.save();
+    return FOLDER_PATH + "/" + name;
+  }
+
+  private static Node addFile(Node parent, String name) throws Exception {
+    Node file = parent.addNode(name, "nt:file");
     Node resource = file.addNode("jcr:content", "nt:resource");
     resource.setProperty("jcr:mimeType", "text/plain");
     resource.setProperty("jcr:lastModified", Calendar.getInstance());
     resource.setProperty("jcr:data", new ByteArrayInputStream(name.getBytes(StandardCharsets.UTF_8)));
     file.addMixin("mix:lockable");
     file.addMixin("mix:versionable");
-    systemSession.save();
-    return FOLDER_PATH + "/" + name;
+    return file;
   }
 
   /** A session of the user's own, as each WebDAV request opens one. */
