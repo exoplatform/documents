@@ -622,17 +622,7 @@ class PercentFolderNameUpgradePluginTest {
     Node failing = trashedFolder(tag + "failing", failingDrive.getPath() + "/%");
     Node handled = trashedFolder(tag + "handled", drive.getPath() + "/%");
     session.save();
-    String failingLookup = failingDrive.getPath() + "/%25";
-    ManageableRepository delegating = mock(ManageableRepository.class, delegatesTo(repository));
-    doAnswer(invocation -> {
-      Session real = repository.getSystemSession(workspace());
-      Session failingOnOnePath = mock(Session.class, delegatesTo(real));
-      doThrow(new IllegalStateException("lookup failure")).when(failingOnOnePath).itemExists(failingLookup);
-      return failingOnOnePath;
-    }).when(delegating).getSystemSession(workspace());
-    doAnswer(invocation -> repository.getSystemSession(workspace())).when(delegating).getSystemSession("trash-workspace");
-    RepositoryService service = mock(RepositoryService.class);
-    when(service.getDefaultRepository()).thenReturn(delegating);
+    RepositoryService service = repositoryWhoseLookupFails(failingDrive.getPath() + "/%25");
     PercentFolderNameUpgradePlugin plugin = newPlugin(null, trashStorage("/Trash", "trash-workspace"), service);
     PercentFolderNameReport[] report = new PercentFolderNameReport[1];
 
@@ -646,6 +636,58 @@ class PercentFolderNameUpgradePluginTest {
     assertFalse(failing.hasProperty("exo:title"), "an item whose check fails is not given the title");
     assertEquals(1, warnings.stream().filter(event -> event.getFormattedMessage().contains("Cannot check the trashed item")).count());
     assertThrows(UpgradePluginException.class, () -> plugin.processUpgrade("1", "2"));
+  }
+
+  /**
+   * An item whose check fails is given no new name of its own, but the folder
+   * renamed above it in the same pass still carries it: its restore path
+   * follows that folder's, as do the restore paths below it
+   */
+  @Test
+  void aTrashedItemWhoseCheckFailsStillFollowsATrashedFolderRenamedAboveIt() throws Exception {
+    Node drive = drive(users);
+    session.save();
+    String parent = drive.getPath();
+    Node outer = trashedFolder(tag + "outer", parent + "/%");
+    Node failing = trashedFolder(tag + "failing", parent + "/%/%");
+    Node below = trashedFile(tag + "below", parent + "/%/%/q1.docx");
+    session.save();
+    RepositoryService service = repositoryWhoseLookupFails(parent + "/%/%25");
+    PercentFolderNameUpgradePlugin plugin = newPlugin(null, trashStorage("/Trash", "trash-workspace"), service);
+    PercentFolderNameReport[] report = new PercentFolderNameReport[1];
+
+    List<ILoggingEvent> warnings = warningsLogged(() -> report[0] = plugin.upgrade());
+
+    assertEquals(1, report[0].getFailed());
+    assertEquals(3, report[0].getRestorePathsUpdated());
+    assertEquals(parent + "/%25", restorePath(outer));
+    assertEquals(parent + "/%25/%", restorePath(failing), "no new name of its own: its last segment is as it was");
+    assertEquals(parent + "/%25/%/q1.docx", restorePath(below));
+    assertFalse(failing.hasProperty("exo:title"), "an item whose check fails is not given the title");
+    assertEquals(1, warnings.stream().filter(event -> event.getFormattedMessage().contains("Cannot check the trashed item")).count());
+  }
+
+  /**
+   * The suffixed names are counted and logged once the restore paths are saved:
+   * a save that fails leaves them neither counted nor logged
+   */
+  @Test
+  void aSaveOfTheTrashedFoldersThatFailsCountsAndLogsNoSuffixedName() throws Exception {
+    Node crowded = drive(users);
+    folder(crowded, "%25");
+    session.save();
+    Node suffixed = trashedFolder(tag + "suffixed", crowded.getPath() + "/%");
+    session.save();
+    PercentFolderNameUpgradePlugin plugin = newPlugin(null, trashStorage("/Trash", workspace()), repositoryWhoseFirstSaveFails());
+    PercentFolderNameReport[] report = new PercentFolderNameReport[1];
+
+    List<ILoggingEvent> infos = logged(Level.INFO, () -> report[0] = plugin.upgrade());
+
+    assertEquals(1, report[0].getFailed());
+    assertEquals(0, report[0].getSuffixed());
+    assertEquals(0, report[0].getRestorePathsUpdated());
+    assertEquals(0, infos.stream().filter(event -> event.getFormattedMessage().contains("its parent already holds")).count());
+    assertEquals(crowded.getPath() + "/%", restorePath(suffixed), "the restore path is not saved");
   }
 
   @Test
@@ -1134,6 +1176,45 @@ class PercentFolderNameUpgradePluginTest {
     doAnswer(invocation -> {
       foldersOpened.incrementAndGet();
       return recordingSaves(repository.getSystemSession(workspace()), "folders", savedBy);
+    }).when(delegating).getSystemSession(workspace());
+    RepositoryService service = mock(RepositoryService.class);
+    when(service.getDefaultRepository()).thenReturn(delegating);
+    return service;
+  }
+
+  /**
+   * A repository service whose sessions on the workspace of the folders refuse
+   * the lookup of one path, with the trash configured in a workspace of its own
+   */
+  private RepositoryService repositoryWhoseLookupFails(String lookup) throws Exception {
+    ManageableRepository delegating = mock(ManageableRepository.class, delegatesTo(repository));
+    doAnswer(invocation -> {
+      Session real = repository.getSystemSession(workspace());
+      Session failingOnOnePath = mock(Session.class, delegatesTo(real));
+      doThrow(new IllegalStateException("lookup failure")).when(failingOnOnePath).itemExists(lookup);
+      return failingOnOnePath;
+    }).when(delegating).getSystemSession(workspace());
+    doAnswer(invocation -> repository.getSystemSession(workspace())).when(delegating).getSystemSession("trash-workspace");
+    RepositoryService service = mock(RepositoryService.class);
+    when(service.getDefaultRepository()).thenReturn(delegating);
+    return service;
+  }
+
+  /**
+   * A repository service whose first session on the workspace, the one the pass
+   * over the trashed folders runs in, refuses its save
+   */
+  private RepositoryService repositoryWhoseFirstSaveFails() throws Exception {
+    AtomicInteger opened = new AtomicInteger();
+    ManageableRepository delegating = mock(ManageableRepository.class, delegatesTo(repository));
+    doAnswer(invocation -> {
+      Session real = repository.getSystemSession(workspace());
+      if (opened.incrementAndGet() > 1) {
+        return real;
+      }
+      Session refusing = mock(Session.class, delegatesTo(real));
+      doThrow(new RepositoryException("The save is refused")).when(refusing).save();
+      return refusing;
     }).when(delegating).getSystemSession(workspace());
     RepositoryService service = mock(RepositoryService.class);
     when(service.getDefaultRepository()).thenReturn(delegating);

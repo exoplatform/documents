@@ -36,6 +36,7 @@ import java.security.AccessControlException;
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
 import javax.jcr.Property;
+import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.jcr.Workspace;
 import javax.jcr.nodetype.NodeType;
@@ -51,6 +52,7 @@ import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -59,6 +61,7 @@ import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.PropertiesParam;
 import org.exoplatform.container.xml.ValueParam;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.documents.storage.jcr.util.JCRSQLTestSupport;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -342,6 +345,42 @@ public class TrashStorageImplTest {
   public void trashHomeAndTrashWorkspaceAreTheOnesTheStorageIsConfiguredWith() {
     assertEquals("trashHomeNodePath", trashStorage.getTrashHome());
     assertEquals("trashWorkspace", trashStorage.getTrashWorkspace());
+  }
+
+  /**
+   * The user name reaches the engine inside a string literal: the statement
+   * parses, under the repository's own grammar, to the user name as it is
+   */
+  @Test
+  public void theQuotesOfTheUserNameOfTheTrashedItemsQueryAreWrittenTwice() throws Exception {
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    when(sessionProvider.getSession(anyString(), eq(repository))).thenReturn(session);
+    Workspace workspace = mock(Workspace.class);
+    QueryManager queryManager = mock(QueryManager.class);
+    Query query = mock(Query.class);
+    QueryResult queryResult = mock(QueryResult.class);
+    NodeIterator nodeIterator = mock(NodeIterator.class);
+    when(session.getWorkspace()).thenReturn(workspace);
+    when(workspace.getQueryManager()).thenReturn(queryManager);
+    when(queryManager.createQuery(anyString(), eq(Query.SQL))).thenReturn(query);
+    when(query.execute()).thenReturn(queryResult);
+    when(queryResult.getNodes()).thenReturn(nodeIterator);
+
+    trashStorage.getAllNodeInTrashByUser(sessionProvider, "o'brien");
+    trashStorage.getAllNodeInTrashByUser(sessionProvider, "o''brien");
+
+    ArgumentCaptor<String> statements = ArgumentCaptor.forClass(String.class);
+    verify(queryManager, times(2)).createQuery(statements.capture(), eq(Query.SQL));
+    assertEquals(List.of("o'brien"), valuesTheEngineReads(statements.getAllValues().get(0)));
+    assertEquals(List.of("o''brien"), valuesTheEngineReads(statements.getAllValues().get(1)));
+  }
+
+  private static List<String> valuesTheEngineReads(String statement) {
+    try {
+      return JCRSQLTestSupport.parsedStringValues(statement);
+    } catch (RepositoryException e) {
+      throw new AssertionError("The repository refuses the statement: " + statement, e);
+    }
   }
 
   @Test

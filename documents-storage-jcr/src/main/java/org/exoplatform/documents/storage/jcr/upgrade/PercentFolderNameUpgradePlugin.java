@@ -126,8 +126,10 @@ import org.exoplatform.services.log.Log;
  * such a folder the title {@code %} when it has none, so that restoring it does
  * not bring back a folder named {@code %}, nor shows it
  * under its node name. Each trashed item is checked on its own: an item whose
- * check fails keeps its restore path and is logged, the others are handled, and
- * the run fails, so that the item is checked again at the next start.
+ * check fails is not given a new name of its own and is logged, its restore
+ * path still following a trashed folder renamed above it; the others are
+ * handled, and the run fails, so that the item is checked again at the next
+ * start. The suffixed names are counted and logged once the save has succeeded.
  * <p>
  * Known limit: a folder named {@code %} held by a trashed folder is not renamed,
  * the search running under the two trees only; it comes back under its name
@@ -255,13 +257,14 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       foldersSession = trash.isIn(workspace) ? session : openSession(workspace);
       List<TrashedItem> items = trashedItems(session, trash, workspace);
       Map<String, String> renamed = new TreeMap<>(LONGEST_FIRST);
+      List<Map.Entry<String, String>> suffixed = new ArrayList<>();
       for (TrashedItem item : items) {
         String newRestorePath;
         try {
-          newRestorePath = newRestorePath(item, foldersSession, report);
+          newRestorePath = newRestorePath(item, foldersSession);
         } catch (Exception e) {
           report.failure();
-          LOG.warn("Cannot check the trashed item restored to {}. It keeps its restore path, the other trashed folders are handled. Retried at the next start",
+          LOG.warn("Cannot check the trashed item restored to {}. It is given no new name of its own, the other trashed folders are handled. Retried at the next start",
                    item.restorePath(),
                    e);
           continue;
@@ -269,11 +272,15 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
         if (newRestorePath != null) {
           renamed.put(item.restorePath(), newRestorePath);
           giveTitleIfMissing(item.node());
+          if (isSuffixed(newRestorePath)) {
+            suffixed.add(Map.entry(item.restorePath(), newRestorePath));
+          }
         }
       }
       int rewritten = rewriteRestorePaths(items, renamed).size();
       session.save();
       report.restorePathsRewritten(rewritten);
+      reportSuffixed(suffixed, report);
     } catch (Exception e) {
       report.failure();
       LOG.warn("Cannot give the restore paths of the trashed folders named '%' their new name. Retried at the next start", e);
@@ -291,25 +298,33 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
    * The restore path a trashed item is given, for a folder restored as a folder
    * named {@code %}: its restore path ending with the first free name
    * ({@link #freePath}), which the trashed folders that share a restore path
-   * share. A suffixed name is counted and logged. Each item is checked on its
-   * own, so the check of one that fails leaves the others to be handled.
+   * share. Each item is checked on its own, so the check of one that fails
+   * leaves the others to be handled.
    *
-   * @return the new restore path, or null when the item keeps its own
+   * @return the new restore path, or null when the item is not given one
    */
-  private String newRestorePath(TrashedItem item, Session foldersSession, PercentFolderNameReport report) throws RepositoryException {
+  private String newRestorePath(TrashedItem item, Session foldersSession) throws RepositoryException {
     if (!isRestoredAsPercentFolder(item)) {
       return null;
     }
-    String newRestorePath = freePath(foldersSession, StringUtils.substringBeforeLast(item.restorePath(), "/"));
-    if (isSuffixed(newRestorePath)) {
+    return freePath(foldersSession, StringUtils.substringBeforeLast(item.restorePath(), "/"));
+  }
+
+  /**
+   * Counts and logs the trashed folders given a suffixed name, once the save of
+   * their restore paths has succeeded
+   *
+   * @param suffixed the restore path of each, and the one it is given
+   */
+  private void reportSuffixed(List<Map.Entry<String, String>> suffixed, PercentFolderNameReport report) {
+    for (Map.Entry<String, String> restorePath : suffixed) {
       report.folderSuffixed();
       LOG.info("The trashed folder restored to {} is restored to {}: its parent already holds a node named '{}'. Its title stays '{}'",
-               item.restorePath(),
-               newRestorePath,
+               restorePath.getKey(),
+               restorePath.getValue(),
                NodeNameUtil.appNodeName(PERCENT_NAME),
                PERCENT_NAME);
     }
-    return newRestorePath;
   }
 
   /**

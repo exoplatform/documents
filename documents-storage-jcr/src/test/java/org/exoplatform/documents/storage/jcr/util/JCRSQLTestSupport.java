@@ -25,7 +25,10 @@ import org.exoplatform.services.jcr.impl.core.LocationFactory;
 import org.exoplatform.services.jcr.impl.core.NamespaceRegistryImpl;
 import org.exoplatform.services.jcr.impl.core.query.DefaultQueryNodeFactory;
 import org.exoplatform.services.jcr.impl.core.query.LocationStepQueryNode;
+import org.exoplatform.services.jcr.impl.core.query.NAryQueryNode;
+import org.exoplatform.services.jcr.impl.core.query.QueryNode;
 import org.exoplatform.services.jcr.impl.core.query.QueryRootNode;
+import org.exoplatform.services.jcr.impl.core.query.RelationQueryNode;
 import org.exoplatform.services.jcr.impl.core.query.sql.JCRSQLQueryBuilder;
 
 /**
@@ -54,9 +57,7 @@ public final class JCRSQLTestSupport {
    * @throws RepositoryException when the engine refuses the statement
    */
   public static String parsedPath(String statement) throws RepositoryException {
-    QueryRootNode root = JCRSQLQueryBuilder.createQuery(statement,
-                                                        new LocationFactory(new NamespaceRegistryImpl()),
-                                                        new DefaultQueryNodeFactory());
+    QueryRootNode root = parse(statement);
     List<String> segments = new ArrayList<>();
     for (LocationStepQueryNode step : root.getLocationNode().getPathSteps()) {
       StringBuilder segment = new StringBuilder(step.getNameTest() == null ? "%" : step.getNameTest().getName());
@@ -66,6 +67,39 @@ public final class JCRSQLTestSupport {
       segments.add(segment.toString());
     }
     return String.join("/", segments);
+  }
+
+  /**
+   * Parses the statement, which the engine refuses when a literal is left
+   * open, and returns the string literals its predicates compare a property
+   * to, as the engine read them.
+   *
+   * @param statement the JCR SQL statement
+   * @return the values, in the order of the predicates
+   * @throws RepositoryException when the engine refuses the statement
+   */
+  public static List<String> parsedStringValues(String statement) throws RepositoryException {
+    List<String> values = new ArrayList<>();
+    for (LocationStepQueryNode step : parse(statement).getLocationNode().getPathSteps()) {
+      collectStringValues(step.getPredicates(), values);
+    }
+    return values;
+  }
+
+  private static QueryRootNode parse(String statement) throws RepositoryException {
+    return JCRSQLQueryBuilder.createQuery(statement, new LocationFactory(new NamespaceRegistryImpl()), new DefaultQueryNodeFactory());
+  }
+
+  private static void collectStringValues(QueryNode[] nodes, List<String> values) {
+    for (QueryNode node : nodes) {
+      if (node instanceof RelationQueryNode relation) {
+        if (relation.getStringValue() != null) {
+          values.add(relation.getStringValue());
+        }
+      } else if (node instanceof NAryQueryNode operands) {
+        collectStringValues(operands.getOperands(), values);
+      }
+    }
   }
 
 }

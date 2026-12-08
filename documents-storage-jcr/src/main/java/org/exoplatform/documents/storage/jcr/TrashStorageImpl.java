@@ -232,7 +232,8 @@ public class TrashStorageImpl implements TrashStorage {
   public List<Node> getAllNodeInTrashByUser(SessionProvider sessionProvider,
                                             String userName) throws RepositoryException {
     StringBuilder query = new StringBuilder(
-        "SELECT * FROM nt:base WHERE exo:restorePath IS NOT NULL AND exo:lastModifier='").append(userName).append("'");
+        "SELECT * FROM nt:base WHERE exo:restorePath IS NOT NULL AND exo:lastModifier='").append(userName.replace("'", "''"))
+                                                                                         .append("'");
     return selectNodesByQuery(sessionProvider, query.toString(), Query.SQL);
   }
 

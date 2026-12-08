@@ -181,7 +181,7 @@
       <name>DocumentsPercentFolderNameUpgrade</name>
       <set-method>addUpgradePlugin</set-method>
       <type>org.exoplatform.documents.storage.jcr.upgrade.PercentFolderNameUpgradePlugin</type>
-      <description>Stores the folders named '%' as '%25', as folder creation does, and updates the WebDAV path mappings below them</description>
+      <description>Stores the folders named '%' as '%25', or the first free '% (n)' when '%25' is taken, and carries the rename to their title, the restore paths of trashed items and the WebDAV path mappings</description>
       <init-params>
         <value-param>
           <name>product.group.id</name>
