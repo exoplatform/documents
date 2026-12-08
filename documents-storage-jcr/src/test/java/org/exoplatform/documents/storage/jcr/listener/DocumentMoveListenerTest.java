@@ -267,7 +267,7 @@ class DocumentMoveListenerTest {
   /**
    * A move saved through a system session on a thread with no user, with an
    * anonymous one or with the system's, and a move saved by an anonymous
-   * session: no user is identified (Q2), nothing built. Mutants: the
+   * session: no user is identified, nothing built. Mutants: the
    * thread's identity taken without checking it is a user's; an anonymous
    * event user read as a user.
    */

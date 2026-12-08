@@ -374,7 +374,7 @@ class DocumentMoveRepositoryTest {
 
   /**
    * A folder moved into a space through a system session on a thread with no
-   * user: no user is identified (Q2), and every node carrying its own list
+   * user: no user is identified, and every node carrying its own list
    * keeps it without its owner's entries, the folder left to the
    * administrators alone, john's document to the user it was shared with.
    * Mutant: a system session's move with no user merged as before.

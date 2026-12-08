@@ -82,7 +82,7 @@ class ArrivalRecordFoldTest {
 
   /**
    * An arrival's step merges its folder for the user and the source path its
-   * record names, who are decided again at the node's turn (Q4), and the
+   * record names, who are decided again at the node's turn, and the
    * current-list test reads the same origin. Mutants: the fold's step built
    * without the record's origin; the plan's test origin dropped.
    */

@@ -247,7 +247,7 @@ class DocumentArrivalHandlerTest {
   /**
    * A move no user is identified for (a system session with no user on its
    * thread, an anonymous one) arrives for no identified user, every node
-   * carrying its own list keeping it without its owner's entries (Q2), and a
+   * carrying its own list keeping it without its owner's entries, and a
    * warning names the move. Mutants: the arrival skipped for no user; the
    * warning dropped.
    */
