@@ -310,6 +310,27 @@ class WebdavLockOwnerTest {
     assertRefused(423, () -> handler.delete(sessionOf(COLLEAGUE), folderPath));
 
     assertLockedBy(OWNER, document);
+    assertTrue(systemSession.itemExists(folderPath), "the folder stays");
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
+  }
+
+  @Test
+  void anEditorDeletingAFolderHoldingALockedDocumentTheEditorCannotSeeIsRefusedAndTheLockStays() throws Exception {
+    String folderPath = addFolder("editor-delete-hidden-folder");
+    String document = addDocument(folderPath + "/hidden-locked.txt");
+    Node hidden = (Node) systemSession.getItem(document);
+    hidden.addMixin("exo:privilegeable");
+    ((ExtendedNode) hidden).setPermissions(Map.of(OWNER.getUserId(), EDIT_AND_REMOVE));
+    systemSession.save();
+    Session ownerSession = sessionOf(OWNER);
+    ((Node) ownerSession.getItem(document)).lock(false, false);
+    ownerSession.save();
+    assertFalse(sessionOf(COLLEAGUE).itemExists(document), "the editor cannot see the locked document");
+
+    assertRefused(423, () -> handler.delete(sessionOf(COLLEAGUE), folderPath));
+
+    assertLockedBy(OWNER, document);
+    assertTrue(systemSession.itemExists(folderPath), "the folder stays");
     verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
   }
 
@@ -321,7 +342,9 @@ class WebdavLockOwnerTest {
     assertRefused(423, () -> handler.move(sessionOf(COLLEAGUE), folderPath, FOLDER_PATH + "/editor-moved-folder", false));
 
     assertLockedBy(OWNER, document);
+    assertTrue(systemSession.itemExists(folderPath), "the folder stays");
     assertFalse(systemSession.itemExists(FOLDER_PATH + "/editor-moved-folder"), "the folder is not moved");
+    verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
   }
 
   @Test
@@ -333,6 +356,7 @@ class WebdavLockOwnerTest {
     assertRefused(423, () -> handler.move(sessionOf(COLLEAGUE), source, folderPath, true));
 
     assertLockedBy(OWNER, document);
+    assertTrue(systemSession.itemExists(folderPath), "the folder stays");
     verify(trashStorage, never()).moveToTrash(any(Node.class), any(SessionProvider.class));
     assertTrue(systemSession.itemExists(source), "the document is not moved");
   }
