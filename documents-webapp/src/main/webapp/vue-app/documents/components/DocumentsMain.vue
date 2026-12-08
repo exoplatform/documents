@@ -273,14 +273,16 @@ export default {
     },
   },
   created() {
-    // Ids of the bulk deletes this page started while showing the user's own
-    // drive, outside a space's page. Their message names the user's Recycle
-    // Bin: it follows the drive the page shows, as the drive's menu does, not
-    // the drive the documents are in. A document of another drive listed
-    // there (through a folder shortcut, as a shared document found by a
-    // search, in another drive's folder the page reaches without opening that
-    // drive) goes to its own drive's bin while the message names the user's.
-    this.bulkDeletesFromOwnDrive = new Set();
+    // The message key of each bulk delete this page started while showing the
+    // user's own drive, outside a space's page (the user's Recycle Bin), or a
+    // space's drive (the space's Recycle Bin, whose restore is left to the
+    // space's managers and publishers). The message follows the drive the page shows,
+    // as the drive's menu does, not the drive the documents are in. A document
+    // of another drive listed there (through a folder shortcut, as a shared
+    // document found by a search, in another drive's folder the page reaches
+    // without opening that drive) goes to its own drive's bin while the
+    // message names the one shown.
+    this.bulkDeleteMessageKeys = new Map();
     this.viewType = this.$documentsUtils.getViewType(this.$root.appId);
     document.addEventListener('categories-updated', this.refreshDocument);
     document.addEventListener('categories-drawer-closed', this.resetMultiSelection);
@@ -678,9 +680,12 @@ export default {
         // A delete's id is released first, by its last message: a cancelled
         // delete still ends with a done status, and a failed one carries no
         // treated items, which the line below does not expect.
-        const fromOwnDrive = actionName === 'delete'
-          && ['done_successfully', 'done_with_errors', 'failed'].includes(actionStatus)
-          && this.bulkDeletesFromOwnDrive.delete(String(actionData.actionId));
+        const deleteEnded = actionName === 'delete'
+          && ['done_successfully', 'done_with_errors', 'failed'].includes(actionStatus);
+        const deleteMessageKey = deleteEnded && this.bulkDeleteMessageKeys.get(String(actionData.actionId));
+        if (deleteEnded) {
+          this.bulkDeleteMessageKeys.delete(String(actionData.actionId));
+        }
         const treatedItems = this.selectedDocuments.filter(file => actionData.treatedItemsIds.includes(file.id));
         this.resetSelections();
         if (actionStatus === 'done_with_errors') {
@@ -692,12 +697,11 @@ export default {
         }
         if (actionStatus === 'done_successfully') {
           this.setMultiActionLoading(false);
-          // Documents deleted from the user's own drive go to the user's Recycle
-          // Bin, which the message points to. A space drive's Recycle Bin is
-          // not every member's, so its deletions keep the generic
-          // doneSuccessfully message, as does a delete this page did not start.
-          // A delete of one element has a message of its own, in the singular.
-          let messageKey = fromOwnDrive && 'documents.bulk.delete.sentToRecycleBin' || `documents.bulk.${actionName}.doneSuccessfully`;
+          // A delete from the user's own drive or from a space's drive takes
+          // the message recorded when it started; any other delete, or one
+          // this page did not start, the generic doneSuccessfully message. A
+          // delete of one element has a message of its own, in the singular.
+          let messageKey = deleteMessageKey || `documents.bulk.${actionName}.doneSuccessfully`;
           if (actionName === 'delete' && treatedItems.length === 1) {
             messageKey = `${messageKey}.one`;
           }
@@ -980,14 +984,18 @@ export default {
       const max = Math.floor(9999);
       const random = crypto.getRandomValues(new Uint32Array(1))[0];
       const actionId =random % max;
+      // A space's drive is shown on its space's pages, and on the user's own
+      // documents page once it is opened there (its $root.spaceId).
       if (!eXo.env.portal.spaceId && String(this.$root.ownerId) === String(eXo.env.portal.userIdentityId)) {
-        this.bulkDeletesFromOwnDrive.add(String(actionId));
+        this.bulkDeleteMessageKeys.set(String(actionId), 'documents.bulk.delete.sentToRecycleBin');
+      } else if (eXo.env.portal.spaceId || this.$root.spaceId) {
+        this.bulkDeleteMessageKeys.set(String(actionId), 'documents.bulk.delete.sentToSpaceRecycleBin');
       }
       this.setMultiActionLoading(true, 'delete');
       return this.$documentFileService
         .bulkDeleteDocuments(actionId,this.selectedDocuments)
         .catch(e => {
-          this.bulkDeletesFromOwnDrive.delete(String(actionId));
+          this.bulkDeleteMessageKeys.delete(String(actionId));
           console.error(e);
         });
     },
