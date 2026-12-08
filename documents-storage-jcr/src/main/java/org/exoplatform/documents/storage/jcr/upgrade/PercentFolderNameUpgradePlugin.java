@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage.jcr.upgrade;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -66,12 +67,21 @@ import org.exoplatform.services.log.Log;
  * <p>
  * The plugin selects the folders by node name through the search index, under
  * the trees the WebDAV mappings cover, and handles them in chunks. It can run
- * again: a renamed folder no longer matches. A folder is left as it is, and
- * logged, when its parent already holds a node named {@code %25}, and when its
- * rename fails; only the second case makes the run end in an exception. The
- * plugin runs asynchronously, so a folder named {@code %25} created in the
- * parent between that check and the move makes the save fail: the folder is
- * counted as failed and retried.
+ * again: a renamed folder no longer matches. When the parent of a folder
+ * already holds a node named {@code %25}, the folder takes the first of
+ * {@code % (1)}, {@code % (2)}, ... that the parent does not hold, as a WebDAV
+ * create names a folder whose name is taken
+ * ({@link org.exoplatform.documents.storage.jcr.webdav.plugin.PathCommandHandler#allocateTechnicalName}),
+ * which is logged; its title stays {@code %}. A folder whose rename fails is
+ * left as it is, logged, and makes the run end in an exception. The plugin runs
+ * asynchronously, so a node created in the parent under the chosen name between
+ * that check and the move makes the save fail: the folder is counted as failed
+ * and retried.
+ * <p>
+ * A folder named {@code %} found below a folder renamed in the same run is
+ * handled at the path the rename gave it, whether the search lists it under its
+ * old path or its new one: it does not depend on the search index having seen
+ * the rename.
  * <p>
  * A run that ends in an exception is retried at the next start, whatever the
  * product version: the plugin overrides the three-argument
@@ -81,7 +91,8 @@ import org.exoplatform.services.log.Log;
  * normally is not run again, as {@code plugin.upgrade.execute.once} says.
  * <p>
  * A folder that has no title is shown under its node name, which is now
- * {@code %25}: the save of the rename gives it the title {@code %}.
+ * {@code %25} or a suffixed name: the save of the rename gives it the title
+ * {@code %}.
  * <p>
  * A trashed item is restored to the exact path it was trashed from, which
  * needs that path's parent. The trashed items are the nodes under the trash
@@ -99,22 +110,24 @@ import org.exoplatform.services.log.Log;
  * be written keeps its folder under its old name until it can, retried at each
  * start and logged. When the trash is in another workspace than the folders,
  * the restore paths and the folder cannot share a save: the restore paths are
- * saved first, so a folder whose own save fails is retried with its restore
- * paths already given.
+ * saved first, then the folder. When the folder's save fails, the restore paths
+ * are given back the folder's old path in a second save of the trash, and the
+ * folder is retried at the next start; if that second save fails too, which is
+ * logged, those restore paths keep the path the folder was to take.
  * <p>
  * A folder named {@code %} that is in the trash is not under the trees the
  * search covers: its restore path, when it is under one of them and its node is
- * a folder, is given {@code %25} as its last segment, and so is the restore
- * path of each item trashed from inside it before it was (a restore path that
- * starts with the folder's and a separator). The pass is once per run, in one
- * save, and gives such a folder the title {@code %} when it has none, so that
- * restoring it does not bring back a folder named {@code %},
- * nor shows it under its node name. A trashed folder whose parent already holds a
- * node named {@code %25} keeps its restore path, as a folder of the trees keeps
- * its name, and is logged. Each trashed item is checked on its own: an item
- * whose check fails keeps its restore path and is logged, the others are
- * handled, and the run fails, so that the item is checked again at the next
- * start.
+ * a folder, is given {@code %25} as its last segment, or the first of
+ * {@code % (1)}, {@code % (2)}, ... that the parent does not hold when it holds
+ * a node named {@code %25}, which is logged; trashed folders that share a
+ * restore path are given the same one. So is the restore path of each item
+ * trashed from inside it before it was (a restore path that starts with the
+ * folder's and a separator). The pass is once per run, in one save, and gives
+ * such a folder the title {@code %} when it has none, so that restoring it does
+ * not bring back a folder named {@code %}, nor shows it
+ * under its node name. Each trashed item is checked on its own: an item whose
+ * check fails keeps its restore path and is logged, the others are handled, and
+ * the run fails, so that the item is checked again at the next start.
  * <p>
  * Known limit: a folder named {@code %} held by a trashed folder is not renamed,
  * the search running under the two trees only; it comes back under its name
@@ -217,20 +230,21 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
     TrashHome trash = trashHome();
     upgradeTrashedPercentFolders(trash, report);
     Set<String> handled = new HashSet<>();
+    Map<String, String> renamedFolders = new LinkedHashMap<>();
     for (String treePath : WebDavPathMappingUpdaterAction.SUPPORTED_PATHS) {
       boolean hasMore;
       do {
-        hasMore = upgradeChunk(treePath, trash, handled, report);
+        hasMore = upgradeChunk(treePath, trash, handled, renamedFolders, report);
       } while (hasMore);
     }
     return report;
   }
 
   /**
-   * Gives the restore path of each folder named {@code %} in the trash
-   * {@code %25} as its last segment, and the folder the title {@code %} when it
-   * has none, then the restore path of each item trashed from inside such a
-   * folder the same name for it, in one save
+   * Gives the restore path of each folder named {@code %} in the trash the
+   * first free name as its last segment ({@link #freePath}), and the folder the
+   * title {@code %} when it has none, then the restore path of each item
+   * trashed from inside such a folder the same name for it, in one save
    */
   private void upgradeTrashedPercentFolders(TrashHome trash, PercentFolderNameReport report) {
     Session session = null;
@@ -257,14 +271,12 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
           giveTitleIfMissing(item.node());
         }
       }
-      int rewritten = rewriteRestorePaths(items, renamed);
+      int rewritten = rewriteRestorePaths(items, renamed).size();
       session.save();
       report.restorePathsRewritten(rewritten);
     } catch (Exception e) {
       report.failure();
-      LOG.warn("Cannot give the restore paths of the trashed folders named '%' the name '{}'. Retried at the next start",
-               NodeNameUtil.appNodeName(PERCENT_NAME),
-               e);
+      LOG.warn("Cannot give the restore paths of the trashed folders named '%' their new name. Retried at the next start", e);
     } finally {
       if (foldersSession != null && foldersSession != session) {
         foldersSession.logout();
@@ -276,11 +288,11 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
   }
 
   /**
-   * The restore path a trashed item is given: its restore path ending with
-   * {@code %25} for a folder restored as a folder named {@code %}, unless its
-   * parent already holds a node named {@code %25}, which is counted and logged.
-   * Each item is checked on its own, so the check of one that fails leaves the
-   * others to be handled.
+   * The restore path a trashed item is given, for a folder restored as a folder
+   * named {@code %}: its restore path ending with the first free name
+   * ({@link #freePath}), which the trashed folders that share a restore path
+   * share. A suffixed name is counted and logged. Each item is checked on its
+   * own, so the check of one that fails leaves the others to be handled.
    *
    * @return the new restore path, or null when the item keeps its own
    */
@@ -288,15 +300,36 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
     if (!isRestoredAsPercentFolder(item)) {
       return null;
     }
-    String newRestorePath = StringUtils.substringBeforeLast(item.restorePath(), "/") + "/" + NodeNameUtil.appNodeName(PERCENT_NAME);
-    if (foldersSession.itemExists(newRestorePath)) {
-      report.folderKeptUnderItsName();
-      LOG.warn("The trashed folder restored to {} keeps its restore path: its parent already holds a node named '{}'. Rename one of them",
+    String newRestorePath = freePath(foldersSession, StringUtils.substringBeforeLast(item.restorePath(), "/"));
+    if (isSuffixed(newRestorePath)) {
+      report.folderSuffixed();
+      LOG.info("The trashed folder restored to {} is restored to {}: its parent already holds a node named '{}'. Its title stays '{}'",
                item.restorePath(),
-               NodeNameUtil.appNodeName(PERCENT_NAME));
-      return null;
+               newRestorePath,
+               NodeNameUtil.appNodeName(PERCENT_NAME),
+               PERCENT_NAME);
     }
     return newRestorePath;
+  }
+
+  /**
+   * The path of the first node name the parent does not hold among
+   * {@code %25}, {@code % (1)}, {@code % (2)}, ...: the names a WebDAV create
+   * gives a folder named {@code %} when the name is taken
+   * ({@link org.exoplatform.documents.storage.jcr.webdav.plugin.PathCommandHandler#allocateTechnicalName}).
+   */
+  private String freePath(Session session, String parentPath) throws RepositoryException {
+    String prefix = "/".equals(parentPath) ? "" : parentPath;
+    String path = prefix + "/" + NodeNameUtil.appNodeName(PERCENT_NAME);
+    int counter = 1;
+    while (session.itemExists(path)) {
+      path = prefix + "/" + PERCENT_NAME + " (" + counter++ + ")";
+    }
+    return path;
+  }
+
+  private boolean isSuffixed(String path) {
+    return !NodeNameUtil.appNodeName(PERCENT_NAME).equals(StringUtils.substringAfterLast(path, "/"));
   }
 
   private boolean isRestoredAsPercentFolder(TrashedItem item) throws RepositoryException {
@@ -306,7 +339,17 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
         && JCRDocumentsUtil.isFolder(item.node());
   }
 
-  private boolean upgradeChunk(String treePath, TrashHome trash, Set<String> handled, PercentFolderNameReport report) {
+  /**
+   * @param renamedFolders the new path of each folder renamed in this run, in
+   *          the order of the renames: a selected path is read through them, so
+   *          that a folder listed under the old path of a folder that holds it
+   *          is handled at its current path
+   */
+  private boolean upgradeChunk(String treePath,
+                               TrashHome trash,
+                               Set<String> handled,
+                               Map<String, String> renamedFolders,
+                               PercentFolderNameReport report) {
     Session session = null;
     Session trashSession = null;
     try {
@@ -316,7 +359,11 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       List<String> paths = selectChunk(session, treePath, handled);
       for (String path : paths) {
         handled.add(path);
-        upgradeFolder(session, trashSession, trash, workspace, path, report);
+        String currentPath = currentPath(path, renamedFolders);
+        String newPath = upgradeFolder(session, trashSession, trash, workspace, currentPath, report);
+        if (newPath != null) {
+          renamedFolders.put(currentPath, newPath);
+        }
       }
       return !paths.isEmpty();
     } catch (Exception e) {
@@ -333,7 +380,19 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
     }
   }
 
-  private List<String> selectChunk(Session session, String treePath, Set<String> handled) throws RepositoryException {
+  private String currentPath(String path, Map<String, String> renamedFolders) {
+    String currentPath = path;
+    for (Map.Entry<String, String> renamed : renamedFolders.entrySet()) {
+      currentPath = WebDavMappingsMover.moved(currentPath, renamed.getKey(), renamed.getValue());
+    }
+    return currentPath;
+  }
+
+  /**
+   * The paths of the folders named {@code %} under a tree that are not handled
+   * yet, at most {@link #CHUNK_SIZE}, as the search index lists them
+   */
+  List<String> selectChunk(Session session, String treePath, Set<String> handled) throws RepositoryException {
     List<String> paths = new ArrayList<>();
     Query query = session.getWorkspace().getQueryManager().createQuery(PERCENT_NAME_QUERY.formatted(treePath), Query.SQL);
     NodeIterator nodes = query.execute().getNodes();
@@ -346,48 +405,89 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
     return paths;
   }
 
-  private void upgradeFolder(Session session,
-                             Session trashSession,
-                             TrashHome trash,
-                             String workspace,
-                             String path,
-                             PercentFolderNameReport report) {
-    String newName = NodeNameUtil.appNodeName(PERCENT_NAME);
+  /**
+   * Renames a folder named {@code %} to the first free name
+   * ({@link #freePath}), and carries the rename to its title, to the restore
+   * paths of the items trashed from below it and to the WebDAV mappings
+   *
+   * @return the folder's new path, or null when it was not renamed
+   */
+  private String upgradeFolder(Session session,
+                               Session trashSession,
+                               TrashHome trash,
+                               String workspace,
+                               String path,
+                               PercentFolderNameReport report) {
+    String newPath = null;
+    List<TrashedItem> rewritten = List.of();
+    boolean restorePathsSaved = false;
     try {
       session.refresh(false);
       if (trashSession != session) {
         trashSession.refresh(false);
       }
       if (!session.itemExists(path)) {
-        return;
+        return null;
       }
       Node node = (Node) session.getItem(path);
       if (!JCRDocumentsUtil.isFolder(node)) {
-        return;
+        return null;
       }
-      String parentPath = node.getParent().getPath();
-      String newPath = ("/".equals(parentPath) ? "" : parentPath) + "/" + newName;
-      if (session.itemExists(newPath)) {
-        report.folderKeptUnderItsName();
-        LOG.warn("The folder {} keeps its name: its parent already holds a node named '{}'. Rename one of them", path, newName);
-        return;
-      }
+      newPath = freePath(session, node.getParent().getPath());
+      String newName = StringUtils.substringAfterLast(newPath, "/");
       session.move(path, newPath);
       if (node.hasProperty(NodeTypeConstants.EXO_NAME)) {
         node.setProperty(NodeTypeConstants.EXO_NAME, newName);
       }
       giveTitleIfMissing(node);
-      int restorePaths = rewriteRestorePaths(trashedItems(trashSession, trash, workspace), Map.of(path, newPath));
+      rewritten = rewriteRestorePaths(trashedItems(trashSession, trash, workspace), Map.of(path, newPath));
       if (trashSession != session) {
         trashSession.save();
+        restorePathsSaved = true;
       }
       session.save();
       report.folderRenamed();
-      report.restorePathsRewritten(restorePaths);
+      report.restorePathsRewritten(rewritten.size());
+      if (isSuffixed(newPath)) {
+        report.folderSuffixed();
+        LOG.info("The folder {} is renamed to {}: its parent already holds a node named '{}'. Its title stays '{}'",
+                 path,
+                 newPath,
+                 NodeNameUtil.appNodeName(PERCENT_NAME),
+                 PERCENT_NAME);
+      }
       updateMappings(path, newPath, report);
+      return newPath;
     } catch (Exception e) {
       report.failure();
-      LOG.warn("Cannot rename the folder {} to '{}'. Retried at the next start", path, newName, e);
+      if (newPath == null) {
+        LOG.warn("Cannot rename the folder {}. Retried at the next start", path, e);
+      } else {
+        LOG.warn("Cannot rename the folder {} to {}. Retried at the next start", path, newPath, e);
+      }
+      if (restorePathsSaved) {
+        giveBackRestorePaths(trashSession, rewritten, path, newPath);
+      }
+      return null;
+    }
+  }
+
+  /**
+   * Gives back their restore path to the trashed items whose restore path was
+   * saved with the new path of a folder whose own save then failed: the next
+   * start may give the folder another name
+   */
+  private void giveBackRestorePaths(Session trashSession, List<TrashedItem> items, String path, String newPath) {
+    try {
+      for (TrashedItem item : items) {
+        item.node().setProperty(NodeTypeConstants.RESTORE_PATH, item.restorePath());
+      }
+      trashSession.save();
+    } catch (Exception e) {
+      LOG.warn("Cannot give back the path {} to the restore paths of the items trashed from below it, which keep the path {}",
+               path,
+               newPath,
+               e);
     }
   }
 
@@ -412,10 +512,10 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
    * @param items the trashed items
    * @param moved the new path of each old path, in the order they are applied:
    *          the longest old path first
-   * @return how many restore paths were rewritten
+   * @return the items whose restore path was rewritten
    */
-  private int rewriteRestorePaths(List<TrashedItem> items, Map<String, String> moved) throws RepositoryException {
-    int rewritten = 0;
+  private List<TrashedItem> rewriteRestorePaths(List<TrashedItem> items, Map<String, String> moved) throws RepositoryException {
+    List<TrashedItem> rewritten = new ArrayList<>();
     for (TrashedItem item : items) {
       String movedPath = item.restorePath();
       for (Map.Entry<String, String> entry : moved.entrySet()) {
@@ -423,7 +523,7 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       }
       if (!item.restorePath().equals(movedPath)) {
         item.node().setProperty(NodeTypeConstants.RESTORE_PATH, movedPath);
-        rewritten++;
+        rewritten.add(item);
       }
     }
     return rewritten;

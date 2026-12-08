@@ -18,13 +18,13 @@ package org.exoplatform.documents.storage.jcr.model;
 
 /**
  * What a run of the upgrade that stores the folders named {@code %} under
- * {@code %25} did.
+ * {@code %25}, or a suffixed name when that one is taken, did.
  */
 public class PercentFolderNameReport {
 
   private int renamed;
 
-  private int keptUnderTheirName;
+  private int suffixed;
 
   private int failed;
 
@@ -38,8 +38,12 @@ public class PercentFolderNameReport {
     return renamed;
   }
 
-  public int getKeptUnderTheirName() {
-    return keptUnderTheirName;
+  /**
+   * @return the folders, and the trashed folders, given a suffixed name because
+   *         their parent already holds a node named {@code %25}
+   */
+  public int getSuffixed() {
+    return suffixed;
   }
 
   public int getFailed() {
@@ -62,8 +66,8 @@ public class PercentFolderNameReport {
     renamed++;
   }
 
-  public void folderKeptUnderItsName() {
-    keptUnderTheirName++;
+  public void folderSuffixed() {
+    suffixed++;
   }
 
   public void failure() {
@@ -84,9 +88,9 @@ public class PercentFolderNameReport {
 
   @Override
   public String toString() {
-    return ("renamed %s, kept under their name %s, failed %s, WebDAV mappings updated %s, mapping updates failed %s, "
+    return ("renamed %s, given a suffixed name %s, failed %s, WebDAV mappings updated %s, mapping updates failed %s, "
         + "restore paths updated %s").formatted(renamed,
-                                               keptUnderTheirName,
+                                               suffixed,
                                                failed,
                                                mappingsUpdated,
                                                mappingUpdatesFailed,

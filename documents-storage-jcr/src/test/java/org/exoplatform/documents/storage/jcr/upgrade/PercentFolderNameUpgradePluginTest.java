@@ -32,11 +32,16 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
+import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.jcr.query.Query;
 
@@ -217,7 +222,7 @@ class PercentFolderNameUpgradePluginTest {
     PercentFolderNameReport report = plugin().upgrade();
 
     assertEquals(0, report.getRenamed());
-    assertEquals(0, report.getKeptUnderTheirName());
+    assertEquals(0, report.getSuffixed());
     assertEquals(0, report.getFailed());
     for (String name : List.of("%25", "100%", "%x", "x%", "%file")) {
       assertTrue(session.itemExists(drive.getPath() + "/" + name), name);
@@ -228,24 +233,106 @@ class PercentFolderNameUpgradePluginTest {
   }
 
   @Test
-  void aFolderWhoseParentAlreadyHoldsThePercentEscapedNameIsKeptAndTheOthersAreRenamed() throws Exception {
+  void aFolderWhoseParentAlreadyHoldsThePercentEscapedNameTakesTheFirstFreeSuffixedNameWithItsTitleAndRestorePaths() throws Exception {
     Node crowded = drive(users);
-    folder(crowded, "%");
+    Node percent = folder(crowded, "%");
+    percent.addMixin("mix:referenceable");
+    file(percent, "q1.docx");
     folder(crowded, "%25");
+    Node moreCrowded = drive(users);
+    folder(moreCrowded, "%");
+    folder(moreCrowded, "%25");
+    folder(moreCrowded, "% (1)");
     Node free = drive(users);
     folder(free, "%");
     session.save();
+    String identifier = percent.getUUID();
+    Node below = trashedFile(tag + "below", crowded.getPath() + "/%/a.docx");
+    Node sibling = trashedFile(tag + "sibling", crowded.getPath() + "/%25/b.docx");
+    session.save();
+    PercentFolderNameUpgradePlugin plugin = plugin();
+    PercentFolderNameReport[] report = new PercentFolderNameReport[1];
 
-    PercentFolderNameReport report = plugin().upgrade();
+    List<ILoggingEvent> infos = logged(Level.INFO, () -> report[0] = plugin.upgrade());
 
-    assertEquals(1, report.getRenamed());
-    assertEquals(1, report.getKeptUnderTheirName());
-    assertEquals(0, report.getFailed());
-    assertDoesNotThrow(() -> plugin().processUpgrade("1", "2"));
-    assertTrue(session.itemExists(crowded.getPath() + "/%"));
+    assertEquals(3, report[0].getRenamed());
+    assertEquals(2, report[0].getSuffixed());
+    assertEquals(0, report[0].getFailed());
+    assertEquals(1, report[0].getRestorePathsUpdated());
+    assertEquals(0, countPercentNamed(), "no folder named '%' is left");
+    Node suffixed = (Node) session.getItem(crowded.getPath() + "/% (1)");
+    assertEquals(identifier, suffixed.getUUID());
+    assertTrue(suffixed.hasNode("q1.docx"));
+    assertEquals("%", suffixed.getProperty("exo:title").getString());
+    assertEquals("%", JCRDocumentsUtil.getTitle(suffixed));
     assertTrue(session.itemExists(crowded.getPath() + "/%25"));
+    assertEquals(crowded.getPath() + "/% (1)/a.docx", restorePath(below));
+    assertEquals(crowded.getPath() + "/%25/b.docx", restorePath(sibling));
+    assertTrue(session.itemExists(moreCrowded.getPath() + "/% (2)"));
+    assertEquals("%", ((Node) session.getItem(moreCrowded.getPath() + "/% (2)")).getProperty("exo:title").getString());
+    assertTrue(session.itemExists(moreCrowded.getPath() + "/% (1)"));
     assertTrue(session.itemExists(free.getPath() + "/%25"));
-    assertFalse(session.itemExists(free.getPath() + "/%"));
+    assertFalse(session.itemExists(free.getPath() + "/% (1)"));
+    assertEquals(2, infos.stream().filter(event -> event.getFormattedMessage().contains("its parent already holds")).count());
+    assertDoesNotThrow(() -> plugin().processUpgrade("1", "2"));
+  }
+
+  @Test
+  void theNodeNameTheSortOrderReadsIsTheSuffixedNameWhenThePercentEscapedOneIsTaken() throws Exception {
+    Node drive = drive(users);
+    Node percent = folder(drive, "%");
+    percent.addMixin("exo:sortable");
+    percent.setProperty("exo:name", "%");
+    folder(drive, "%25");
+    session.save();
+
+    plugin().upgrade();
+
+    assertEquals("% (1)", ((Node) session.getItem(drive.getPath() + "/% (1)")).getProperty("exo:name").getString());
+  }
+
+  /**
+   * The search lists the folders under the paths it saw before the rename of a
+   * folder that holds one of them: the folder held is handled at the path the
+   * rename gave it
+   */
+  @Test
+  void aFolderListedUnderTheOldPathOfAFolderRenamedInTheRunIsRenamedAtItsNewPath() throws Exception {
+    Node drive = drive(users);
+    Node outer = folder(drive, "%");
+    Node middle = folder(outer, "%");
+    Node inner = folder(middle, "%");
+    folder(inner, "deep");
+    session.save();
+    Map<String, List<String>> listed = new HashMap<>();
+    PercentFolderNameUpgradePlugin plugin = new PercentFolderNameUpgradePlugin(initParams(), repositoryService) {
+      @Override
+      List<String> selectChunk(Session chunkSession, String treePath, Set<String> handled) throws RepositoryException {
+        if (!listed.containsKey(treePath)) {
+          List<String> paths = new ArrayList<>(super.selectChunk(chunkSession, treePath, Set.of()));
+          paths.sort(Comparator.comparingInt(String::length));
+          listed.put(treePath, paths);
+        }
+        return listed.get(treePath).stream().filter(path -> !handled.contains(path)).toList();
+      }
+
+      @Override
+      TrashStorage getTrashStorage() {
+        return trashStorage("/Trash", workspace());
+      }
+
+      @Override
+      WebDavPathMappingStorage getWebDavPathMappingStorage() {
+        return null;
+      }
+    };
+
+    PercentFolderNameReport report = plugin.upgrade();
+
+    assertEquals(3, report.getRenamed());
+    assertEquals(0, report.getFailed());
+    assertTrue(session.itemExists(drive.getPath() + "/%25/%25/%25/deep"), "a path read through every rename of the run, in order");
+    assertEquals(0, countPercentNamed());
   }
 
   @Test
@@ -486,29 +573,38 @@ class PercentFolderNameUpgradePluginTest {
   }
 
   @Test
-  void aTrashedPercentFolderWhoseParentHoldsThePercentEscapedNameKeepsItsRestorePath() throws Exception {
+  void aTrashedPercentFolderWhoseParentHoldsThePercentEscapedNameIsGivenTheFirstFreeSuffixedName() throws Exception {
     Node crowded = drive(users);
     folder(crowded, "%25");
+    Node moreCrowded = drive(users);
+    folder(moreCrowded, "%25");
+    folder(moreCrowded, "% (1)");
     Node free = drive(users);
     session.save();
-    Node kept = trashedFolder(tag + "kept", crowded.getPath() + "/%");
+    Node suffixed = trashedFolder(tag + "suffixed", crowded.getPath() + "/%");
+    Node twin = trashedFolder(tag + "twin", crowded.getPath() + "/%");
     Node below = trashedFile(tag + "below", crowded.getPath() + "/%/a.docx");
+    Node sibling = trashedFile(tag + "sibling", crowded.getPath() + "/%25/b.docx");
+    Node moreSuffixed = trashedFolder(tag + "moreSuffixed", moreCrowded.getPath() + "/%");
     Node given = trashedFolder(tag + "given", free.getPath() + "/%");
     session.save();
     PercentFolderNameUpgradePlugin plugin = plugin();
     PercentFolderNameReport[] report = new PercentFolderNameReport[1];
 
-    List<ILoggingEvent> warnings = warningsLogged(() -> report[0] = plugin.upgrade());
+    List<ILoggingEvent> infos = logged(Level.INFO, () -> report[0] = plugin.upgrade());
 
     assertEquals(0, report[0].getFailed());
-    assertEquals(1, report[0].getKeptUnderTheirName());
-    assertEquals(1, report[0].getRestorePathsUpdated());
-    assertEquals(crowded.getPath() + "/%", restorePath(kept));
-    assertEquals(crowded.getPath() + "/%/a.docx", restorePath(below));
-    assertFalse(kept.hasProperty("exo:title"), "a folder that keeps its restore path is not given the title");
+    assertEquals(3, report[0].getSuffixed());
+    assertEquals(5, report[0].getRestorePathsUpdated());
+    assertEquals(crowded.getPath() + "/% (1)", restorePath(suffixed));
+    assertEquals(crowded.getPath() + "/% (1)", restorePath(twin), "trashed folders that share a restore path share the new one");
+    assertEquals(crowded.getPath() + "/% (1)/a.docx", restorePath(below));
+    assertEquals(crowded.getPath() + "/%25/b.docx", restorePath(sibling));
+    assertEquals("%", suffixed.getProperty("exo:title").getString());
+    assertEquals(moreCrowded.getPath() + "/% (2)", restorePath(moreSuffixed));
     assertEquals(free.getPath() + "/%25", restorePath(given));
     assertEquals("%", given.getProperty("exo:title").getString());
-    assertEquals(1, warnings.stream().filter(event -> event.getFormattedMessage().contains("keeps its restore path")).count());
+    assertEquals(3, infos.stream().filter(event -> event.getFormattedMessage().contains("its parent already holds")).count());
     assertDoesNotThrow(() -> plugin.processUpgrade("1", "2"));
   }
 
@@ -829,7 +925,7 @@ class PercentFolderNameUpgradePluginTest {
     session.save();
     Node below = trashedFile(tag + "below", drive.getPath() + "/%/a.docx");
     Node percent = trashedFolder(tag + "percent", otherDrive.getPath() + "/%");
-    Node kept = trashedFolder(tag + "kept", crowded.getPath() + "/%");
+    Node suffixed = trashedFolder(tag + "suffixed", crowded.getPath() + "/%");
     session.save();
     List<String> savedBy = new ArrayList<>();
     AtomicInteger opened = new AtomicInteger();
@@ -840,11 +936,11 @@ class PercentFolderNameUpgradePluginTest {
 
     assertEquals(0, report.getFailed());
     assertEquals(1, report.getRenamed());
-    assertEquals(1, report.getKeptUnderTheirName());
-    assertEquals(2, report.getRestorePathsUpdated());
+    assertEquals(1, report.getSuffixed());
+    assertEquals(3, report.getRestorePathsUpdated());
     assertEquals(drive.getPath() + "/%25/a.docx", restorePath(below));
     assertEquals(otherDrive.getPath() + "/%25", restorePath(percent));
-    assertEquals(crowded.getPath() + "/%", restorePath(kept), "the node named '%25' is looked for in the workspace of the folders");
+    assertEquals(crowded.getPath() + "/% (1)", restorePath(suffixed), "the node named '%25' is looked for in the workspace of the folders");
     assertTrue(session.itemExists(drive.getPath() + "/%25"));
     assertEquals(4,
                  opened.get(),
@@ -882,6 +978,36 @@ class PercentFolderNameUpgradePluginTest {
     assertEquals(drive.getPath() + "/%/b.docx", restorePath(locked));
     assertTrue(session.itemExists(freeDrive.getPath() + "/%25"));
     assertEquals(freeDrive.getPath() + "/%25/a.docx", restorePath(free));
+  }
+
+  /**
+   * The restore paths are saved in the trash workspace before the folder: when
+   * the folder's save fails, they are given back the folder's old path, so that
+   * the next start, which may give the folder another name, finds them under it
+   */
+  @Test
+  void whenTheFolderSaveFailsAfterTheRestorePathsOfAnotherWorkspaceTheyAreGivenBackTheOldPath() throws Exception {
+    Node drive = drive(users);
+    folder(drive, "%");
+    session.save();
+    Node below = trashedFile(tag + "below", drive.getPath() + "/%/a.docx");
+    Node unrelated = trashedFile(tag + "unrelated", drive.getPath() + "/reports/q1.docx");
+    session.save();
+    List<String> savedBy = new ArrayList<>();
+    RepositoryService service = repositoryWhoseFolderSavesFail("trash-workspace", savedBy);
+
+    PercentFolderNameReport report = newPlugin(null, trashStorage("/Trash", "trash-workspace"), service).upgrade();
+
+    session.refresh(false);
+    assertEquals(1, report.getFailed());
+    assertEquals(0, report.getRenamed());
+    assertTrue(session.itemExists(drive.getPath() + "/%"));
+    assertFalse(session.itemExists(drive.getPath() + "/%25"));
+    assertEquals(drive.getPath() + "/%/a.docx", restorePath(below));
+    assertEquals(drive.getPath() + "/reports/q1.docx", restorePath(unrelated));
+    assertEquals(List.of("trash", "trash", "folders", "trash"),
+                 savedBy,
+                 "the trashed folders, the restore paths of the rename, the folder that fails, then the restore paths given back");
   }
 
   @Test
@@ -1014,6 +1140,27 @@ class PercentFolderNameUpgradePluginTest {
     return service;
   }
 
+  /**
+   * As {@link #repositoryWithTrashWorkspace}, with the saves of the sessions on
+   * the workspace of the folders refused
+   */
+  private RepositoryService repositoryWhoseFolderSavesFail(String trashWorkspace, List<String> savedBy) throws Exception {
+    ManageableRepository delegating = mock(ManageableRepository.class, delegatesTo(repository));
+    doAnswer(invocation -> recordingSaves(repository.getSystemSession(workspace()), "trash", savedBy)).when(delegating)
+                                                                                                     .getSystemSession(trashWorkspace);
+    doAnswer(invocation -> {
+      Session refusing = recordingSaves(repository.getSystemSession(workspace()), "folders", savedBy);
+      doAnswer(save -> {
+        savedBy.add("folders");
+        throw new RepositoryException("The save is refused");
+      }).when(refusing).save();
+      return refusing;
+    }).when(delegating).getSystemSession(workspace());
+    RepositoryService service = mock(RepositoryService.class);
+    when(service.getDefaultRepository()).thenReturn(delegating);
+    return service;
+  }
+
   private Session recordingSaves(Session real, String name, List<String> savedBy) throws Exception {
     Session recording = mock(Session.class, delegatesTo(real));
     unclosed.incrementAndGet();
@@ -1079,17 +1226,24 @@ class PercentFolderNameUpgradePluginTest {
   }
 
   private List<ILoggingEvent> warningsLogged(ThrowingRunnable run) throws Exception {
+    return logged(Level.WARN, run);
+  }
+
+  private List<ILoggingEvent> logged(Level level, ThrowingRunnable run) throws Exception {
     ListAppender<ILoggingEvent> appender = new ListAppender<>();
     Logger logger = (Logger) LoggerFactory.getLogger(PercentFolderNameUpgradePlugin.class);
+    Level configured = logger.getLevel();
     appender.start();
     logger.addAppender(appender);
+    logger.setLevel(level);
     try {
       run.run();
     } finally {
+      logger.setLevel(configured);
       logger.detachAppender(appender);
       appender.stop();
     }
-    return appender.list.stream().filter(event -> event.getLevel() == Level.WARN).toList();
+    return appender.list.stream().filter(event -> event.getLevel() == level).toList();
   }
 
   private Node trashedFolder(String name, String restorePath) throws Exception {
