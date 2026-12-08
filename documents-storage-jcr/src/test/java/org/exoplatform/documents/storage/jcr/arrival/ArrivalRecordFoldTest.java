@@ -511,15 +511,15 @@ class ArrivalRecordFoldTest {
   }
 
   /**
-   * A record written before the arrival read who brought the node names
-   * none: its step reads no user, who then reads nothing, so the retry merges
-   * nothing into the node. Mutant: such a record's step built with no origin
-   * at all, which merges whoever brought the node.
+   * A record naming no user, as a record written before the arrival read who
+   * brought the node reads back, its user, workspace and path all null: its
+   * step reads no user, who then reads nothing, so the retry merges nothing
+   * into the node. Mutant: such a record's step built with no origin at all,
+   * which merges whoever brought the node.
    */
   @Test
   void testARecordNamingNoUserMergesForNoIdentifiedUser() {
-    @SuppressWarnings("removal")
-    ArrivalFailureRecord legacy = ArrivalFailureRecord.arrival("node", WS, DRIVE, "folder", ARRIVED);
+    ArrivalFailureRecord legacy = ArrivalFailureRecord.arrival("node", WS, DRIVE, "folder", ARRIVED, ArrivalOrigin.of(null, null, null));
 
     ArrivalRetryPlan plan = fold(List.of(legacy));
 

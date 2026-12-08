@@ -289,14 +289,23 @@ class DocumentMoveListenerTest {
   }
 
   /**
-   * A mover whose identity cannot be built is nobody: the move still goes to
-   * the arrival, whose nodes then keep their lists, and is not reported
-   * failed. Mutant: the failure not caught where the identity is built (the
-   * arrival never runs).
+   * A mover whose identity cannot be built is nobody: the platform's identity
+   * cache answers null when the authenticator fails, and the move goes to the
+   * arrival for no identified user, whose nodes then keep their lists. A
+   * failure of the cache's own read is caught the same way, and the move is
+   * not reported failed. Mutant: that failure not caught where the identity
+   * is read (the arrival never runs).
    */
   @Test
   void aMoverWhoseIdentityCannotBeBuiltIsNobody() throws Exception {
-    when(userACL.getUserIdentity("john")).thenThrow(new IllegalStateException("organization down"));
+    when(userACL.getUserIdentity("john")).thenReturn(null);
+
+    listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder")));
+
+    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), isNull());
+
+    setUp();
+    when(userACL.getUserIdentity("john")).thenThrow(new IllegalStateException("cache down"));
 
     assertDoesNotThrow(() -> listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder"))));
 

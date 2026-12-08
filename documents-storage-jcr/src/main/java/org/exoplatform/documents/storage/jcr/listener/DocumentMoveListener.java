@@ -162,7 +162,9 @@ public class DocumentMoveListener implements EventListener {
    * @return who made a move: the user of the session that saved it, through
    *         the thread's identity when it names them, else built from their
    *         id; for a system session, the thread's user; null for no user, an
-   *         anonymous one, or an identity that cannot be built
+   *         anonymous one, or an identity that cannot be built, which the
+   *         platform's identity cache answers with null, or with a failure of
+   *         its own read
    */
   private Identity getMover(Event event) {
     String userId = event.getUserID();
@@ -180,7 +182,7 @@ public class DocumentMoveListener implements EventListener {
     try {
       return userACL.getUserIdentity(userId);
     } catch (RuntimeException e) {
-      LOG.warn("The identity of user {}, who made a move, could not be built: it is handled for no identified user", userId, e);
+      LOG.warn("The identity of user {}, who made a move, could not be read: it is handled for no identified user", userId, e);
       return null;
     }
   }
