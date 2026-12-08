@@ -335,6 +335,51 @@ class PercentFolderNameUpgradePluginTest {
     assertEquals(0, countPercentNamed());
   }
 
+  /**
+   * The plugin runs asynchronously: a folder the search listed can be deleted
+   * before its turn comes. It is skipped, and is not a failed rename, so the
+   * run does not end in an exception for a folder nobody has to rename.
+   */
+  @Test
+  void aFolderDeletedBetweenTheSearchAndItsTurnIsSkippedAndTheRunDoesNotFail() throws Exception {
+    Node vanishingDrive = drive(users);
+    Node vanishing = folder(vanishingDrive, "%");
+    Node keptDrive = drive(users);
+    folder(keptDrive, "%");
+    session.save();
+    String vanishingPath = vanishing.getPath();
+    AtomicInteger deleted = new AtomicInteger();
+    PercentFolderNameUpgradePlugin plugin = new PercentFolderNameUpgradePlugin(initParams(), repositoryService) {
+      @Override
+      List<String> selectChunk(Session chunkSession, String treePath, Set<String> handled) throws RepositoryException {
+        List<String> paths = super.selectChunk(chunkSession, treePath, handled);
+        if (paths.contains(vanishingPath) && deleted.incrementAndGet() == 1) {
+          vanishing.remove();
+          session.save();
+        }
+        return paths;
+      }
+
+      @Override
+      TrashStorage getTrashStorage() {
+        return trashStorage("/Trash", workspace());
+      }
+
+      @Override
+      WebDavPathMappingStorage getWebDavPathMappingStorage() {
+        return null;
+      }
+    };
+
+    PercentFolderNameReport report = plugin.upgrade();
+
+    assertEquals(1, deleted.get());
+    assertEquals(1, report.getRenamed());
+    assertEquals(0, report.getFailed());
+    assertTrue(session.itemExists(keptDrive.getPath() + "/%25"));
+    assertFalse(session.itemExists(vanishingDrive.getPath() + "/%25"));
+  }
+
   @Test
   void aSecondRunFindsNothingToRename() throws Exception {
     Node drive = drive(users);
@@ -563,12 +608,15 @@ class PercentFolderNameUpgradePluginTest {
     PercentFolderNameReport report = plugin.upgrade();
 
     assertEquals(0, report.getRenamed());
+    assertEquals(2, report.getTrashedRenamed());
     assertEquals(2, report.getRestorePathsUpdated());
     assertEquals(0, report.getFailed());
     assertEquals(drive.getPath() + "/%25", restorePath(trashedPercent));
     assertEquals(spaceDrive.getPath() + "/%25", restorePath(trashedSpacePercent));
     assertEquals("%", trashedPercent.getName());
-    assertEquals(0, plugin.upgrade().getRestorePathsUpdated());
+    PercentFolderNameReport second = plugin.upgrade();
+    assertEquals(0, second.getRestorePathsUpdated());
+    assertEquals(0, second.getTrashedRenamed());
     assertEquals(drive.getPath() + "/%25", restorePath(trashedPercent));
   }
 
@@ -594,6 +642,7 @@ class PercentFolderNameUpgradePluginTest {
     List<ILoggingEvent> infos = logged(Level.INFO, () -> report[0] = plugin.upgrade());
 
     assertEquals(0, report[0].getFailed());
+    assertEquals(4, report[0].getTrashedRenamed());
     assertEquals(3, report[0].getSuffixed());
     assertEquals(5, report[0].getRestorePathsUpdated());
     assertEquals(crowded.getPath() + "/% (1)", restorePath(suffixed));
@@ -629,6 +678,7 @@ class PercentFolderNameUpgradePluginTest {
     List<ILoggingEvent> warnings = warningsLogged(() -> report[0] = plugin.upgrade());
 
     assertEquals(1, report[0].getFailed());
+    assertEquals(1, report[0].getTrashedRenamed());
     assertEquals(1, report[0].getRestorePathsUpdated());
     assertEquals(drive.getPath() + "/%25", restorePath(handled));
     assertEquals("%", handled.getProperty("exo:title").getString());
@@ -659,6 +709,7 @@ class PercentFolderNameUpgradePluginTest {
     List<ILoggingEvent> warnings = warningsLogged(() -> report[0] = plugin.upgrade());
 
     assertEquals(1, report[0].getFailed());
+    assertEquals(1, report[0].getTrashedRenamed());
     assertEquals(3, report[0].getRestorePathsUpdated());
     assertEquals(parent + "/%25", restorePath(outer));
     assertEquals(parent + "/%25/%", restorePath(failing), "no new name of its own: its last segment is as it was");
@@ -684,6 +735,7 @@ class PercentFolderNameUpgradePluginTest {
     List<ILoggingEvent> infos = logged(Level.INFO, () -> report[0] = plugin.upgrade());
 
     assertEquals(1, report[0].getFailed());
+    assertEquals(0, report[0].getTrashedRenamed());
     assertEquals(0, report[0].getSuffixed());
     assertEquals(0, report[0].getRestorePathsUpdated());
     assertEquals(0, infos.stream().filter(event -> event.getFormattedMessage().contains("its parent already holds")).count());
@@ -751,6 +803,7 @@ class PercentFolderNameUpgradePluginTest {
     PercentFolderNameReport report = plugin().upgrade();
 
     assertEquals(1, report.getFailed());
+    assertEquals(0, report.getTrashedRenamed());
     assertEquals(0, report.getRestorePathsUpdated());
     assertEquals(drive.getPath() + "/%", restorePath(writable));
     assertEquals(drive.getPath() + "/%", restorePath(locked));
@@ -978,6 +1031,7 @@ class PercentFolderNameUpgradePluginTest {
 
     assertEquals(0, report.getFailed());
     assertEquals(1, report.getRenamed());
+    assertEquals(2, report.getTrashedRenamed());
     assertEquals(1, report.getSuffixed());
     assertEquals(3, report.getRestorePathsUpdated());
     assertEquals(drive.getPath() + "/%25/a.docx", restorePath(below));

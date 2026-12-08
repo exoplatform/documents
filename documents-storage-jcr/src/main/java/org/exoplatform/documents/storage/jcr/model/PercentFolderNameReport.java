@@ -24,6 +24,8 @@ public class PercentFolderNameReport {
 
   private int renamed;
 
+  private int trashedRenamed;
+
   private int suffixed;
 
   private int failed;
@@ -34,13 +36,26 @@ public class PercentFolderNameReport {
 
   private int restorePathsUpdated;
 
+  /**
+   * @return the folders under the two trees whose rename was saved; the trashed
+   *         folders are counted by {@link #getTrashedRenamed()}
+   */
   public int getRenamed() {
     return renamed;
   }
 
   /**
+   * @return the trashed folders given a new name as the last segment of their
+   *         restore path
+   */
+  public int getTrashedRenamed() {
+    return trashedRenamed;
+  }
+
+  /**
    * @return the folders, and the trashed folders, given a suffixed name because
-   *         their parent already holds a node named {@code %25}
+   *         their parent already holds a node named {@code %25}: a part of
+   *         {@link #getRenamed()} and of {@link #getTrashedRenamed()}
    */
   public int getSuffixed() {
     return suffixed;
@@ -66,6 +81,10 @@ public class PercentFolderNameReport {
     renamed++;
   }
 
+  public void trashedFoldersRenamed(int count) {
+    trashedRenamed += count;
+  }
+
   public void folderSuffixed() {
     suffixed++;
   }
@@ -88,8 +107,10 @@ public class PercentFolderNameReport {
 
   @Override
   public String toString() {
-    return ("renamed %s, given a suffixed name %s, failed %s, WebDAV mappings updated %s, mapping updates failed %s, "
+    return ("folders renamed %s, trashed folders renamed %s, folders and trashed folders given a suffixed name %s, "
+        + "failed %s, WebDAV mappings updated %s, mapping updates failed %s, "
         + "restore paths updated %s").formatted(renamed,
+                                               trashedRenamed,
                                                suffixed,
                                                failed,
                                                mappingsUpdated,

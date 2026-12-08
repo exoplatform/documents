@@ -75,8 +75,11 @@ import org.exoplatform.services.log.Log;
  * which is logged; its title stays {@code %}. A folder whose rename fails is
  * left as it is, logged, and makes the run end in an exception. The plugin runs
  * asynchronously, so a node created in the parent under the chosen name between
- * that check and the move makes the save fail: the folder is counted as failed
- * and retried.
+ * that check and the move makes the move or its save fail when the parent
+ * refuses same-name siblings, as an {@code nt:folder} does: the folder is
+ * counted as failed and retried. Under an {@code nt:unstructured} parent, which
+ * allows them, the folder becomes a same-name sibling of that node, at the next
+ * index.
  * <p>
  * A folder named {@code %} found below a folder renamed in the same run is
  * handled at the path the rename gave it, whether the search lists it under its
@@ -129,7 +132,8 @@ import org.exoplatform.services.log.Log;
  * check fails is not given a new name of its own and is logged, its restore
  * path still following a trashed folder renamed above it; the others are
  * handled, and the run fails, so that the item is checked again at the next
- * start. The suffixed names are counted and logged once the save has succeeded.
+ * start. The trashed folders renamed and those given a suffixed name are
+ * counted, and the suffixed names logged, once the save has succeeded.
  * <p>
  * Known limit: a folder named {@code %} held by a trashed folder is not renamed,
  * the search running under the two trees only; it comes back under its name
@@ -258,6 +262,7 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       List<TrashedItem> items = trashedItems(session, trash, workspace);
       Map<String, String> renamed = new TreeMap<>(LONGEST_FIRST);
       List<Map.Entry<String, String>> suffixed = new ArrayList<>();
+      int given = 0;
       for (TrashedItem item : items) {
         String newRestorePath;
         try {
@@ -272,6 +277,7 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
         if (newRestorePath != null) {
           renamed.put(item.restorePath(), newRestorePath);
           giveTitleIfMissing(item.node());
+          given++;
           if (isSuffixed(newRestorePath)) {
             suffixed.add(Map.entry(item.restorePath(), newRestorePath));
           }
@@ -280,6 +286,7 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
       int rewritten = rewriteRestorePaths(items, renamed).size();
       session.save();
       report.restorePathsRewritten(rewritten);
+      report.trashedFoldersRenamed(given);
       reportSuffixed(suffixed, report);
     } catch (Exception e) {
       report.failure();
