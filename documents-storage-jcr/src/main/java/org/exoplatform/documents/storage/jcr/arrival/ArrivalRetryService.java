@@ -670,7 +670,8 @@ public class ArrivalRetryService {
   /**
    * @return the step as the node's turn places it: a merge whose folder waits
    *         becomes the removal alone; a merge whose folder a nearer kept
-   *         ancestor replaces takes that ancestor's entries
+   *         ancestor replaces takes that ancestor's entries, for the same
+   *         origin
    */
   private static NodeArrivalStep place(NodeArrivalStep step, NodeTurn turn) {
     if (step.rule() != NodeArrivalRule.ARRIVAL || step.folderId() == null) {
@@ -680,7 +681,7 @@ public class ArrivalRetryService {
       return NodeArrivalStep.removal();
     }
     String nearer = turn.nearerFolders().get(step.folderId());
-    return nearer == null ? step : NodeArrivalStep.arrival(nearer);
+    return nearer == null ? step : step.withFolder(nearer);
   }
 
   private NodeArrivalOutcome handleNode(String workspace,
