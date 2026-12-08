@@ -30,6 +30,7 @@ import org.exoplatform.documents.storage.jcr.constant.ArrivalRetryPlanKind;
 import org.exoplatform.documents.storage.jcr.model.ArrivalRetryPlan;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureCase;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -39,7 +40,8 @@ import org.exoplatform.services.jcr.access.PermissionType;
  * The retry of a failed arrival): from the list the first record started from
  * (an arrival's or a restore's recorded list, a version restore's list from
  * before it), each record in its stamp's order applies its rule: an arrival
- * #28c's rule with its destination folder, a restore from the trash or the
+ * #28c's rule with its destination folder, for the user who brought the node
+ * and the path it came from, as recorded, a restore from the trash or the
  * quarantine D-41's test (its list gives the space's managers every right:
  * 480367's rule, else #28c's with its nearest kept ancestor or the folder it
  * landed in), a version restore none, the list being kept as the board's rule
@@ -101,8 +103,9 @@ final class ArrivalRecordFold {
     ArrivalFailureRecord last = records.get(records.size() - 1);
     boolean versionRestoresOnly = records.stream().allMatch(ArrivalRecordFold::isVersionRestore);
     String testFolderId = getLastArrivalOrRestore(records).map(ArrivalRecordFold::getFolderId).orElse(null);
+    ArrivalOrigin testOrigin = getLastArrivalOrRestore(records).map(ArrivalRecordFold::getOrigin).orElse(null);
     if (!isVersionRestore(last) && last.accessList() == null) {
-      return new ArrivalRetryPlan(ArrivalRetryPlanKind.CURRENT_LIST_TEST, null, null, null, testFolderId, false);
+      return new ArrivalRetryPlan(ArrivalRetryPlanKind.CURRENT_LIST_TEST, null, null, null, testFolderId, testOrigin, false);
     }
     int changedAt = getChangedAt(records, owner, keptBySpace);
     Map<String, List<String>> expected = isLeftBy(last, current, owner, keptBySpace) ? current : getLeftList(last);
@@ -113,34 +116,42 @@ final class ArrivalRecordFold {
                                               .findFirst()
                                               .orElseThrow();
     if (isVersionRestore(startRecord) && startRecord.before() == null) {
-      return new ArrivalRetryPlan(ArrivalRetryPlanKind.DROP_OWN_LIST, null, null, expected, testFolderId, versionRestoresOnly);
+      return new ArrivalRetryPlan(ArrivalRetryPlanKind.DROP_OWN_LIST,
+                                  null,
+                                  null,
+                                  expected,
+                                  testFolderId,
+                                  testOrigin,
+                                  versionRestoresOnly);
     }
     Map<String, List<String>> start = getStartingList(startRecord);
     List<NodeArrivalStep> steps = new ArrayList<>();
     getLastArrivalOrRestore(records.subList(0, changedAt)).ifPresent(record -> steps.add(changedListStep(start,
                                                                                                          getFolderId(record),
+                                                                                                         getOrigin(record),
                                                                                                          keptBySpace)));
     for (ArrivalFailureRecord record : records.subList(changedAt, records.size())) {
       switch (record.failureCase()) {
-      case ARRIVAL -> steps.add(NodeArrivalStep.arrival(record.destinationFolderId()));
+      case ARRIVAL -> steps.add(NodeArrivalStep.arrival(record.destinationFolderId(), record.toOrigin()));
       case RESTORE -> steps.add(getRestoreStep(record, start, keptBySpace));
       default -> {
         // a version restore keeps the list
       }
       }
     }
-    return new ArrivalRetryPlan(ArrivalRetryPlanKind.FOLD, start, steps, expected, testFolderId, versionRestoresOnly);
+    return new ArrivalRetryPlan(ArrivalRetryPlanKind.FOLD, start, steps, expected, testFolderId, testOrigin, versionRestoresOnly);
   }
 
   /**
    * @return the step of the current-list test: a list that gives the space's
    *         managers every right reads as saved since and gets 480367's rule,
-   *         no folder merged; any other #28c's rule with the plan's folder
+   *         no folder merged; any other #28c's rule with the plan's folder,
+   *         for the origin the plan's last arrival record names
    */
   static NodeArrivalStep currentListStep(ArrivalRetryPlan plan,
                                          Map<String, List<String>> current,
                                          Predicate<Map<String, List<String>>> keptBySpace) {
-    return changedListStep(current, plan.testFolderId(), keptBySpace);
+    return changedListStep(current, plan.testFolderId(), plan.testOrigin(), keptBySpace);
   }
 
   /**
@@ -153,8 +164,9 @@ final class ArrivalRecordFold {
 
   private static NodeArrivalStep changedListStep(Map<String, List<String>> list,
                                                  String folderId,
+                                                 ArrivalOrigin origin,
                                                  Predicate<Map<String, List<String>>> keptBySpace) {
-    return keptBySpace.test(list) ? NodeArrivalStep.memberKeep() : NodeArrivalStep.arrival(folderId);
+    return keptBySpace.test(list) ? NodeArrivalStep.memberKeep() : NodeArrivalStep.arrival(folderId, origin);
   }
 
   /**
@@ -227,6 +239,15 @@ final class ArrivalRecordFold {
       return record.keptAncestorId();
     }
     return record.destinationFolderId();
+  }
+
+  /**
+   * @return the origin a record's merge reads: an arrival's, who brought the
+   *         node and the path it came from, recorded for the retry to decide
+   *         again; none for a restore's (D-41)
+   */
+  private static ArrivalOrigin getOrigin(ArrivalFailureRecord record) {
+    return record.failureCase() == ArrivalFailureCase.ARRIVAL ? record.toOrigin() : null;
   }
 
   private static Optional<ArrivalFailureRecord> getLastArrivalOrRestore(List<ArrivalFailureRecord> records) {

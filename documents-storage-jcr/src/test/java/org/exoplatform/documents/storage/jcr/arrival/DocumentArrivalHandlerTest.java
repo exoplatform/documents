@@ -39,13 +39,16 @@ import javax.jcr.Node;
 import javax.jcr.NodeIterator;
 import javax.jcr.RepositoryException;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.model.RestoredNode;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.documents.security.NodeArrivalOutcome;
@@ -66,7 +69,13 @@ import org.exoplatform.services.jcr.impl.core.query.QueryRootNode;
 import org.exoplatform.services.jcr.impl.core.query.RelationQueryNode;
 import org.exoplatform.services.jcr.impl.core.query.TraversingQueryNodeVisitor;
 import org.exoplatform.services.jcr.impl.core.query.sql.JCRSQLQueryBuilder;
+import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.space.model.Space;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 /**
  * {@link DocumentArrivalHandler} over a mocked repository and a mocked ecms
@@ -85,6 +94,9 @@ class DocumentArrivalHandlerTest {
   private static final String              RESTORED   = DRIVE + "/Documents/restored";
 
   private static final String              SOURCE     = "/Users/j___/john/Private/report.docx";
+
+  /** The user who moves the nodes */
+  private static final Identity            JOHN       = new Identity("john");
 
   /** A list giving the space's managers every right: the space keeps the node */
   private static final Map<String, List<String>> KEPT_LIST = Map.of("manager:/spaces/team",
@@ -125,6 +137,8 @@ class DocumentArrivalHandlerTest {
   private boolean                          selectionFails;
 
   private DocumentArrivalHandler           handler;
+
+  private final ListAppender<ILoggingEvent> logged    = new ListAppender<>();
 
   @BeforeEach
   void setUp() throws Exception {
@@ -175,6 +189,8 @@ class DocumentArrivalHandlerTest {
       return "key";
     });
     outcomes = request -> NodeArrivalOutcome.of(NodeArrivalStatus.WRITTEN, request.expectedList());
+    logged.start();
+    ((Logger) LoggerFactory.getLogger(DocumentArrivalHandler.class)).addAppender(logged);
     handler = new DocumentArrivalHandler(trashStorage, repositoryService) {
       @Override
       protected DocumentArrival getDocumentArrival() {
@@ -201,11 +217,19 @@ class DocumentArrivalHandlerTest {
     };
   }
 
+  @AfterEach
+  void tearDown() {
+    ((Logger) LoggerFactory.getLogger(DocumentArrivalHandler.class)).detachAppender(logged);
+  }
+
   // ---------------------------------------------------------------- moves
 
   /**
    * A move into a space's drive from outside it runs the arrival on the moved
-   * node, in the space of its folder. Mutant: the arrival call dropped.
+   * node, in the space of its folder, for its mover, from its source path in
+   * the move's workspace, no warning logged. Mutants: the arrival call
+   * dropped; the origin built without the mover or with the destination
+   * path.
    */
   @Test
   void aMoveIntoASpaceDriveArrives() throws Exception {
@@ -214,9 +238,32 @@ class DocumentArrivalHandlerTest {
     when(session.getItem(moved.getPath())).thenReturn(moved);
     when(arrival.getArrivalSpace(SOURCE, folder)).thenReturn(space);
 
-    handler.handleMove(WORKSPACE, SOURCE, moved.getPath());
+    handler.handleMove(WORKSPACE, SOURCE, moved.getPath(), JOHN);
 
-    verify(arrival).arrive(WORKSPACE, "moved", space);
+    verify(arrival).arrive(WORKSPACE, "moved", space, ArrivalOrigin.of(JOHN, WORKSPACE, SOURCE));
+    assertTrue(warnings().isEmpty(), warnings().toString());
+  }
+
+  /**
+   * A move no user is identified for (a system session with no user on its
+   * thread, an anonymous one) arrives for no identified user, every node
+   * carrying its own list keeping it without its owner's entries, and a
+   * warning names the move. Mutants: the arrival skipped for no user; the
+   * warning dropped.
+   */
+  @Test
+  void aMoveWithNoIdentifiedMoverArrivesForNoUserAndIsLogged() throws Exception {
+    ExtendedNode folder = node("folder", DRIVE + "/Documents", null);
+    ExtendedNode moved = node("moved", DRIVE + "/Documents/report.docx", folder);
+    when(session.getItem(moved.getPath())).thenReturn(moved);
+    when(arrival.getArrivalSpace(SOURCE, folder)).thenReturn(space);
+
+    handler.handleMove(WORKSPACE, SOURCE, moved.getPath(), null);
+
+    verify(arrival).arrive(WORKSPACE, "moved", space, ArrivalOrigin.of(null, WORKSPACE, SOURCE));
+    List<String> warnings = warnings();
+    assertEquals(1, warnings.size(), warnings.toString());
+    assertTrue(warnings.get(0).contains(SOURCE) && warnings.get(0).contains(moved.getPath()), warnings.get(0));
   }
 
   /**
@@ -226,11 +273,11 @@ class DocumentArrivalHandlerTest {
    */
   @Test
   void aMoveOutsideEveryDriveOrInsideItsDriveReadsNothing() throws Exception {
-    handler.handleMove(WORKSPACE, DRIVE + "/Documents/a.docx", "/Users/j___/john/Private/a.docx");
-    handler.handleMove(WORKSPACE, DRIVE + "/Documents/a.docx", DRIVE + "/Documents/sub/a.docx");
+    handler.handleMove(WORKSPACE, DRIVE + "/Documents/a.docx", "/Users/j___/john/Private/a.docx", JOHN);
+    handler.handleMove(WORKSPACE, DRIVE + "/Documents/a.docx", DRIVE + "/Documents/sub/a.docx", JOHN);
 
     verify(session, never()).getItem(anyString());
-    verify(arrival, never()).arrive(any(), any(), any());
+    verify(arrival, never()).arrive(any(), any(), any(), any());
   }
 
   /**
@@ -246,15 +293,16 @@ class DocumentArrivalHandlerTest {
     when(session.getItem(moved.getPath())).thenReturn(moved);
     when(arrival.getArrivalSpace("/Groups/spaces/team2/Documents/a.docx", folder)).thenReturn(space);
 
-    handler.handleMove(WORKSPACE, "/Groups/spaces/team2/Documents/a.docx", moved.getPath());
+    handler.handleMove(WORKSPACE, "/Groups/spaces/team2/Documents/a.docx", moved.getPath(), JOHN);
 
-    verify(arrival).arrive(WORKSPACE, "moved", space);
+    verify(arrival).arrive(WORKSPACE, "moved", space, ArrivalOrigin.of(JOHN, WORKSPACE, "/Groups/spaces/team2/Documents/a.docx"));
   }
 
   /**
    * A node whose space cannot be resolved keeps its lists, and is recorded as
-   * an arrival with its drive and folder for the retry. Mutant: the record
-   * dropped.
+   * an arrival with its drive, its folder and its origin, the mover and the
+   * source path, for the retry to decide again. Mutants: the record dropped;
+   * recorded without its origin.
    */
   @Test
   void aMoveWhoseSpaceCannotBeResolvedIsRecorded() throws Exception {
@@ -263,10 +311,11 @@ class DocumentArrivalHandlerTest {
     when(session.getItem(moved.getPath())).thenReturn(moved);
     when(arrival.getArrivalSpace(SOURCE, folder)).thenThrow(new RepositoryException("down"));
 
-    handler.handleMove(WORKSPACE, SOURCE, moved.getPath());
+    handler.handleMove(WORKSPACE, SOURCE, moved.getPath(), JOHN);
 
-    verify(arrival, never()).arrive(any(), any(), any());
-    assertEquals(List.of(ArrivalFailureRecord.arrival("moved", WORKSPACE, DRIVE, "folder", null)), records);
+    verify(arrival, never()).arrive(any(), any(), any(), any());
+    assertEquals(List.of(ArrivalFailureRecord.arrival("moved", WORKSPACE, DRIVE, "folder", null, ArrivalOrigin.of(JOHN, WORKSPACE, SOURCE))),
+                 records);
   }
 
   /**
@@ -279,9 +328,9 @@ class DocumentArrivalHandlerTest {
     ExtendedNode moved = node("moved", DRIVE + "/Documents/report.docx", folder);
     when(session.getItem(moved.getPath())).thenReturn(moved);
 
-    handler.handleMove(WORKSPACE, SOURCE, moved.getPath());
+    handler.handleMove(WORKSPACE, SOURCE, moved.getPath(), JOHN);
 
-    verify(arrival, never()).arrive(any(), any(), any());
+    verify(arrival, never()).arrive(any(), any(), any(), any());
     assertTrue(records.isEmpty());
   }
 
@@ -299,11 +348,11 @@ class DocumentArrivalHandlerTest {
       restoredFolder(true, KEPT_LIST);
       selection = List.of();
 
-      handler.handleMove(WORKSPACE, source, RESTORED);
+      handler.handleMove(WORKSPACE, source, RESTORED, JOHN);
 
       assertEquals(List.of(request("restored", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST)),
                    requests);
-      verify(arrival, never()).arrive(any(), any(), any());
+      verify(arrival, never()).arrive(any(), any(), any(), any());
       requests.clear();
     }
   }
@@ -318,7 +367,7 @@ class DocumentArrivalHandlerTest {
     restoredFolder(true, PERSONAL_LIST);
     selection = List.of();
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(List.of(request("restored", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
                  requests);
@@ -353,7 +402,7 @@ class DocumentArrivalHandlerTest {
     restored("outside", RESTORED + "x/outside.docx", PERSONAL_LIST);
     selection = new ArrayList<>(List.of(selected("deep"), selected("outside"), selected("alone"), selected("arriving"), selected("kept")));
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(List.of(request("alone", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("kept", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST),
@@ -378,7 +427,7 @@ class DocumentArrivalHandlerTest {
     when(child.getNodes()).thenReturn(none);
     selectionFails = true;
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(List.of(request("child", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
                  requests);
@@ -395,7 +444,7 @@ class DocumentArrivalHandlerTest {
     when(restored.getNodes()).thenThrow(new RepositoryException("down"));
     selectionFails = true;
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertTrue(requests.isEmpty());
     assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, null, "landing", null)), records);
@@ -411,7 +460,7 @@ class DocumentArrivalHandlerTest {
     when(guard.getDocumentSpace(any())).thenReturn(null);
     selection = List.of();
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertTrue(requests.isEmpty());
     assertTrue(records.isEmpty());
@@ -434,7 +483,7 @@ class DocumentArrivalHandlerTest {
                                                               : NodeArrivalOutcome.of(NodeArrivalStatus.WRITTEN,
                                                                                       request.expectedList());
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(List.of(request("restored", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST),
                          request("arriving", NodeArrivalStep.removal(), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
@@ -462,7 +511,7 @@ class DocumentArrivalHandlerTest {
     restored("deepKept", RESTORED + "/unread/child/kept.docx", KEPT_LIST);
     selection = List.of(selected("unread"), selected("child"), selected("deep"), selected("deepKept"));
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(List.of(request("deep", NodeArrivalStep.removal(), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("deepKept", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST)),
@@ -491,7 +540,7 @@ class DocumentArrivalHandlerTest {
                                                                     : NodeArrivalOutcome.of(NodeArrivalStatus.WRITTEN,
                                                                                             request.expectedList());
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(List.of(request("arrivingFolder", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("deep", NodeArrivalStep.removal(), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
@@ -515,7 +564,7 @@ class DocumentArrivalHandlerTest {
                                                                    : NodeArrivalOutcome.of(NodeArrivalStatus.WRITTEN,
                                                                                            request.expectedList());
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(List.of(request("restored", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("restored", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST)),
@@ -533,7 +582,7 @@ class DocumentArrivalHandlerTest {
     selection = List.of();
     outcomes = request -> NodeArrivalOutcome.of(NodeArrivalStatus.CHANGED, PERSONAL_LIST);
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(DocumentArrivalHandler.MAX_ATTEMPTS, requests.size());
     assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", null)), records);
@@ -552,7 +601,7 @@ class DocumentArrivalHandlerTest {
                                                                     : NodeArrivalOutcome.of(NodeArrivalStatus.WRITTEN,
                                                                                             PERSONAL_LIST);
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(List.of(request("restored", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("restored", NodeArrivalStep.removal(), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
@@ -576,7 +625,7 @@ class DocumentArrivalHandlerTest {
     selection.add(selected("child"));
     outcomes = request -> NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, null);
 
-    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED);
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(List.of(request("folder", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST)), requests);
     assertEquals(List.of(ArrivalFailureRecord.restore("folder", WORKSPACE, DRIVE, null, "landing", null),
@@ -666,6 +715,10 @@ class DocumentArrivalHandlerTest {
     when(nodeIterator.hasNext()).thenAnswer(invocation -> iterator.hasNext());
     when(nodeIterator.nextNode()).thenAnswer(invocation -> iterator.next());
     return nodeIterator;
+  }
+
+  private List<String> warnings() {
+    return logged.list.stream().filter(event -> event.getLevel() == Level.WARN).map(ILoggingEvent::getFormattedMessage).toList();
   }
 
 }

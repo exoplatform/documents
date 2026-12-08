@@ -73,6 +73,7 @@ import org.exoplatform.documents.storage.jcr.model.CreatorAccessUpgradeRun;
 import org.exoplatform.documents.storage.jcr.model.UpgradeUnitProgress;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.documents.security.NodeArrivalOutcome;
@@ -115,6 +116,9 @@ class CreatorAccessUpgradeServiceTest {
   private static final String               DOCUMENTS  = DRIVE + "/Documents";
 
   private static final String               OTHER      = "/Groups/spaces/other";
+
+  /** Who brought the nodes an arrival's record names, and from where: the step reads none of it */
+  private static final ArrivalOrigin        MOVED      = ArrivalOrigin.recorded("john", WS, "/Users/j___/john/Private/doc");
 
   private static final String               TRASH      = "/Trash";
 
@@ -470,26 +474,26 @@ class CreatorAccessUpgradeServiceTest {
   @Test
   void testANodeLyingInADriveItsRetryRecordNamesIsLeftToTheRetry() throws Exception {
     selects(DOCUMENTS, "arrival", "restore", "versionRestore", "elsewhere", "trashedSince", "goneAtRead", "unreadable");
-    records.put("arrival", Map.of("k1", ArrivalFailureRecord.arrival("arrival", WS, DRIVE, "folder", Map.of())));
+    records.put("arrival", Map.of("k1", ArrivalFailureRecord.arrival("arrival", WS, DRIVE, "folder", Map.of(), MOVED)));
     located("arrival", DOCUMENTS + "/arrival", DRIVE);
     records.put("restore", Map.of("k2", ArrivalFailureRecord.restore("restore", WS, DRIVE, Map.of(), "folder", null)));
     located("restore", DOCUMENTS + "/restore", DRIVE);
     records.put("versionRestore",
                 Map.of("k3", ArrivalFailureRecord.versionRestore("versionRestore", WS, DRIVE, Map.of(), Map.of())));
-    records.put("elsewhere", Map.of("k4", ArrivalFailureRecord.arrival("elsewhere", WS, OTHER, "folder", Map.of())));
+    records.put("elsewhere", Map.of("k4", ArrivalFailureRecord.arrival("elsewhere", WS, OTHER, "folder", Map.of(), MOVED)));
     located("elsewhere", DOCUMENTS + "/elsewhere", DRIVE);
-    records.put("trashedSince", Map.of("k5", ArrivalFailureRecord.arrival("trashedSince", WS, DRIVE, "folder", Map.of())));
+    records.put("trashedSince", Map.of("k5", ArrivalFailureRecord.arrival("trashedSince", WS, DRIVE, "folder", Map.of(), MOVED)));
     located("trashedSince", TRASH + "/trashedSince", null);
-    records.put("goneAtRead", Map.of("k6", ArrivalFailureRecord.arrival("goneAtRead", WS, DRIVE, "folder", Map.of())));
+    records.put("goneAtRead", Map.of("k6", ArrivalFailureRecord.arrival("goneAtRead", WS, DRIVE, "folder", Map.of(), MOVED)));
     when(session.getNodeByIdentifier("goneAtRead")).thenThrow(new ItemNotFoundException("gone"));
-    records.put("unreadable", Map.of("k7", ArrivalFailureRecord.arrival("unreadable", WS, DRIVE, "folder", Map.of())));
+    records.put("unreadable", Map.of("k7", ArrivalFailureRecord.arrival("unreadable", WS, DRIVE, "folder", Map.of(), MOVED)));
     when(session.getNodeByIdentifier("unreadable")).thenThrow(new RepositoryException("read failed"));
     Node trashed = node("trashed");
     Node restoredMeanwhile = node("restoredMeanwhile");
     when(guard.getStoredDriveRoot(trashed)).thenReturn(DRIVE);
     when(guard.getStoredDriveRoot(restoredMeanwhile)).thenReturn(DRIVE);
     results.put(CreatorAccessUpgradeService.getAccessListsStatement(TRASH), List.of(trashed, restoredMeanwhile));
-    records.put("trashed", Map.of("k8", ArrivalFailureRecord.arrival("trashed", WS, DRIVE, "folder", Map.of())));
+    records.put("trashed", Map.of("k8", ArrivalFailureRecord.arrival("trashed", WS, DRIVE, "folder", Map.of(), MOVED)));
     located("trashed", TRASH + "/trashed", null);
     records.put("restoredMeanwhile",
                 Map.of("k9", ArrivalFailureRecord.restore("restoredMeanwhile", WS, DRIVE, Map.of(), "folder", null)));
@@ -521,7 +525,7 @@ class CreatorAccessUpgradeServiceTest {
       NodeArrivalRequest request = invocation.getArgument(0);
       requests.add(request);
       if ("n1".equals(request.nodeId())) {
-        records.put("n2", Map.of("k1", ArrivalFailureRecord.arrival("n2", WS, DRIVE, "folder", Map.of())));
+        records.put("n2", Map.of("k1", ArrivalFailureRecord.arrival("n2", WS, DRIVE, "folder", Map.of(), MOVED)));
       }
       return NodeArrivalOutcome.of(NodeArrivalStatus.WRITTEN, null);
     }).when(arrival).handleNode(any());
