@@ -67,7 +67,9 @@ import org.exoplatform.services.log.Log;
  * <p>
  * The plugin selects the folders by node name through the search index, under
  * the trees the WebDAV mappings cover, and handles them in chunks. It can run
- * again: a renamed folder no longer matches. When the parent of a folder
+ * again: a renamed folder no longer matches, and a folder that is listed again
+ * at its live path after its own rename is skipped, its name not being
+ * {@code %} any more. When the parent of a folder
  * already holds a node named {@code %25}, the folder takes the first of
  * {@code % (1)}, {@code % (2)}, ... that the parent does not hold, as a WebDAV
  * create names a folder whose name is taken
@@ -79,7 +81,9 @@ import org.exoplatform.services.log.Log;
  * refuses same-name siblings, as an {@code nt:folder} does: the folder is
  * counted as failed and retried. Under an {@code nt:unstructured} parent, which
  * allows them, the folder becomes a same-name sibling of that node, at the next
- * index.
+ * index. A folder whose lookup fails at its turn, or that another session removes or
+ * moves between that check and the move, is counted as failed and logged, and
+ * the folders after it are handled.
  * <p>
  * A folder named {@code %} found below a folder renamed in the same run is
  * handled at the path the rename gave it, whether the search lists it under its
@@ -452,6 +456,10 @@ public class PercentFolderNameUpgradePlugin extends UpgradeProductPlugin {
         return null;
       }
       Node node = (Node) session.getItem(path);
+      if (!PERCENT_NAME.equals(node.getName())) {
+        // listed again at its live path after its own rename in this run: it is not named '%' any more
+        return null;
+      }
       if (!JCRDocumentsUtil.isFolder(node)) {
         return null;
       }

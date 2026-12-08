@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -49,6 +50,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.ThrowingConsumer;
 import org.slf4j.LoggerFactory;
 
 import org.exoplatform.commons.upgrade.UpgradePluginException;
@@ -378,6 +380,132 @@ class PercentFolderNameUpgradePluginTest {
     assertEquals(0, report.getFailed());
     assertTrue(session.itemExists(keptDrive.getPath() + "/%25"));
     assertFalse(session.itemExists(vanishingDrive.getPath() + "/%25"));
+  }
+
+  /**
+   * The lookups at a folder's turn can fail, whichever of the two reads fails:
+   * that folder is counted as failed and left as it is, and the folders after it
+   * in the same chunk are handled
+   */
+  @Test
+  void aFolderWhoseLookupFailsAtItsTurnIsCountedAsFailedAndTheNextFoldersOfTheChunkAreHandled() throws Exception {
+    Node existsDrive = drive(users);
+    folder(existsDrive, "%");
+    Node getItemDrive = drive(users);
+    folder(getItemDrive, "%");
+    Node handledDrive = drive(users);
+    folder(handledDrive, "%");
+    session.save();
+    String existsPath = existsDrive.getPath() + "/%";
+    String getItemPath = getItemDrive.getPath() + "/%";
+    String handledPath = handledDrive.getPath() + "/%";
+    RepositoryService service = repositoryWhoseLookupsFail(existsPath, getItemPath);
+    PercentFolderNameUpgradePlugin plugin = pluginListing(service, List.of(existsPath, getItemPath, handledPath));
+    PercentFolderNameReport[] report = new PercentFolderNameReport[1];
+
+    List<ILoggingEvent> warnings = warningsLogged(() -> report[0] = plugin.upgrade());
+
+    assertEquals(2, report[0].getFailed());
+    assertEquals(1, report[0].getRenamed());
+    assertTrue(session.itemExists(existsPath));
+    assertTrue(session.itemExists(getItemPath));
+    assertFalse(session.itemExists(existsDrive.getPath() + "/%25"));
+    assertFalse(session.itemExists(getItemDrive.getPath() + "/%25"));
+    assertTrue(session.itemExists(handledDrive.getPath() + "/%25"));
+    assertFalse(session.itemExists(handledPath));
+    assertEquals(2, warnings.stream().filter(event -> event.getFormattedMessage().contains("Cannot rename the folder")).count());
+    assertEquals(List.of("Cannot rename the folder " + existsPath + ". Retried at the next start",
+                         "Cannot rename the folder " + getItemPath + ". Retried at the next start"),
+                 warnings.stream()
+                         .map(ILoggingEvent::getFormattedMessage)
+                         .filter(line -> line.startsWith("Cannot rename the folder"))
+                         .toList());
+  }
+
+  /**
+   * A folder that another session removes between the name check and the move
+   * makes the move fail: it is counted as failed, and the folders after it in
+   * the same chunk are handled
+   */
+  @Test
+  void aFolderThatAnotherSessionRemovesBetweenItsNameCheckAndItsMoveIsCountedAsFailedAndTheNextFolderIsHandled() throws Exception {
+    Node removedDrive = drive(users);
+    folder(removedDrive, "%");
+    Node handledDrive = drive(users);
+    folder(handledDrive, "%");
+    session.save();
+    String removedPath = removedDrive.getPath() + "/%";
+    String handledPath = handledDrive.getPath() + "/%";
+    RepositoryService service = repositoryWhoseMoveRaces(source -> {
+      if (removedPath.equals(source)) {
+        Session other = repository.getSystemSession(workspace());
+        other.getItem(removedPath).remove();
+        other.save();
+        other.logout();
+      }
+    });
+    PercentFolderNameUpgradePlugin plugin = pluginListing(service, List.of(removedPath, handledPath));
+    PercentFolderNameReport[] report = new PercentFolderNameReport[1];
+
+    List<ILoggingEvent> warnings = warningsLogged(() -> report[0] = plugin.upgrade());
+
+    assertEquals(1, report[0].getFailed());
+    assertEquals(1, report[0].getRenamed());
+    assertFalse(session.itemExists(removedPath));
+    assertFalse(session.itemExists(removedDrive.getPath() + "/%25"));
+    assertTrue(session.itemExists(handledDrive.getPath() + "/%25"));
+    assertEquals(1, warnings.stream().filter(event -> event.getFormattedMessage().contains("Cannot rename the folder")).count());
+    assertEquals(List.of("Cannot rename the folder " + removedPath + " to " + removedDrive.getPath() + "/%25"
+                         + ". Retried at the next start"),
+                 warnings.stream()
+                         .map(ILoggingEvent::getFormattedMessage)
+                         .filter(line -> line.startsWith("Cannot rename the folder"))
+                         .toList());
+  }
+
+  /**
+   * A later chunk may list a folder renamed in this run at its live path: its
+   * name is not {@code %} any more, so it is skipped and stays under the name
+   * the rename gave it, instead of taking the next free suffixed name.
+   */
+  @Test
+  void aFolderListedAgainAtItsLivePathAfterItsOwnRenameIsSkipped() throws Exception {
+    Node drive = drive(users);
+    folder(drive, "%");
+    session.save();
+    String livePath = drive.getPath() + "/%25";
+    AtomicInteger chunks = new AtomicInteger();
+    PercentFolderNameUpgradePlugin plugin = new PercentFolderNameUpgradePlugin(initParams(), repositoryService) {
+      @Override
+      List<String> selectChunk(Session chunkSession, String treePath, Set<String> handled) throws RepositoryException {
+        if (!"/Users".equals(treePath)) {
+          return List.of();
+        }
+        return switch (chunks.incrementAndGet()) {
+        case 1 -> super.selectChunk(chunkSession, treePath, handled);
+        case 2 -> List.of(livePath);
+        default -> List.of();
+        };
+      }
+
+      @Override
+      TrashStorage getTrashStorage() {
+        return trashStorage("/Trash", workspace());
+      }
+
+      @Override
+      WebDavPathMappingStorage getWebDavPathMappingStorage() {
+        return null;
+      }
+    };
+
+    PercentFolderNameReport report = plugin.upgrade();
+
+    assertEquals(3, chunks.get());
+    assertEquals(1, report.getRenamed());
+    assertEquals(0, report.getFailed());
+    assertTrue(session.itemExists(livePath));
+    assertFalse(session.itemExists(drive.getPath() + "/% (1)"));
   }
 
   @Test
@@ -1252,6 +1380,72 @@ class PercentFolderNameUpgradePluginTest {
     RepositoryService service = mock(RepositoryService.class);
     when(service.getDefaultRepository()).thenReturn(delegating);
     return service;
+  }
+
+  /**
+   * A repository service whose sessions on the workspace of the folders refuse
+   * the lookup of one path through {@code itemExists} and of another through
+   * {@code getItem}
+   */
+  private RepositoryService repositoryWhoseLookupsFail(String itemExistsFails, String getItemFails) throws Exception {
+    ManageableRepository delegating = mock(ManageableRepository.class, delegatesTo(repository));
+    doAnswer(invocation -> {
+      Session real = repository.getSystemSession(workspace());
+      Session failing = mock(Session.class, delegatesTo(real));
+      doThrow(new IllegalStateException("lookup failure")).when(failing).itemExists(itemExistsFails);
+      doThrow(new IllegalStateException("lookup failure")).when(failing).getItem(getItemFails);
+      return failing;
+    }).when(delegating).getSystemSession(workspace());
+    RepositoryService service = mock(RepositoryService.class);
+    when(service.getDefaultRepository()).thenReturn(delegating);
+    return service;
+  }
+
+  /**
+   * A repository service whose sessions on the workspace of the folders run
+   * what another session does just before they move the node at a path, given
+   * that path
+   */
+  private RepositoryService repositoryWhoseMoveRaces(ThrowingConsumer<String> concurrent) throws Exception {
+    ManageableRepository delegating = mock(ManageableRepository.class, delegatesTo(repository));
+    doAnswer(invocation -> {
+      Session real = repository.getSystemSession(workspace());
+      Session moving = mock(Session.class, delegatesTo(real));
+      doAnswer(move -> {
+        String source = move.getArgument(0);
+        concurrent.accept(source);
+        real.move(source, move.getArgument(1));
+        return null;
+      }).when(moving).move(anyString(), anyString());
+      return moving;
+    }).when(delegating).getSystemSession(workspace());
+    RepositoryService service = mock(RepositoryService.class);
+    when(service.getDefaultRepository()).thenReturn(delegating);
+    return service;
+  }
+
+  /**
+   * A plugin whose search lists the given paths of {@code /Users}, in that
+   * order, in its first chunk and nothing else
+   */
+  private PercentFolderNameUpgradePlugin pluginListing(RepositoryService service, List<String> paths) {
+    AtomicInteger chunks = new AtomicInteger();
+    return new PercentFolderNameUpgradePlugin(initParams(), service) {
+      @Override
+      List<String> selectChunk(Session chunkSession, String treePath, Set<String> handled) {
+        return "/Users".equals(treePath) && chunks.incrementAndGet() == 1 ? paths : List.of();
+      }
+
+      @Override
+      TrashStorage getTrashStorage() {
+        return trashStorage("/Trash", workspace());
+      }
+
+      @Override
+      WebDavPathMappingStorage getWebDavPathMappingStorage() {
+        return null;
+      }
+    };
   }
 
   /**
