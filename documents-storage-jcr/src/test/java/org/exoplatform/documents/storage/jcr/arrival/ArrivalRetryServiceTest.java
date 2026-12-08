@@ -66,6 +66,7 @@ import org.exoplatform.documents.storage.jcr.lock.HeldRunLock;
 import org.exoplatform.documents.storage.jcr.lock.RepositoryRunLock;
 import org.exoplatform.documents.storage.jcr.model.ArrivalRetryRun;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
@@ -262,7 +263,7 @@ class ArrivalRetryServiceTest {
     NodeArrivalRequest request = request();
     assertEquals("n1", request.nodeId());
     assertEquals(space, request.space());
-    assertEquals(List.of(NodeArrivalStep.arrival("folder")), request.steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("folder", origin("n1"))), request.steps());
     assertEquals(DocumentArrival.SOURCE_RETRY, request.source());
     assertEquals(ARRIVED, request.startingList());
     assertTrue(request.guarded());
@@ -332,7 +333,7 @@ class ArrivalRetryServiceTest {
 
     assertTrue(service.retryNode("n1"));
 
-    assertEquals(List.of(NodeArrivalStep.arrival("folder")), request().steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("folder", origin("n1"))), request().steps());
     assertEquals(ARRIVED, request().startingList());
     verify(recorder).remove("n1:ARRIVAL:1");
     verify(recorder).remove("n1:ARRIVAL:2");
@@ -471,7 +472,7 @@ class ArrivalRetryServiceTest {
 
     List<NodeArrivalRequest> requests = requests(2);
     assertNull(requests.get(1).startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("folder")), requests.get(1).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("folder", origin("n1"))), requests.get(1).steps());
     assertTrue(requests.get(1).guarded());
     assertEquals(CHANGED, requests.get(1).expectedList());
     verify(recorder).remove("n1:ARRIVAL:1");
@@ -543,7 +544,7 @@ class ArrivalRetryServiceTest {
     assertTrue(service.retryNode("n1"));
 
     assertNull(request().startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("folder")), request().steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("folder", origin("n1"))), request().steps());
     assertEquals(CHANGED, request().expectedList());
   }
 
@@ -840,7 +841,7 @@ class ArrivalRetryServiceTest {
     assertTrue(service.retryNode("n1"));
 
     verify(guard, never()).restoreAccessList(any(), any());
-    assertEquals(List.of(NodeArrivalStep.arrival("folder")), request().steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("folder", origin("n1"))), request().steps());
     assertEquals(CHANGED, request().expectedList());
     verify(recorder).remove("n1:ARRIVAL:2");
   }
@@ -1020,7 +1021,7 @@ class ArrivalRetryServiceTest {
     List<NodeArrivalRequest> requests = requests(2);
     assertEquals("b", requests.get(0).nodeId());
     assertEquals("z", requests.get(1).nodeId());
-    assertEquals(List.of(NodeArrivalStep.arrival("b")), requests.get(1).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("b", origin("z"))), requests.get(1).steps());
     verify(recorder).remove("z:ARRIVAL:1");
     verify(recorder, never()).remove("b:ARRIVAL:1");
   }
@@ -1141,6 +1142,33 @@ class ArrivalRetryServiceTest {
     assertEquals(List.of(NodeArrivalStep.arrival("f")), requests.get(1).steps());
     verify(recorder).remove("a:RESTORE:1");
     assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, 2, 0, 0), run);
+  }
+
+  /**
+   * A folder restored into the space whose restore could not decide it, and
+   * a node below it whose two failures name the folder the restore landed
+   * in: its restore's, then its arrival's, the folder having been moved out
+   * of the drive and back since. Once the folder is found kept, both merges
+   * take its entries instead, the arrival's still for the user who moved the
+   * node, from where it came. Mutant: the placed merge rebuilt without its
+   * origin (ArrivalRetryService#place), which merges whoever moved the node.
+   */
+  @Test
+  void testAnArrivalsMergePlacedOnAKeptAncestorKeepsItsOrigin() throws Exception {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", null));
+    record("a:ARRIVAL:2", arrival("a", ARRIVED, "landing"));
+    record("f:RESTORE:1", restore("f", null, "landing", null));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("f", DRIVE, SAVED, "/Groups/spaces/team/landing/f");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/landing/f/a");
+    handleNodeAnswers(Map.of("f", NodeArrivalStatus.WRITTEN, "a", NodeArrivalStatus.WRITTEN));
+
+    service.retry();
+
+    List<NodeArrivalRequest> requests = requests(2);
+    assertEquals("a", requests.get(1).nodeId());
+    assertEquals(List.of(NodeArrivalStep.arrival("f"), NodeArrivalStep.arrival("f", origin("a"))), requests.get(1).steps());
+    verify(recorder).remove("a:ARRIVAL:2");
   }
 
   @Test
@@ -1652,7 +1680,15 @@ class ArrivalRetryServiceTest {
   }
 
   private static ArrivalFailureRecord arrivalIn(String nodeId, String drive, Map<String, List<String>> list, String folderId) {
-    return ArrivalFailureRecord.arrival(nodeId, WS, drive, folderId, list);
+    return ArrivalFailureRecord.arrival(nodeId, WS, drive, folderId, list, origin(nodeId));
+  }
+
+  /**
+   * @return the origin a node's arrival records name: john, from a path of
+   *         its own
+   */
+  private static ArrivalOrigin origin(String nodeId) {
+    return ArrivalOrigin.recorded("john", WS, "/Users/j___/john/Private/" + nodeId);
   }
 
   private static ArrivalFailureRecord restore(String nodeId, Map<String, List<String>> list, String landingId, String keptAncestorId) {
