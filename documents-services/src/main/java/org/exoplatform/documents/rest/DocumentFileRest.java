@@ -825,12 +825,14 @@ public class DocumentFileRest implements ResourceContainer {
     }
     long userIdentityId = RestUtils.getCurrentUserIdentityId(identityManager);
     try {
-        return Response.ok(documentFileService.getNewName(ownerId, parentid, folderPath, name, userIdentityId)).build();
+        return Response.ok(documentFileService.getNewName(ownerId, parentid, folderPath, name, userIdentityId))
+                       .cacheControl(NO_STORE_CACHE_CONTROL)
+                       .build();
       } catch (ObjectNotFoundException e) {
-        return Response.status(HTTPStatus.NOT_FOUND).build();
+        return Response.status(HTTPStatus.NOT_FOUND).cacheControl(NO_STORE_CACHE_CONTROL).build();
       } catch (Exception ex) {
         LOG.warn("Failed to propose new Folder name", ex);
-        return Response.status(HTTPStatus.INTERNAL_ERROR).build();
+        return Response.status(HTTPStatus.INTERNAL_ERROR).cacheControl(NO_STORE_CACHE_CONTROL).build();
       }
     }
 

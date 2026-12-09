@@ -1271,6 +1271,31 @@ public class DocumentFileRestTest {
     verify(documentFileStorage, never()).getNewName(anyLong(), anyString(), anyString(), anyString());
   }
 
+  /** The answer depends on the caller's rights on the folder: a shared cache never stores it, the found one or the missing one. */
+  @Test
+  public void getNewNameIsNotStoredByASharedCache() throws Exception {
+    org.exoplatform.services.security.Identity userID = mockRestUserForOwnerNotFound();
+    when(documentFileStorage.getNewName(1L, "123", "path", "test", userID)).thenReturn("new");
+
+    Response found = documentFileRest.getNewName("123", "path", 1L, "test");
+
+    assertEquals(Response.Status.OK.getStatusCode(), found.getStatus());
+    javax.ws.rs.core.CacheControl foundCacheControl = (javax.ws.rs.core.CacheControl) found.getMetadata().getFirst("Cache-Control");
+    assertNotNull("the found answer carries a cache control", foundCacheControl);
+    assertTrue(foundCacheControl.isNoStore());
+    assertTrue(foundCacheControl.isPrivate());
+
+    when(documentFileStorage.getNewName(1L, "123", "path", "test", userID)).thenThrow(new ObjectNotFoundException("not found"));
+
+    Response missing = documentFileRest.getNewName("123", "path", 1L, "test");
+
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), missing.getStatus());
+    javax.ws.rs.core.CacheControl missingCacheControl = (javax.ws.rs.core.CacheControl) missing.getMetadata().getFirst("Cache-Control");
+    assertNotNull("the missing answer carries a cache control", missingCacheControl);
+    assertTrue(missingCacheControl.isNoStore());
+    assertTrue(missingCacheControl.isPrivate());
+  }
+
   @Test
   public void getNewNameOwnerNotFound() throws Exception {
     org.exoplatform.services.security.Identity userID = mockRestUserForOwnerNotFound();
