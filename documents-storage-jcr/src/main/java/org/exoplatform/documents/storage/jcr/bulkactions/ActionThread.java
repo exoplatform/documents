@@ -282,10 +282,19 @@ public class ActionThread implements Runnable {
     this.parentId = parentId;
   }
 
+  /**
+   * Runs the action, its user held in {@link BulkActionActor} for the moves it
+   * saves through a system session, and cleared when it ends.
+   */
   @Override
   public void run() {
+    BulkActionActor.set(actionData.getIdentity() == null ? null : actionData.getIdentity().getUserId());
     if (itemAction != null) {
-      runItemAction();
+      try {
+        runItemAction();
+      } finally {
+        BulkActionActor.clear();
+      }
       return;
     }
     Session ownSession = null;
@@ -309,11 +318,15 @@ public class ActionThread implements Runnable {
       releaseImport();
     } finally {
       try {
-        if (ownSession != null) {
-          ownSession.logout();
+        try {
+          if (ownSession != null) {
+            ownSession.logout();
+          }
+        } finally {
+          RequestLifeCycle.end();
         }
       } finally {
-        RequestLifeCycle.end();
+        BulkActionActor.clear();
       }
     }
   }
