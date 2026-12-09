@@ -49,7 +49,9 @@
                                                             <p style="margin:0 0 14px; color:#1d2327; line-height:1.7; font-size:15px; font-family: ${io.meeds.portal.mail.util.EmailLayout.fontStack()};" dir="auto">
                                                                 <%
                                                                 String profileUrl = "<a target=\"_blank\" style=\"color: ${io.meeds.portal.mail.util.EmailLayout.linkColor()}; text-decoration: none; font-weight: bold; font-family: ${io.meeds.portal.mail.util.EmailLayout.fontStack()};\" href=\""+ PROFILE_URL + "\">" + USER + "</a>";
-                                                                def msg = _ctx.appRes("Notification.documents.document.shared", profileUrl, DOCUMENT_NAME);
+                                                                // The message is filled in one pass: a name that holds a placeholder is written as it is
+                                                                def values = [profileUrl, DOCUMENT_NAME];
+                                                                def msg = _ctx.appRes("Notification.documents.document.shared").replaceAll('\\{(\\d{1,9})\\}') { placeholder, index -> values[index as int] != null ? values[index as int] : placeholder };
                                                                 %>
                                                                 <%=msg%>:
                                                             </p>

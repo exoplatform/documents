@@ -98,6 +98,7 @@ import org.exoplatform.documents.model.PermissionRole;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.service.DocumentFileService;
 import org.exoplatform.documents.service.PublicDocumentAccessService;
+import org.exoplatform.documents.utils.DeletedUserUtils;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.portal.config.UserPortalConfigService;
 import org.exoplatform.portal.rest.UserFieldValidator;
@@ -2805,6 +2806,10 @@ public class DocumentMcpTool implements McpToolPlugin {
     if (StringUtils.isBlank(username)) {
       return null;
     }
+    Identity identity = identityManager.getOrCreateUserIdentity(username);
+    if (DeletedUserUtils.isDeletedUser(identity)) {
+      return toDeletedUserModel(identity);
+    }
     return UserToolUtils.toUserModel(identityManager,
                                      profilePropertyService,
                                      userAcl,
@@ -2814,6 +2819,26 @@ public class DocumentMcpTool implements McpToolPlugin {
                                      getCurrentUserName(),
                                      getCurrentUserLocale(),
                                      true);
+  }
+
+  /**
+   * Gives a deleted user as the platform shows it, never as a profile: its
+   * login and its name, which is the label the administrator configured when
+   * the anonymization of deleted accounts is enabled, and nothing else of its
+   * profile (no avatar, banner, about me, position, location...).
+   *
+   * @param identity the identity of the deleted user
+   * @return the user model of the deleted user
+   */
+  private UserModel toDeletedUserModel(Identity identity) {
+    UserModel userModel = new UserModel();
+    userModel.setUsername(identity.getRemoteId());
+    userModel.setLoginId(identity.getRemoteId());
+    userModel.setDisplayName(DeletedUserUtils.getFullName(identity,
+                                                          identity.getProfile() == null ? null :
+                                                                                        identity.getProfile().getFullName(),
+                                                          getCurrentUserLocale()));
+    return userModel;
   }
 
   @SneakyThrows
@@ -2880,12 +2905,13 @@ public class DocumentMcpTool implements McpToolPlugin {
   }
 
   private DocumentVersionModel toVersionModel(FileVersion version) {
+    Identity author = version.getAuthor() == null ? null : identityManager.getOrCreateUserIdentity(version.getAuthor());
     return new DocumentVersionModel(version.getId(),
                                     version.getVersionNumber(),
                                     version.getTitle(),
                                     version.getSummary(),
                                     version.getAuthor(),
-                                    version.getAuthorFullName(),
+                                    DeletedUserUtils.getFullName(author, version.getAuthorFullName(), getCurrentUserLocale()),
                                     formatDate(version.getCreatedDate()),
                                     version.isCurrent(),
                                     version.getSize());
