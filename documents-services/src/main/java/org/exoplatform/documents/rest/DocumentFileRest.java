@@ -37,6 +37,7 @@ import javax.ws.rs.DefaultValue;
 import javax.ws.rs.GET;
 import javax.ws.rs.HEAD;
 import javax.ws.rs.HeaderParam;
+import javax.ws.rs.HttpMethod;
 import javax.ws.rs.POST;
 import javax.ws.rs.PUT;
 import javax.ws.rs.Path;
@@ -1946,8 +1947,8 @@ public class DocumentFileRest implements ResourceContainer {
     if (StringUtils.isBlank(fileType)) {
       return Response.status(Status.BAD_REQUEST).entity("file Type  is mandatory").build();
     }
+    FileContent file = null;
     try {
-      FileContent file = null;
       if (fileType.equals("content")) {
         file = documentFileService.getDocumentContent(documentId, ConversationState.getCurrent().getIdentity().getUserId());
       } else {
@@ -1978,6 +1979,13 @@ public class DocumentFileRest implements ResourceContainer {
         }
         builder.lastModified(new Date(lastUpdated));
         builder.tag(eTag);
+        if (HttpMethod.HEAD.equals(request.getMethod())) {
+          // the runtime drops the entity of a HEAD response: the content is never read, nor closed
+          closeContent(file);
+        }
+      } else {
+        // not modified: no content is sent, and the one the storage opened is released
+        closeContent(file);
       }
       builder.cacheControl(CACHE_CONTROL);
       String fileName = URLEncoder.encode(file.getName(), StandardCharsets.UTF_8).replace("+", "%20");
@@ -1990,10 +1998,28 @@ public class DocumentFileRest implements ResourceContainer {
       LOG.debug("User is not allowed to read the preview of document {}", documentId, e);
       return Response.status(Status.FORBIDDEN).entity("document_not_accessible").build();
     } catch (Exception e) {
+      closeContent(file);
       if (LOG.isDebugEnabled()) {
         LOG.error("Error getting document content with Id {}", documentId, e);
       }
       return Response.status(Status.INTERNAL_SERVER_ERROR).entity(e.getMessage()).build();
+    }
+  }
+
+  /**
+   * Closes the stream of a content that is not sent, which releases what the
+   * storage holds to read it.
+   *
+   * @param file a content, possibly null, or without a stream
+   */
+  private void closeContent(FileContent file) {
+    InputStream content = file == null ? null : file.getContent();
+    if (content != null) {
+      try {
+        content.close();
+      } catch (IOException e) {
+        LOG.debug("The content of a document that is not sent failed to close", e);
+      }
     }
   }
 

@@ -855,7 +855,8 @@ public interface DocumentFileStorage {
   String getDocumentSpaceGroupId(String documentId);
 
   /**
-   * Retrieves a document content By its Id
+   * Retrieves a document content By its Id. The returned content's stream
+   * holds repository resources: read it to its end or close it.
    *
    * @param documentId  target file node id
    * @param aclIdentity user identity id

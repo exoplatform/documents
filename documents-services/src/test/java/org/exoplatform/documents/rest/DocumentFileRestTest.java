@@ -2450,4 +2450,84 @@ public class DocumentFileRestTest {
     response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", "bytes=2-5", "Thu, 01 Jan 1970 00:00:01 GMT");
     assertEquals(200, response.getStatus());
   }
+
+  /**
+   * The content a document is opened with holds the repository session of its
+   * read until it is closed: it is sent when the response is a 200 or a 206,
+   * whose runtime closes it, and is closed here when it is not sent, because
+   * the client's copy is current or the response fails.
+   */
+  @Test
+  public void testGetDocumentContentClosesTheContentItDoesNotSend() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest = new DocumentFileRest(documentFileService,
+                                                             spaceService,
+                                                             identityManager,
+                                                             metadataService,
+                                                             settingService,
+                                                             publicDocumentAccessService,
+                                                             externalDownloadService,
+                                                             documentWebDavService);
+    Request request = mock(Request.class);
+    UriInfo uriInfo = mock(UriInfo.class);
+    String userName = "user";
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity(userName)));
+    List<String> closed = new ArrayList<>();
+    when(documentFileService.getDocumentContent("docId", userName)).thenAnswer(invocation -> contentClosingInto(closed,
+                                                                                                                  "sent",
+                                                                                                                  "meeting.mp4"));
+    when(documentFileService.getDocumentContent("noName", userName)).thenAnswer(invocation -> contentClosingInto(closed,
+                                                                                                                  "failed",
+                                                                                                                  null));
+
+    when(request.evaluatePreconditions(any(EntityTag.class))).thenReturn(null);
+    Response response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", null, null);
+    assertEquals(200, response.getStatus());
+    assertTrue("The content is closed while it is sent", closed.isEmpty());
+
+    when(request.evaluatePreconditions(any(EntityTag.class))).thenReturn(Response.notModified());
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", null, null);
+    assertEquals(304, response.getStatus());
+    assertEquals("The content is not closed when it is not sent", List.of("sent"), closed);
+
+    when(request.evaluatePreconditions(any(EntityTag.class))).thenReturn(null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "noName", "content", null, "0x0", null, null);
+    assertEquals(500, response.getStatus());
+    assertEquals("The content is not closed when the response fails", List.of("sent", "failed"), closed);
+
+    when(documentFileService.getDocumentContent("headDoc", userName)).thenAnswer(invocation -> contentClosingInto(closed,
+                                                                                                                   "head",
+                                                                                                                   "meeting.mp4"));
+    when(request.getMethod()).thenReturn("GET");
+    response = documentFileRest.getDocumentContent(uriInfo, request, "headDoc", "content", null, "0x0", null, null);
+    assertEquals(200, response.getStatus());
+    assertEquals("The content is closed while it is sent to a GET", List.of("sent", "failed"), closed);
+
+    when(request.getMethod()).thenReturn("HEAD");
+    response = documentFileRest.getDocumentContent(uriInfo, request, "headDoc", "content", null, "0x0", null, null);
+    assertEquals(200, response.getStatus());
+    assertEquals("The content is not closed when a HEAD does not send it", List.of("sent", "failed", "head"), closed);
+    assertEquals("bytes", response.getMetadata().getFirst("Accept-Ranges"));
+    assertEquals(10L, response.getMetadata().getFirst("Content-Length"));
+    assertNotNull(response.getMetadata().getFirst("ETag"));
+
+    when(documentFileService.getDocumentContent("down", userName)).thenThrow(new IllegalStateException("down"));
+    response = documentFileRest.getDocumentContent(uriInfo, request, "down", "content", null, "0x0", null, null);
+    assertEquals("A failure to open the content is answered", 500, response.getStatus());
+  }
+
+  private DocumentFileContent contentClosingInto(List<String> closed, String name, String documentName) {
+    return new DocumentFileContent("docId",
+                                   documentName,
+                                   "video/mp4",
+                                   new ByteArrayInputStream("0123456789".getBytes()) {
+                                     @Override
+                                     public void close() throws IOException {
+                                       closed.add(name);
+                                       super.close();
+                                     }
+                                   },
+                                   new Date(1000L),
+                                   10);
+  }
 }
