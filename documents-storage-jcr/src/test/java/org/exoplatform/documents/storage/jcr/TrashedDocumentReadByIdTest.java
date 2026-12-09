@@ -72,6 +72,8 @@ import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.security.MembershipEntry;
 
+import io.meeds.portal.thumbnail.model.FileContent;
+
 /**
  * A file in the trash is read by its identifier by the platform administrators
  * only, until it is restored (EXO-93306), against a real JCR repository, which
@@ -446,7 +448,12 @@ class TrashedDocumentReadByIdTest {
 
   private static boolean content(Identity user) throws Exception {
     ConversationState.setCurrent(new ConversationState(user));
-    return storage.getDocumentContent(fileId, user.getUserId()) != null;
+    FileContent content = storage.getDocumentContent(fileId, user.getUserId());
+    if (content != null) {
+      // the stream holds the provider of the session of the read until it is closed
+      content.getContent().close();
+    }
+    return content != null;
   }
 
   private static boolean stream(Identity user) throws Exception {
