@@ -56,8 +56,10 @@ import org.exoplatform.social.core.space.model.Space;
  * by any channel, which {@code DocumentMoveListener} reports with the user who
  * made it, each node taking the space's entries only when that user could read
  * it where it came from; and a restore from the trash or the quarantine
- * (D-41), whoever restores it. The trash and the quarantine lie outside every
- * drive; a rename or a move inside a drive is left alone.
+ * (D-41), for the user who restored it, a node the space does not keep taking
+ * the space's entries only when that user could read it in the trash or the
+ * quarantine. The trash and the quarantine lie outside every drive; a rename
+ * or a move inside a drive is left alone.
  */
 @Component
 public class DocumentArrivalHandler {
@@ -90,10 +92,11 @@ public class DocumentArrivalHandler {
    * @param workspace the workspace of the move
    * @param sourcePath the node's path before the move
    * @param destinationPath the node's path after the move
-   * @param mover the user who made the move, whose reading of each node at its
-   *          source decides whether it takes the space's entries; null for no
-   *          identified user, every node carrying its own list then keeping
-   *          it without its owner's entries, logged. Not read for a restore
+   * @param mover the user who made the move, the restore included, whose
+   *          reading of each node at its source decides whether it takes the
+   *          space's entries; null for no identified user, every node carrying
+   *          its own list then keeping it without its owner's entries, logged,
+   *          but for a restored node the space keeps
    */
   public void handleMove(String workspace, String sourcePath, String destinationPath, Identity mover) {
     String drive = getDocumentSpaceGuard().getDriveRootOf(destinationPath);
@@ -101,7 +104,7 @@ public class DocumentArrivalHandler {
       return;
     }
     if (isAtOrBelow(sourcePath, trashStorage.getTrashHomePath()) || isAtOrBelow(sourcePath, TrashStorage.QUARANTINE_ROOT)) {
-      restore(workspace, destinationPath, drive);
+      restore(workspace, sourcePath, destinationPath, drive, mover);
     } else {
       arrive(workspace, sourcePath, destinationPath, drive, mover);
     }
@@ -161,10 +164,14 @@ public class DocumentArrivalHandler {
    * read again at its turn by its id and decided from its list as read then.
    * A node the space keeps (its list gives the space's managers every right)
    * keeps its list, its creator's entry handled by 480367's rule, source
-   * {@code restore}; any other arrives, source {@code arrival}, taking the
-   * entries of its nearest ancestor in the restored subtree that the space
-   * keeps, as that ancestor's handling left them, or else those of the folder
-   * the restore lands in. A node is written only while its list is still the
+   * {@code restore}; any other arrives, source {@code arrival}, as a move
+   * does: it takes the entries of its nearest ancestor in the restored subtree
+   * that the space keeps, as that ancestor's handling left them, or else those
+   * of the folder the restore lands in, only when its restorer could read it
+   * at its path in the trash or the quarantine; otherwise it keeps its own
+   * list without its creator's entries, the administrators' entry alone when
+   * nothing else is left. Its failure records name that restorer and that
+   * path, for the retry to decide from. A node is written only while its list is still the
    * one its verdict was decided from, and decided again when it changed. The
    * nodes are selected once, by the Listing's statement scoped to the restored
    * path, or by a walk when it fails; when that fails too, the restored node
@@ -174,7 +181,8 @@ public class DocumentArrivalHandler {
    * the selection and its turn, which is skipped and keeps its creator's
    * entry, unrecorded.
    */
-  void restore(String workspace, String restoredPath, String drive) {
+  void restore(String workspace, String sourcePath, String restoredPath, String drive, Identity restorer) {
+    ArrivalOrigin origin = ArrivalOrigin.of(restorer, workspace, sourcePath);
     String restoredId = null;
     String landingId = null;
     Space space;
@@ -197,15 +205,31 @@ public class DocumentArrivalHandler {
     } catch (Exception e) {
       LOG.error("Node {} restored to {}: its handling could not start, it keeps its access lists", restoredId, restoredPath, e);
       if (restoredId != null) {
-        getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(restoredId, workspace, drive, null, landingId, null));
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(restoredId, workspace, drive, null, landingId, null, origin));
       }
       return;
     } finally {
       systemProvider.close();
     }
-    for (int i = 0; i < nodes.size(); i++) {
-      handleRestoredNode(workspace, restoredPath, drive, landingId, space, nodes.subList(0, i), nodes.get(i));
+    if (restorer == null) {
+      LOG.warn("Node {} restored from {} to {} in space {} for no identified user: "
+          + "each node the space does not keep keeps its own access list, without its owner's entries",
+               restoredId,
+               sourcePath,
+               restoredPath,
+               space.getSpaceId());
     }
+    for (int i = 0; i < nodes.size(); i++) {
+      handleRestoredNode(workspace, restoredPath, drive, landingId, space, nodes.subList(0, i), nodes.get(i), origin);
+    }
+  }
+
+  /**
+   * @return the origin of a restored node: its restorer, coming from the
+   *         node's own path in the trash or the quarantine
+   */
+  private static ArrivalOrigin getNodeOrigin(ArrivalOrigin origin, String restoredPath, RestoredNode node) {
+    return origin.at(origin.path() + node.getPath().substring(restoredPath.length()));
   }
 
   private void handleRestoredNode(String workspace,
@@ -214,7 +238,9 @@ public class DocumentArrivalHandler {
                                   String landingId,
                                   Space space,
                                   List<RestoredNode> handledBefore,
-                                  RestoredNode node) {
+                                  RestoredNode node,
+                                  ArrivalOrigin origin) {
+    ArrivalOrigin nodeOrigin = getNodeOrigin(origin, restoredPath, node);
     List<RestoredNode> ancestors = handledBefore.stream()
                                                 .filter(node::isBelow)
                                                 .sorted(Comparator.comparingInt((RestoredNode ancestor) -> ancestor.getPath()
@@ -236,7 +262,7 @@ public class DocumentArrivalHandler {
                node.getId(),
                space.getSpaceId(),
                failedParent.getId());
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, null, landingId, keptAncestorId));
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, null, landingId, keptAncestorId, nodeOrigin));
       return;
     }
     Map<String, List<String>> list;
@@ -252,7 +278,7 @@ public class DocumentArrivalHandler {
                 space.getSpaceId(),
                 e);
       node.setReadFailed(true);
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, null, landingId, keptAncestorId));
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, null, landingId, keptAncestorId, nodeOrigin));
       return;
     }
     for (int attempt = 1;; attempt++) {
@@ -270,14 +296,14 @@ public class DocumentArrivalHandler {
       } else if (dependency != null) {
         step = NodeArrivalStep.removal();
       } else {
-        step = NodeArrivalStep.arrival(getMergedFolderId(ancestors, landingId));
+        step = NodeArrivalStep.arrival(getMergedFolderId(ancestors, landingId), nodeOrigin);
       }
       NodeArrivalOutcome outcome = handleNode(workspace, restoredPath, space, node, step, kept, list);
       if (outcome.status() == NodeArrivalStatus.CHANGED && attempt < MAX_ATTEMPTS) {
         list = outcome.listRead();
         continue;
       }
-      conclude(workspace, restoredPath, drive, landingId, space, node, kept, dependency, keptAncestorId, list, outcome);
+      conclude(workspace, restoredPath, drive, landingId, space, node, kept, dependency, keptAncestorId, list, outcome, nodeOrigin);
       return;
     }
   }
@@ -292,7 +318,8 @@ public class DocumentArrivalHandler {
                         RestoredNode dependency,
                         String keptAncestorId,
                         Map<String, List<String>> list,
-                        NodeArrivalOutcome outcome) {
+                        NodeArrivalOutcome outcome,
+                        ArrivalOrigin origin) {
     switch (outcome.status()) {
     case WRITTEN, UNCHANGED:
       node.setHandled(true);
@@ -301,7 +328,7 @@ public class DocumentArrivalHandler {
                  node.getId(),
                  space.getSpaceId(),
                  dependency.getId());
-        getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, list, landingId, keptAncestorId));
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, list, landingId, keptAncestorId, origin));
       }
       break;
     case GONE, MOVED_OUT, NO_LIST:
@@ -313,7 +340,7 @@ public class DocumentArrivalHandler {
       LOG.warn("Node {} restored in space {}: the folder whose entries it takes left the drive: recorded for the retry",
                node.getId(),
                space.getSpaceId());
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, list, landingId, keptAncestorId));
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, list, landingId, keptAncestorId, origin));
       break;
     case CHANGED:
       LOG.error("Node {} restored in space {}: its access list kept changing during its handling, it is left as it is: recorded for the retry",
@@ -324,7 +351,8 @@ public class DocumentArrivalHandler {
                                                                       drive,
                                                                       outcome.listRead(),
                                                                       landingId,
-                                                                      keptAncestorId));
+                                                                      keptAncestorId,
+                                                                      origin));
       break;
     default:
       // FAILED, logged by the helper: a node whose read failed has no verdict, and its children wait
@@ -334,7 +362,8 @@ public class DocumentArrivalHandler {
                                                                       drive,
                                                                       outcome.listRead(),
                                                                       landingId,
-                                                                      keptAncestorId));
+                                                                      keptAncestorId,
+                                                                      origin));
     }
   }
 
