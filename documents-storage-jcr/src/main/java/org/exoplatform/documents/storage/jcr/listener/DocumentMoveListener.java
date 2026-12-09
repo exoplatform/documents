@@ -29,6 +29,7 @@ import org.springframework.stereotype.Component;
 
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.arrival.DocumentArrivalHandler;
+import org.exoplatform.documents.storage.jcr.bulkactions.BulkActionActor;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -64,8 +65,10 @@ import jakarta.annotation.PostConstruct;
  * it: the user of the session that saved the move, through the thread's
  * identity when it names them, else built from their id, as for a bulk move
  * a pool thread makes with the user's session; for a system session, the
- * thread's user, as for a move a service makes on a user's request; no
- * identified user otherwise, an anonymous one included.</li>
+ * thread's user, as for a move a service makes on a user's request, else on
+ * a documents bulk-action thread the user the action runs for
+ * ({@link BulkActionActor}); no identified user otherwise, an anonymous one
+ * included.</li>
  * </ul>
  */
 @Component
@@ -161,7 +164,9 @@ public class DocumentMoveListener implements EventListener {
   /**
    * @return who made a move: the user of the session that saved it, through
    *         the thread's identity when it names them, else built from their
-   *         id; for a system session, the thread's user; null for no user, an
+   *         id; for a system session, the thread's user, else, on a documents
+   *         bulk-action thread, the user the action runs for
+   *         ({@link BulkActionActor}), built from their id; null for no user, an
    *         anonymous one, or an identity that cannot be built, which the
    *         platform's identity cache answers with null, or with a failure of
    *         its own read
@@ -171,7 +176,11 @@ public class DocumentMoveListener implements EventListener {
     ConversationState state = ConversationState.getCurrent();
     Identity current = state == null ? null : state.getIdentity();
     if (IdentityConstants.SYSTEM.equals(userId)) {
-      return current != null && isUser(current.getUserId()) ? current : null;
+      if (current != null && isUser(current.getUserId())) {
+        return current;
+      }
+      String bulkActor = BulkActionActor.get();
+      return isUser(bulkActor) ? buildIdentity(bulkActor) : null;
     }
     if (!isUser(userId)) {
       return null;
@@ -179,6 +188,10 @@ public class DocumentMoveListener implements EventListener {
     if (current != null && userId.equals(current.getUserId())) {
       return current;
     }
+    return buildIdentity(userId);
+  }
+
+  private Identity buildIdentity(String userId) {
     try {
       return userACL.getUserIdentity(userId);
     } catch (RuntimeException e) {
