@@ -174,8 +174,13 @@ public class ActionThread implements Runnable {
     this.parent = parent;
   }
 
+  /**
+   * Runs the action, its user held in {@link BulkActionActor} for the moves it
+   * saves through a system session, and cleared when it ends.
+   */
   @Override
   public void run() {
+    BulkActionActor.set(actionData.getIdentity() == null ? null : actionData.getIdentity().getUserId());
     try {
       RequestLifeCycle.begin(PortalContainer.getInstance());
       processAction();
@@ -184,7 +189,11 @@ public class ActionThread implements Runnable {
       actionData.setStatus(ActionStatus.FAILED.name());
       brodcastEvent();
     } finally {
-      RequestLifeCycle.end();
+      try {
+        RequestLifeCycle.end();
+      } finally {
+        BulkActionActor.clear();
+      }
     }
   }
 
