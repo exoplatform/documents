@@ -48,6 +48,7 @@ import org.junit.jupiter.api.Test;
 
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.arrival.DocumentArrivalHandler;
+import org.exoplatform.documents.storage.jcr.bulkactions.BulkActionActor;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
@@ -262,6 +263,36 @@ class DocumentMoveListenerTest {
     listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", IdentityConstants.SYSTEM)));
 
     verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), same(requestIdentity));
+  }
+
+  /**
+   * A move saved through a system session on a documents bulk-action thread,
+   * which carries no ConversationState, a bulk restore from the trash, is the
+   * action's user's, built from their id (55581 D-26's holder; 55581 #28c, the restore); the
+   * thread's user, when there is one, comes first; an anonymous actor is
+   * nobody. Mutants: the holder not read; the holder read before the
+   * thread's user; its user taken without checking it is a user's.
+   */
+  @Test
+  void aSystemSessionMoveOnABulkActionThreadIsTheActionsUsers() throws Exception {
+    BulkActionActor.set("john");
+    try {
+      listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", IdentityConstants.SYSTEM)));
+      verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), same(JOHN));
+
+      Identity requestIdentity = new Identity("mary");
+      ConversationState.setCurrent(new ConversationState(requestIdentity));
+      listener.onEvent(events(move(SOURCE, TRASH_HOME + "/other", IdentityConstants.SYSTEM)));
+      verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/other"), same(requestIdentity));
+
+      ConversationState.setCurrent(null);
+      BulkActionActor.set(IdentityConstants.ANONIM);
+      listener.onEvent(events(move(SOURCE, TRASH_HOME + "/third", IdentityConstants.SYSTEM)));
+      verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/third"), isNull());
+      verify(userACL, never()).getUserIdentity(IdentityConstants.ANONIM);
+    } finally {
+      BulkActionActor.clear();
+    }
   }
 
   /**
