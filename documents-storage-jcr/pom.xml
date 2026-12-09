@@ -9,8 +9,6 @@
   <name>eXo Documents - Storage JCR Implementation</name>
   <properties>
     <exo.test.coverage.ratio>0.43</exo.test.coverage.ratio>
-    <!-- Lucene of the Elasticsearch server of the platform (es.version 9.4): the engine that reads the regular expressions and the query strings of a search request -->
-    <lucene.search-engine.version>10.4.0</lucene.search-engine.version>
   </properties>
   <dependencies>
     <dependency>
@@ -79,21 +77,10 @@
       <type>test-jar</type>
       <scope>test</scope>
     </dependency>
-    <!-- Compiles the regular expressions the search request carries, as the search engine does, and reads its query
-         strings with the query parser the engine's own parser extends. The version is set here: the one the dependency
-         tree manages is that of the JCR index (3.6.2). This replaces the JCR index's lucene-core on the whole test
-         classpath of the module: a test that needs a JCR full-text index (a query handler) cannot run in this module
-         without its own setup. -->
+    <!-- Runs the search request against a real engine (*IT, run-its profile) -->
     <dependency>
-      <groupId>org.apache.lucene</groupId>
-      <artifactId>lucene-core</artifactId>
-      <version>${lucene.search-engine.version}</version>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.apache.lucene</groupId>
-      <artifactId>lucene-queryparser</artifactId>
-      <version>${lucene.search-engine.version}</version>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>testcontainers-elasticsearch</artifactId>
       <scope>test</scope>
     </dependency>
   </dependencies>
