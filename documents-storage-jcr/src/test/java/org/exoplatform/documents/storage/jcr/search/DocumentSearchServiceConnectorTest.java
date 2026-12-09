@@ -30,19 +30,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
 
-import org.apache.lucene.analysis.standard.StandardAnalyzer;
-import org.apache.lucene.index.Term;
-import org.apache.lucene.queryparser.classic.ParseException;
-import org.apache.lucene.queryparser.classic.QueryParser;
-import org.apache.lucene.search.FuzzyQuery;
-import org.apache.lucene.search.PrefixQuery;
-import org.apache.lucene.search.Query;
-import org.apache.lucene.search.RegexpQuery;
-import org.apache.lucene.search.TermQuery;
-import org.apache.lucene.search.WildcardQuery;
-import org.apache.lucene.util.automaton.CharacterRunAutomaton;
-import org.apache.lucene.util.automaton.Operations;
-import org.apache.lucene.util.automaton.RegExp;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -273,9 +260,8 @@ public class DocumentSearchServiceConnectorTest {
   }
 
   /**
-   * Checks the query's shape with a strict parser. No search engine runs here,
-   * as no test harness of this repository starts one: how the clauses match on
-   * a real index is checked on a running platform.
+   * Checks the query's shape with a strict parser. How the clauses match on a
+   * real index is checked by {@link DocumentSearchServiceConnectorIT}.
    */
   @Test
   public void searchWritesFoldersAsPrefixesAndFilesAsExactPathsInAValidQueryWhateverTheirNames() throws Exception {
@@ -347,98 +333,6 @@ public class DocumentSearchServiceConnectorTest {
     for (String[] row : cases) {
       assertQueryString(connector, row[0], false, row[1]);
       assertQueryString(connector, row[0], true, row[2]);
-    }
-  }
-
-  /**
-   * A tilde in a term reaches the query string as text: Lucene's classic query
-   * parser, whose grammar Elasticsearch's query string parser uses (its class
-   * extends the classic parser and overrides the hooks that build a query, so
-   * which hook the grammar calls for a piece of the text is Lucene's), asks
-   * for a term or a wildcard query on the literal text, never for a fuzzy one.
-   * The control is the text before the escape, which the grammar reads as the
-   * fuzzy operator, and refuses when it stands alone.
-   */
-  @Test
-  public void searchWritesATildeOfATermAsTextThatTheQueryStringGrammarDoesNotReadAsTheFuzzyOperator() throws Exception {
-    DocumentSearchServiceConnector connector = newConnector();
-
-    // the search: a term query on the text, and a wildcard query that holds it
-    QueryStringGrammar grammar = new QueryStringGrammar();
-    grammar.parse(queryStringOf(connector, "a~b", false));
-    assertEquals(List.of("term a~b", "wildcard *a\\~b*"), grammar.hooks);
-    assertEquals("a~b", ((TermQuery) grammar.queries.get(0)).getTerm().text());
-    Term wildcardTerm = ((WildcardQuery) grammar.queries.get(1)).getTerm();
-    CharacterRunAutomaton wildcard =
-                                   new CharacterRunAutomaton(WildcardQuery.toAutomaton(wildcardTerm,
-                                                                                       Operations.DEFAULT_DETERMINIZE_WORK_LIMIT));
-    assertTrue(wildcard.run("xa~by"));
-    assertFalse(wildcard.run("xaXby"));
-    assertFalse(wildcard.run("xab"));
-    grammar = new QueryStringGrammar();
-    grammar.parse(queryStringOf(connector, "~", false));
-    assertEquals(List.of("term ~", "wildcard *\\~*"), grammar.hooks);
-
-    // the extended search: a term query on the text
-    grammar = new QueryStringGrammar();
-    grammar.parse(queryStringOf(connector, "a~b", true));
-    assertEquals(List.of("term *a~b*"), grammar.hooks);
-    grammar = new QueryStringGrammar();
-    grammar.parse(queryStringOf(connector, "~", true));
-    assertEquals(List.of("term *~*"), grammar.hooks);
-
-    // the control: without the escape, the grammar reads the tilde as the fuzzy operator, and the text after it reaches no hook
-    grammar = new QueryStringGrammar();
-    grammar.parse("a~b");
-    assertEquals(List.of("fuzzy a"), grammar.hooks);
-    assertThrows(ParseException.class, () -> new QueryStringGrammar().parse("~"));
-  }
-
-  /**
-   * Lucene's classic query parser, recording the hooks the grammar calls to
-   * build a query for a piece of the text and the text it gives each of them.
-   * No hook analyses the text, so the analyzer is never used.
-   */
-  private static class QueryStringGrammar extends QueryParser {
-
-    private final List<String> hooks   = new ArrayList<>();
-
-    private final List<Query>  queries = new ArrayList<>();
-
-    QueryStringGrammar() {
-      super("title", new StandardAnalyzer());
-      setAllowLeadingWildcard(true);
-    }
-
-    @Override
-    protected Query getFieldQuery(String field, String queryText, boolean quoted) {
-      return record("term " + queryText, new TermQuery(new Term(field, queryText)));
-    }
-
-    @Override
-    protected Query getFuzzyQuery(String field, String termStr, float minSimilarity) {
-      return record("fuzzy " + termStr, new FuzzyQuery(new Term(field, termStr)));
-    }
-
-    @Override
-    protected Query getWildcardQuery(String field, String termStr) {
-      return record("wildcard " + termStr, new WildcardQuery(new Term(field, termStr)));
-    }
-
-    @Override
-    protected Query getPrefixQuery(String field, String termStr) {
-      return record("prefix " + termStr, new PrefixQuery(new Term(field, termStr)));
-    }
-
-    @Override
-    protected Query getRegexpQuery(String field, String termStr) {
-      return record("regexp " + termStr, new RegexpQuery(new Term(field, termStr)));
-    }
-
-    private Query record(String hook, Query query) {
-      hooks.add(hook);
-      queries.add(query);
-      return query;
     }
   }
 
@@ -637,8 +531,8 @@ public class DocumentSearchServiceConnectorTest {
    * literal values: what the regular expression would read as its own syntax
    * in them is escaped, and a name with none of those characters is written as
    * it is. A membership of any type stays a wildcard on the type. This test
-   * reads the alternatives as written; the tests that follow run the whole
-   * expression through Lucene's regular expression engine.
+   * reads the alternatives as written; {@link DocumentSearchServiceConnectorIT}
+   * sends the whole expression to Elasticsearch.
    */
   @Test
   public void searchWritesEachMembershipAsAnAlternativeThatMatchesItOnly() {
@@ -677,153 +571,6 @@ public class DocumentSearchServiceConnectorTest {
                         "m\\|n:/spaces/z",
                         "*:/spaces/z"),
                  new HashSet<>(alternatives));
-  }
-
-  /**
-   * The permission filter's regular expression is compiled by Lucene's
-   * {@code RegExp} with the flags that the Elasticsearch regexp query has by
-   * default (see {@link #compilePermissionRegexp}), which matches a permission
-   * as a whole: the Lucene of the Elasticsearch server the platform ships is
-   * 10.4.0 (the test dependency). Each membership of the viewer matches the permissions it grants, written
-   * literally, and no other: the characters its group or its type hold that the
-   * grammar reads as its own syntax (a dot, a bar, a repetition, a group, a
-   * class, an interval, a complement) match themselves, and a membership of any
-   * type keeps the wildcard on the type. The alternatives of the any-type
-   * permissions of a group start with a star, which the grammar reads as a
-   * character there, not as a repetition: they match the star and nothing else.
-   */
-  @Test
-  public void searchWritesAPermissionRegexpThatLuceneMatchesToTheMembershipsOfTheViewerOnly() {
-    List<MembershipEntry> memberships = List.of(new MembershipEntry("/platform/users", "member"),
-                                                new MembershipEntry("/platform/administrators", "*"),
-                                                new MembershipEntry("/spaces/a.b|c(d)*", "member"),
-                                                new MembershipEntry("/spaces/x\"y\\z", "*"),
-                                                new MembershipEntry("/spaces/[e]{2}+?~<1>&@#", "manager"),
-                                                new MembershipEntry("/spaces/z", "m|n"));
-    CharacterRunAutomaton regexp = compilePermissionRegexp(newConnector(), memberships);
-
-    for (String permission : List.of("member:/platform/users",
-                                     "*:/platform/users",
-                                     "member:/platform/administrators",
-                                     "manager:/platform/administrators",
-                                     "*:/platform/administrators",
-                                     "member:/spaces/a.b|c(d)*",
-                                     "*:/spaces/a.b|c(d)*",
-                                     "member:/spaces/x\"y\\z",
-                                     "*:/spaces/x\"y\\z",
-                                     "manager:/spaces/[e]{2}+?~<1>&@#",
-                                     "*:/spaces/[e]{2}+?~<1>&@#",
-                                     "m|n:/spaces/z",
-                                     "*:/spaces/z")) {
-      assertTrue("The permission " + permission + " is matched", regexp.run(permission));
-    }
-    for (String permission : List.of("admin:/platform/users",
-                                     "member:/platform/user",
-                                     "member:/platform/users/a",
-                                     "xmember:/platform/users",
-                                     "member:/spaces/aXb|c(d)*",
-                                     "member:/spaces/a.b",
-                                     "member:/spaces/a.b|c(d)",
-                                     "member:/spaces/a.b|c(d)**",
-                                     "member:/spaces/a.b|cd",
-                                     "x:/spaces/a.b|c(d)*",
-                                     ":/spaces/a.b|c(d)*",
-                                     "x:/spaces/ee",
-                                     "manager:/spaces/ee",
-                                     "*:/spaces/ee",
-                                     "x:/spaces/[e]{2}+?~<1>&@#",
-                                     "m:/spaces/z",
-                                     "n:/spaces/z",
-                                     "member:/spaces/z",
-                                     "*:/spaces/zz")) {
-      assertFalse("The permission " + permission + " is not matched", regexp.run(permission));
-    }
-  }
-
-  /**
-   * Each character of a group that Lucene's grammar reads as its own syntax,
-   * alone in the group, makes the viewer match the permissions that hold it as
-   * a character, and no permission that the character would stand for in an
-   * expression (any character, no character, a repeated character, an empty or
-   * a complemented one).
-   */
-  @Test
-  public void searchWritesEachCharacterOfAGroupThatTheRegexpGrammarReadsAsSyntaxAsAPlainCharacter() {
-    DocumentSearchServiceConnector connector = newConnector();
-    for (char c : ".?+*|{}[]()\"\\#@&<>~".toCharArray()) {
-      String group = "/g/a" + c + "b";
-      CharacterRunAutomaton regexp = compilePermissionRegexp(connector, List.of(new MembershipEntry(group, "member")));
-      assertTrue("member:" + group, regexp.run("member:" + group));
-      assertTrue("*:" + group, regexp.run("*:" + group));
-      for (String other : List.of("/g/ab", "/g/aXb", "/g/aab", "/g/b", "/g/a", "/g/a" + c + c + "b")) {
-        assertFalse("member:" + other + " for the group " + group, regexp.run("member:" + other));
-        assertFalse("*:" + other + " for the group " + group, regexp.run("*:" + other));
-      }
-    }
-  }
-
-  /**
-   * The same holds for the type of a membership.
-   */
-  @Test
-  public void searchWritesEachCharacterOfAMembershipTypeThatTheRegexpGrammarReadsAsSyntaxAsAPlainCharacter() {
-    DocumentSearchServiceConnector connector = newConnector();
-    for (char c : ".?+*|{}[]()\"\\#@&<>~".toCharArray()) {
-      String type = "a" + c + "b";
-      CharacterRunAutomaton regexp = compilePermissionRegexp(connector, List.of(new MembershipEntry("/g", type)));
-      assertTrue(type + ":/g", regexp.run(type + ":/g"));
-      for (String other : List.of("ab", "aXb", "aab", "b", "a", "a" + c + c + "b")) {
-        assertFalse(other + ":/g for the type " + type, regexp.run(other + ":/g"));
-      }
-    }
-  }
-
-  /**
-   * Sends a search of the term and returns the query text of the request's
-   * query string.
-   */
-  private String queryStringOf(DocumentSearchServiceConnector connector, String term, boolean extendedSearch) {
-    JsonNode root = sendSearch(connector, "bob", new ArrayList<>(), filter -> {
-      filter.setQuery(term);
-      filter.setExtendedSearch(extendedSearch);
-    });
-    return root.path("query").path("bool").path("must").path("query_string").path("query").asString();
-  }
-
-  /**
-   * Sends a search of a viewer with the given memberships through the
-   * connector and compiles the regular expression of the permission filter the
-   * way the search engine does: with the flags of Elasticsearch 9.4's regexp
-   * query by default ({@code RegexpFlag.ALL}, 65791), which are Lucene's
-   * {@code RegExp.ALL} and the complement operator that Lucene 10 keeps apart
-   * as {@code DEPRECATED_COMPLEMENT}, and the 10000 states of determinization
-   * it allows. A request Lucene refuses fails the test with the expression. A
-   * connector reads its request template once, from a stream the test hands
-   * over once: a test that searches several times keeps one connector.
-   */
-  @SuppressWarnings("deprecation")
-  private CharacterRunAutomaton compilePermissionRegexp(DocumentSearchServiceConnector connector,
-                                                        List<MembershipEntry> memberships) {
-    JsonNode root = sendSearch(connector, "bob", memberships, filter -> {
-    });
-    JsonNode permissions = root.path("query")
-                               .path("bool")
-                               .path("filter")
-                               .get(0)
-                               .path("bool")
-                               .path("must")
-                               .get(0)
-                               .path("bool")
-                               .path("should");
-    assertEquals(Set.of("regexp"), fieldNames(permissions.get(2)));
-    String regexp = permissions.get(2).path("regexp").path("permissions").asString();
-    try {
-      return new CharacterRunAutomaton(Operations.determinize(new RegExp(regexp,
-                                                                         RegExp.ALL | RegExp.DEPRECATED_COMPLEMENT).toAutomaton(),
-                                                              Operations.DEFAULT_DETERMINIZE_WORK_LIMIT));
-    } catch (RuntimeException e) {
-      throw new AssertionError("Lucene refuses the permission regexp " + regexp, e);
-    }
   }
 
   /**
