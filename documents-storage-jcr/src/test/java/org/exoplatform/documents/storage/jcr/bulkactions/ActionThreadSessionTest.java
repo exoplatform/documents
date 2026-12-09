@@ -41,6 +41,7 @@ import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -54,6 +55,7 @@ import org.exoplatform.documents.model.ActionType;
 import org.exoplatform.documents.model.FileNode;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
+import org.exoplatform.documents.storage.jcr.JcrAclTestContainer;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.impl.core.SessionImpl;
@@ -89,6 +91,14 @@ class ActionThreadSessionTest {
   private MockedStatic<RequestLifeCycle>    requestLifeCycle;
 
   private MockedStatic<JCRDocumentsUtil>    jcrDocumentsUtil;
+
+  @BeforeAll
+  static void startTopLevelContainer() throws Exception {
+    // Mocking PortalContainer loads it, and its static initializer builds a
+    // RootContainer as the top-level container when none exists: the tests on a
+    // real repository then cannot start theirs. They share this one.
+    JcrAclTestContainer.start();
+  }
 
   @BeforeEach
   void setUp() throws Exception {

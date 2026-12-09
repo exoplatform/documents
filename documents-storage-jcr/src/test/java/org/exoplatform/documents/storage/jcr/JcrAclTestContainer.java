@@ -29,14 +29,19 @@ import org.exoplatform.container.StandaloneContainer;
 
 /**
  * Starts the kernel and the JCR alone, with the test access configuration
- * (`/jcr-acl/configuration.xml`), for the tests that run on a real repository
+ * (`/jcr-acl/configuration.xml`), for the tests that run on a real repository.
+ * <p>
+ * The container is the one top-level container of the test JVM: a class that
+ * loads {@code PortalContainer} builds a {@code RootContainer} as the top-level
+ * container when none exists, and this one then fails to start beside it. A test
+ * that loads {@code PortalContainer} calls {@link #start()} first.
  */
-final class JcrAclTestContainer {
+public final class JcrAclTestContainer {
 
   private JcrAclTestContainer() {
   }
 
-  static StandaloneContainer start() throws Exception {
+  public static StandaloneContainer start() throws Exception {
     StandaloneContainer.addConfigurationURL(JcrAclTestContainer.class.getResource("/jcr-acl/configuration.xml").toString());
     if (System.getProperty("java.security.auth.login.config") == null) {
       File login = File.createTempFile("login", ".conf");
