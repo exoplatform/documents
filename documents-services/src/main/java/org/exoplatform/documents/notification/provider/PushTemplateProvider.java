@@ -63,7 +63,7 @@ public class PushTemplateProvider extends TemplateProvider {
       templateContext.put("DOCUMENT_NAME", documentName);
       templateContext.put("FOLDER_NAME", folderName);
       Profile userProfile = NotificationUtils.getUserProfile(identityManager, fromUser);
-      templateContext.put("USER", userProfile.getFullName());
+      templateContext.put("USER", NotificationUtils.getUserFullName(userProfile, NotificationUtils.getLocale(language)));
       String subject = TemplateUtils.processSubject(templateContext);
       String body = TemplateUtils.processGroovy(templateContext);
       notificationContext.setException(templateContext.getException());

@@ -1194,7 +1194,7 @@ public class DocumentFileRest implements ResourceContainer {
       return Response.status(Response.Status.UNAUTHORIZED).build();
     }
     try {
-      return Response.ok(EntityBuilder.toVersionEntities(documentFileService.getFileVersions(fileId, RestUtils.getCurrentUser())))
+      return Response.ok(EntityBuilder.toVersionEntities(identityManager, documentFileService.getFileVersions(fileId, RestUtils.getCurrentUser())))
               .build();
     } catch (IllegalArgumentException e) {
       return Response.status(Status.BAD_REQUEST).entity(e.getMessage()).build();
@@ -1231,7 +1231,7 @@ public class DocumentFileRest implements ResourceContainer {
       return Response.status(Response.Status.UNAUTHORIZED).build();
     }
     try {
-      return Response.ok(EntityBuilder.toVersionEntity(documentFileService.updateVersionSummary(originFileId,
+      return Response.ok(EntityBuilder.toVersionEntity(identityManager, documentFileService.updateVersionSummary(originFileId,
                                                                                                 versionId,
                                                                                                 summary.get("value"),
                                                                                                 RestUtils.getCurrentUser())))
@@ -1268,7 +1268,7 @@ public class DocumentFileRest implements ResourceContainer {
       return Response.status(Response.Status.UNAUTHORIZED).build();
     }
     try {
-      return Response.ok(EntityBuilder.toVersionEntity(documentFileService.restoreVersion(versionId, RestUtils.getCurrentUser())))
+      return Response.ok(EntityBuilder.toVersionEntity(identityManager, documentFileService.restoreVersion(versionId, RestUtils.getCurrentUser())))
                      .build();
     } catch (IllegalArgumentException e) {
       return Response.status(Status.BAD_REQUEST).entity(e.getMessage()).build();
@@ -1300,7 +1300,7 @@ public class DocumentFileRest implements ResourceContainer {
       return Response.status(Response.Status.UNAUTHORIZED).build();
     }
     try {
-      return Response.ok(EntityBuilder.toVersionEntity(documentFileService.createNewVersion(nodeId,
+      return Response.ok(EntityBuilder.toVersionEntity(identityManager, documentFileService.createNewVersion(nodeId,
                                                                                             RestUtils.getCurrentUser(),
                                                                                             newContent))).build();
     } catch (IllegalArgumentException e) {

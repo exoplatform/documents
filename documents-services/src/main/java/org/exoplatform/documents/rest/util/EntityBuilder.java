@@ -30,6 +30,7 @@ import org.exoplatform.documents.model.*;
 import org.exoplatform.documents.rest.model.*;
 import org.exoplatform.documents.service.DocumentFileService;
 import org.exoplatform.documents.service.PublicDocumentAccessService;
+import org.exoplatform.documents.utils.DeletedUserUtils;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.social.core.identity.model.Identity;
@@ -161,17 +162,20 @@ public class EntityBuilder {
     fileEntity.setCategoryIds(file.getCategoryIds());
     fileEntity.setHidden(file.isHidden());
     if (expandProperties.contains("versions")) {
-      fileEntity.setVersions(toVersionEntities(documentFileService.getFileVersions(file.getId(), RestUtils.getCurrentUser())));
+      fileEntity.setVersions(toVersionEntities(identityManager,
+                                               documentFileService.getFileVersions(file.getId(), RestUtils.getCurrentUser())));
     }
     return fileEntity;
   }
 
-  public static FileVersionsEntity toVersionEntities(List<FileVersion> versions) {
-    List<FileVersionEntity> versionEntities = versions.stream().map(EntityBuilder::toVersionEntity).collect(Collectors.toList());
+  public static FileVersionsEntity toVersionEntities(IdentityManager identityManager, List<FileVersion> versions) {
+    List<FileVersionEntity> versionEntities = versions.stream()
+                                                      .map(version -> toVersionEntity(identityManager, version))
+                                                      .collect(Collectors.toList());
     return new FileVersionsEntity(versionEntities, versionEntities.size(), 0L, 0L);
   }
   
-  public static FileVersionEntity toVersionEntity(FileVersion fileVersion) {
+  public static FileVersionEntity toVersionEntity(IdentityManager identityManager, FileVersion fileVersion) {
     FileVersionEntity fileVersionEntity = new FileVersionEntity();
     fileVersionEntity.setId(fileVersion.getId());
     fileVersionEntity.setFrozenId(fileVersion.getFrozenId());
@@ -181,7 +185,8 @@ public class EntityBuilder {
     fileVersionEntity.setCreatedDate(fileVersion.getCreatedDate());
     fileVersionEntity.setSize(fileVersion.getSize());
     fileVersionEntity.setAuthor(fileVersion.getAuthor());
-    fileVersionEntity.setAuthorFullName(fileVersion.getAuthorFullName());
+    Identity author = fileVersion.getAuthor() == null ? null : identityManager.getOrCreateUserIdentity(fileVersion.getAuthor());
+    fileVersionEntity.setAuthorFullName(DeletedUserUtils.getFullName(author, fileVersion.getAuthorFullName()));
     fileVersionEntity.setSummary(fileVersion.getSummary());
     fileVersionEntity.setCurrent(fileVersion.isCurrent());
     return  fileVersionEntity;
@@ -554,9 +559,10 @@ public class EntityBuilder {
     identityEntity.setProviderId(identity.getProviderId());
     identityEntity.setRemoteId(identity.getRemoteId());
     if (identity.isUser()) {
-      identityEntity.setName(identity.getProfile().getFullName());
-      identityEntity.setFullname(identity.getProfile().getFullName());
-      identityEntity.setAvatar(identity.getProfile().getAvatarUrl());
+      String fullName = DeletedUserUtils.getFullName(identity, identity.getProfile().getFullName());
+      identityEntity.setName(fullName);
+      identityEntity.setFullname(fullName);
+      identityEntity.setAvatar(DeletedUserUtils.getAvatarUrl(identity, identity.getProfile().getAvatarUrl()));
     } else if (identity.isSpace()) {
       Space space = spaceService.getSpaceByPrettyName(identity.getRemoteId());
       if (space != null) {
@@ -576,8 +582,8 @@ public class EntityBuilder {
     identityEntity.setProviderId(identity.getProviderId());
     identityEntity.setRemoteId(identity.getRemoteId());
     if (identity.isUser()) {
-      identityEntity.setName(identity.getProfile().getFullName());
-      identityEntity.setAvatar(identity.getProfile().getAvatarUrl());
+      identityEntity.setName(DeletedUserUtils.getFullName(identity, identity.getProfile().getFullName()));
+      identityEntity.setAvatar(DeletedUserUtils.getAvatarUrl(identity, identity.getProfile().getAvatarUrl()));
     } else if (identity.isSpace()) {
       Space space = spaceService.getSpaceByPrettyName(identity.getRemoteId());
       if (space != null) {

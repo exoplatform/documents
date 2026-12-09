@@ -21,8 +21,11 @@ import io.meeds.pwa.plugin.PwaNotificationPlugin;
 import org.exoplatform.commons.api.notification.model.NotificationInfo;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.documents.notification.utils.NotificationConstants;
+import org.exoplatform.documents.notification.utils.NotificationUtils;
+import org.exoplatform.documents.utils.DeletedUserUtils;
 import org.exoplatform.services.resources.LocaleConfig;
 import org.exoplatform.services.resources.ResourceBundleService;
+import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 
 public class AddDocumentCollaboratorPwaPlugin implements PwaNotificationPlugin {
@@ -56,10 +59,14 @@ public class AddDocumentCollaboratorPwaPlugin implements PwaNotificationPlugin {
   public PwaNotificationMessage process(NotificationInfo notification, LocaleConfig localeConfig) {
     PwaNotificationMessage notificationMessage = new PwaNotificationMessage();
 
-    String userFullName = getFullName(notification.getValueOwnerParameter(NotificationConstants.FROM_USER.getKey()));
+    Identity sender = identityManager.getOrCreateUserIdentity(notification.getValueOwnerParameter(NotificationConstants.FROM_USER.getKey()));
+    String userFullName = sender == null ? "" : DeletedUserUtils.getFullName(sender,
+                                                                             sender.getProfile().getFullName(),
+                                                                             localeConfig.getLocale());
 
-    String title = resourceBundleService.getSharedString(TITLE_LABEL_KEY, localeConfig.getLocale()).replace("{0}",userFullName)
-                                        .replace("{1}",notification.getValueOwnerParameter(NotificationConstants.DOCUMENT_NAME.getKey()));
+    String title = NotificationUtils.fillMessage(resourceBundleService.getSharedString(TITLE_LABEL_KEY, localeConfig.getLocale()),
+                                                 userFullName,
+                                                 notification.getValueOwnerParameter(NotificationConstants.DOCUMENT_NAME.getKey()));
 
     notificationMessage.setTitle(title);
     String url = notification.getValueOwnerParameter(NotificationConstants.DOCUMENT_URL.getKey());
