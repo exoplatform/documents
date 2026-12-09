@@ -2728,6 +2728,26 @@ public class JCRDocumentFileStorageTest {
     verify(sessionProvider).close();
   }
 
+  /**
+   * When no document of the download is left the user can read, the download is
+   * refused as one of a missing document: no action is started, and the session
+   * that told so is closed all the same.
+   */
+  @Test
+  public void downloadDocumentsClosesItsSessionWhenNoDocumentIsReadable() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    SessionProvider sessionProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, SHAREE);
+    when(getNodeByIdentifier(session, "doc")).thenReturn(null);
+    AbstractNode document = mock(AbstractNode.class);
+    when(document.getId()).thenReturn("doc");
+    List<AbstractNode> documents = List.of(document);
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.downloadDocuments(5, documents, SHAREE, 1L));
+
+    verify(sessionProvider).close();
+    verify(bulkStorageActionService, never()).executeBulkAction(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyLong());
+  }
+
   @Test
   public void importDocuments() throws Exception {
     org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
