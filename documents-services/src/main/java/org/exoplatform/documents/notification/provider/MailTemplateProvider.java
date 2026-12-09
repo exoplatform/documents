@@ -90,9 +90,9 @@ public class MailTemplateProvider extends TemplateProvider {
       templateContext.put("FILES_IGNORED", filesIgnored);
       templateContext.put("FILES_FAILED", filesFailed);
       Profile userProfile = NotificationUtils.getUserProfile(identityManager, fromUser);
-      templateContext.put("USER", encoder.encode(userProfile.getFullName()));
+      templateContext.put("USER", encoder.encode(NotificationUtils.getUserFullName(userProfile, NotificationUtils.getLocale(language))));
       templateContext.put("PROFILE_URL", encoder.encode(userProfile.getUrl()));
-      templateContext.put("AVATAR", encoder.encode(LinkProviderUtils.getUserAvatarUrl(userProfile)));
+      templateContext.put("AVATAR", encoder.encode(NotificationUtils.getUserAvatarFullUrl(userProfile)));
 
 
       Calendar lastModified = Calendar.getInstance();

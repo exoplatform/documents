@@ -17,4 +17,7 @@
 *
 */
 %>
-<%=_ctx.appRes("Notification.documents.document.shared", USER, DOCUMENT_NAME)%>
+<%
+// The message is filled in one pass: a name that holds a placeholder is written as it is
+def values = [USER, DOCUMENT_NAME];
+%><%=_ctx.appRes("Notification.documents.document.shared").replaceAll('\\{(\\d{1,9})\\}') { placeholder, index -> values[index as int] != null ? values[index as int] : placeholder }%>
