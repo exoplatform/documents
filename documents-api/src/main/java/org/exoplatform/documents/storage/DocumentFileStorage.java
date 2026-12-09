@@ -1104,6 +1104,8 @@ public interface DocumentFileStorage {
    * @throws ObjectNotFoundException when the user cannot read the folder or no
    *           node has this id
    * @throws IOException when the folder cannot be prepared
+   * @throws org.exoplatform.documents.model.DownloadTooLargeException when the
+   *           download passes the limits of the platform
    */
   FolderArchive getFolderArchive(String folderId, Identity aclIdentity) throws ObjectNotFoundException, IOException;
 

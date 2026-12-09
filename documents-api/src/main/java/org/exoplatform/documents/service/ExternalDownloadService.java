@@ -112,6 +112,8 @@ public interface ExternalDownloadService {
    *         prepared
    * @throws ObjectNotFoundException as {@link #downloadZippedFolder(String)}
    * @throws IOException when the folder cannot be prepared
+   * @throws org.exoplatform.documents.model.DownloadTooLargeException when the
+   *           download passes the limits of the platform
    */
   FolderArchive getFolderArchive(String folderId) throws IOException, ObjectNotFoundException;
 

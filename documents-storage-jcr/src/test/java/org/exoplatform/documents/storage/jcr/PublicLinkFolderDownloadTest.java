@@ -332,6 +332,39 @@ class PublicLinkFolderDownloadTest {
   }
 
   /**
+   * The archive of a folder past the item limit is refused as the zip is, with
+   * the refusal itself rather than a failed copy, and no copy is left behind
+   * (EXO-93952).
+   */
+  @Test
+  void anArchivePastTheItemLimitIsRefusedAndLeavesNoCopy() throws Exception {
+    Node space1 = systemSession.getRootNode().getNode("space1");
+    Node bounded = space1.addNode("BoundedArchive", "nt:folder");
+    for (int i = 0; i < 4; i++) {
+      Node sub = bounded.addNode("sub" + i, "nt:folder");
+      for (int j = 0; j < 5; j++) {
+        addFile(sub, "file" + j + ".txt", "content " + j);
+      }
+    }
+    systemSession.save();
+    String boundedId = ((ExtendedNode) bounded).getIdentifier();
+    java.util.Set<String> foldersBefore = tempDownloadFolders();
+    try {
+      // 1 + 4 * (1 folder + 5 files) = 25 nodes
+      PropertyManager.setProperty("exo.documents.download.maxItems", "24");
+      DownloadTooLargeException refusal = assertThrows(DownloadTooLargeException.class,
+                                                       () -> storage.getFolderArchive(boundedId, MEMBER),
+                                                       "the refusal reaches the caller unwrapped");
+      assertTrue(refusal.getMessage().contains("24 items"), refusal.getMessage());
+      assertEquals(foldersBefore, tempDownloadFolders(), "no copy is left behind");
+    } finally {
+      PropertyManager.setProperty("exo.documents.download.maxItems", "");
+      bounded.remove();
+      systemSession.save();
+    }
+  }
+
+  /**
    * The archive written into a stream holds the same entries, with the same
    * content, as the zip built into a file, for every rights layout; its copy
    * stays until the archive is closed, and is deleted then.

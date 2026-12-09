@@ -1936,7 +1936,7 @@ public class DocumentFileRestTest {
     DownloadItem folderItem = new DownloadItem("456", "folder", null, null);
     when(publicDocumentAccessService.isDocumentPublicAccessValid("456", null)).thenReturn(true);
     when(externalDownloadService.getDocumentDownloadItem("456")).thenReturn(folderItem);
-    when(externalDownloadService.downloadZippedFolder("456")).thenThrow(new DownloadTooLargeException("The download visits more than 5 items"));
+    when(externalDownloadService.getFolderArchive("456")).thenThrow(new DownloadTooLargeException("The download visits more than 5 items"));
     ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(DocumentFileRest.class);
     ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
                                                                                              new ch.qos.logback.core.read.ListAppender<>();

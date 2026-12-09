@@ -5024,7 +5024,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         }
         return new TempFolderArchive(copyFolder(node));
       }
-    } catch (ObjectNotFoundException | IOException e) {
+    } catch (ObjectNotFoundException | IOException | DownloadTooLargeException e) {
+      // A refusal of the download limits reaches the caller as it is, which
+      // answers it as a refusal rather than as a failed copy
       throw e;
     } catch (Exception e) {
       throw new IOException("Folder " + folderId + " cannot be copied for its download", e);
