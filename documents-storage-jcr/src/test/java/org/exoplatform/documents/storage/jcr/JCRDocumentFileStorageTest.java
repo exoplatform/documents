@@ -3242,6 +3242,11 @@ public class JCRDocumentFileStorageTest {
     ExtendedNode linkNode = mock(ExtendedNode.class);
     when(currentNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(false);
     when(linkNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    javax.jcr.Property linkTarget = mock(javax.jcr.Property.class);
+    when(((ExtendedNode) currentNode).getIdentifier()).thenReturn("1-uuid");
+    when(linkNode.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(true);
+    when(linkNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(linkTarget);
+    when(linkTarget.getString()).thenReturn("1-uuid");
     SessionProvider sessionProvider = mock(SessionProvider.class);
     when(SessionProvider.createSystemProvider()).thenReturn(sessionProvider);
     ManageableRepository manageableRepository = mock(ManageableRepository.class);

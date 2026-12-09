@@ -16,9 +16,11 @@
  */
 package org.exoplatform.documents.storage.jcr;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -26,10 +28,15 @@ import java.util.Enumeration;
 import java.util.List;
 
 import org.exoplatform.container.StandaloneContainer;
+import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.core.nodetype.ExtendedNodeTypeManager;
+import org.exoplatform.services.jcr.core.nodetype.NodeTypeDataManager;
 
 /**
  * Starts the kernel and the JCR alone, with the test access configuration
  * (`/jcr-acl/configuration.xml`), for the tests that run on a real repository.
+ * The shortcut node types the tests create are registered here, once, so that
+ * every test finds the same definition whichever of them starts the repository.
  * <p>
  * The container is the one top-level container of the test JVM: a class that
  * loads {@code PortalContainer} builds a {@code RootContainer} as the top-level
@@ -37,6 +44,42 @@ import org.exoplatform.container.StandaloneContainer;
  * that loads {@code PortalContainer} calls {@link #start()} first.
  */
 public final class JcrAclTestContainer {
+
+  /**
+   * The node types of a shortcut and of the properties a share gives it: the
+   * product's own definitions (ecms), but for the target's primary type, which
+   * a test that builds a shortcut by hand does not give.
+   */
+  private static final String SHORTCUT_NODE_TYPES = """
+      <nodeTypes xmlns:nt="http://www.jcp.org/jcr/nt/1.0" xmlns:mix="http://www.jcp.org/jcr/mix/1.0"
+                 xmlns:jcr="http://www.jcp.org/jcr/1.0">
+        <nodeType name="exo:symlink" isMixin="false" hasOrderableChildNodes="false" primaryItemName="">
+          <supertypes><supertype>nt:hierarchyNode</supertype></supertypes>
+          <propertyDefinitions>
+            <propertyDefinition name="exo:workspace" requiredType="String" autoCreated="false" mandatory="false"
+                                onParentVersion="COPY" protected="false" multiple="false"/>
+            <propertyDefinition name="exo:uuid" requiredType="String" autoCreated="false" mandatory="true"
+                                onParentVersion="COPY" protected="false" multiple="false"/>
+            <propertyDefinition name="exo:primaryType" requiredType="Name" autoCreated="false" mandatory="false"
+                                onParentVersion="COPY" protected="false" multiple="false"/>
+          </propertyDefinitions>
+        </nodeType>
+        <nodeType name="exo:sortable" isMixin="true" hasOrderableChildNodes="false" primaryItemName="">
+          <propertyDefinitions>
+            <propertyDefinition name="exo:name" requiredType="String" autoCreated="false" mandatory="false"
+                                onParentVersion="COPY" protected="false" multiple="false"/>
+            <propertyDefinition name="exo:title" requiredType="String" autoCreated="false" mandatory="false"
+                                onParentVersion="COPY" protected="false" multiple="false"/>
+          </propertyDefinitions>
+        </nodeType>
+        <nodeType name="mix:fileType" isMixin="true" hasOrderableChildNodes="false" primaryItemName="">
+          <propertyDefinitions>
+            <propertyDefinition name="exo:fileType" requiredType="String" autoCreated="false" mandatory="false"
+                                onParentVersion="COPY" protected="false" multiple="false"/>
+          </propertyDefinitions>
+        </nodeType>
+      </nodeTypes>
+      """;
 
   private JcrAclTestContainer() {
   }
@@ -68,10 +111,18 @@ public final class JcrAclTestContainer {
       }
     };
     Thread.currentThread().setContextClassLoader(filtering);
+    StandaloneContainer container;
     try {
-      return StandaloneContainer.getInstance();
+      container = StandaloneContainer.getInstance();
     } finally {
       Thread.currentThread().setContextClassLoader(parent);
     }
+    container.getComponentInstanceOfType(RepositoryService.class)
+             .getDefaultRepository()
+             .getNodeTypeManager()
+             .registerNodeTypes(new ByteArrayInputStream(SHORTCUT_NODE_TYPES.getBytes(StandardCharsets.UTF_8)),
+                                ExtendedNodeTypeManager.IGNORE_IF_EXISTS,
+                                NodeTypeDataManager.TEXT_XML);
+    return container;
   }
 }
