@@ -95,6 +95,9 @@ class ArrivalRetryServiceTest {
 
   private static final String                    WS        = "collaboration";
 
+  /** Who restored the node a restore record names, and from where in the trash */
+  private static final ArrivalOrigin RESTORER = ArrivalOrigin.recorded("mary", WS, "/Trash/node");
+
   private static final String                    DRIVE     = "/Groups/spaces/team";
 
   private static final String                    OTHER     = "/Groups/spaces/other";
@@ -987,7 +990,7 @@ class ArrivalRetryServiceTest {
     List<NodeArrivalRequest> requests = requests(2);
     assertEquals("b", requests.get(0).nodeId());
     assertEquals("a", requests.get(1).nodeId());
-    assertEquals(List.of(NodeArrivalStep.arrival("b")), requests.get(1).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("b", RESTORER)), requests.get(1).steps());
     verify(recorder).remove("a:RESTORE:1");
     verify(recorder).remove("b:RESTORE:1");
   }
@@ -1089,7 +1092,7 @@ class ArrivalRetryServiceTest {
 
     service.retry();
 
-    assertEquals(List.of(NodeArrivalStep.arrival("a")), request().steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("a", RESTORER)), request().steps());
     verify(recorder).remove("a:RESTORE:1");
   }
 
@@ -1127,7 +1130,7 @@ class ArrivalRetryServiceTest {
     service.retry();
 
     NodeArrivalRequest request = requests(2).stream().filter(sent -> sent.nodeId().equals("a")).findFirst().orElseThrow();
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request.steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), request.steps());
     verify(recorder).remove("a:RESTORE:1");
   }
 
@@ -1139,7 +1142,7 @@ class ArrivalRetryServiceTest {
 
     List<NodeArrivalRequest> requests = requests(2);
     assertEquals(List.of(NodeArrivalStep.memberKeep()), requests.get(0).steps());
-    assertEquals(List.of(NodeArrivalStep.arrival("f")), requests.get(1).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("f", RESTORER)), requests.get(1).steps());
     verify(recorder).remove("a:RESTORE:1");
     assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, 2, 0, 0), run);
   }
@@ -1167,7 +1170,7 @@ class ArrivalRetryServiceTest {
 
     List<NodeArrivalRequest> requests = requests(2);
     assertEquals("a", requests.get(1).nodeId());
-    assertEquals(List.of(NodeArrivalStep.arrival("f"), NodeArrivalStep.arrival("f", origin("a"))), requests.get(1).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("f", RESTORER), NodeArrivalStep.arrival("f", origin("a"))), requests.get(1).steps());
     verify(recorder).remove("a:ARRIVAL:2");
   }
 
@@ -1178,8 +1181,8 @@ class ArrivalRetryServiceTest {
     service.retry();
 
     List<NodeArrivalRequest> requests = requests(2);
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), requests.get(0).steps());
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), requests.get(1).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), requests.get(0).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), requests.get(1).steps());
     verify(recorder).remove("a:RESTORE:1");
   }
 
@@ -1189,7 +1192,7 @@ class ArrivalRetryServiceTest {
 
     service.retry();
 
-    assertEquals(List.of(NodeArrivalStep.arrival("f2")), requests(3).get(2).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("f2", RESTORER)), requests(3).get(2).steps());
     verify(recorder).remove("a:RESTORE:1");
   }
 
@@ -1199,7 +1202,7 @@ class ArrivalRetryServiceTest {
 
     service.retry();
 
-    assertEquals(List.of(NodeArrivalStep.arrival("f1")), requests(3).get(2).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("f1", RESTORER)), requests(3).get(2).steps());
   }
 
   @Test
@@ -1214,7 +1217,7 @@ class ArrivalRetryServiceTest {
     service.retry();
 
     NodeArrivalRequest request = requests(2).stream().filter(sent -> sent.nodeId().equals("a")).findFirst().orElseThrow();
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request.steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), request.steps());
     verify(recorder).remove("a:RESTORE:1");
   }
 
@@ -1228,7 +1231,7 @@ class ArrivalRetryServiceTest {
 
     List<NodeArrivalRequest> requests = requests(2);
     assertEquals("f", requests.get(0).nodeId());
-    assertEquals(List.of(NodeArrivalStep.arrival("f")), requests.get(1).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("f", RESTORER)), requests.get(1).steps());
   }
 
   @Test
@@ -1250,7 +1253,7 @@ class ArrivalRetryServiceTest {
 
     service.retry();
 
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request().steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), request().steps());
     verify(recorder).remove("f:RESTORE:1");
     verify(recorder).remove("a:RESTORE:1");
   }
@@ -1271,7 +1274,7 @@ class ArrivalRetryServiceTest {
 
     service.retry();
 
-    assertEquals(List.of(NodeArrivalStep.arrival("k")), requests(2).get(1).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("k", RESTORER)), requests(2).get(1).steps());
   }
 
   @Test
@@ -1291,7 +1294,7 @@ class ArrivalRetryServiceTest {
     List<NodeArrivalRequest> requests = requests(2);
     assertEquals("f1", requests.get(0).nodeId());
     assertEquals(List.of(NodeArrivalStep.memberKeep()), requests.get(0).steps());
-    assertEquals(List.of(NodeArrivalStep.arrival("f1")), requests.get(1).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("f1", RESTORER)), requests.get(1).steps());
     verify(recorder).remove("f1:RESTORE:1");
     verify(recorder).remove("f2:RESTORE:1");
   }
@@ -1316,7 +1319,7 @@ class ArrivalRetryServiceTest {
 
     List<NodeArrivalRequest> requests = requests(2);
     assertEquals("f1", requests.get(0).nodeId());
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), requests.get(0).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), requests.get(0).steps());
     verify(recorder).remove("f1:RESTORE:1");
     verify(recorder).remove("f2:RESTORE:1");
   }
@@ -1345,7 +1348,7 @@ class ArrivalRetryServiceTest {
     assertEquals(List.of(NodeArrivalStep.removal()), requests.get(0).steps());
     assertEquals("f2", requests.get(1).nodeId());
     assertEquals("f1", requests.get(2).nodeId());
-    assertEquals(List.of(NodeArrivalStep.arrival("f2")), requests.get(2).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("f2", RESTORER)), requests.get(2).steps());
     verify(recorder).remove("f1:RESTORE:1");
     verify(recorder).remove("f2:RESTORE:1");
     assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, 2, 0, 0), run);
@@ -1403,7 +1406,7 @@ class ArrivalRetryServiceTest {
     assertEquals("a", requests.get(0).nodeId());
     assertEquals(List.of(NodeArrivalStep.removal()), requests.get(0).steps());
     assertEquals("f", requests.get(1).nodeId());
-    assertEquals(List.of(NodeArrivalStep.arrival("f")), requests.get(2).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("f", RESTORER)), requests.get(2).steps());
     verify(recorder).remove("a:RESTORE:1");
   }
 
@@ -1421,7 +1424,7 @@ class ArrivalRetryServiceTest {
 
     service.retry();
 
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request().steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), request().steps());
     verify(recorder).remove("a:RESTORE:1");
   }
 
@@ -1447,7 +1450,7 @@ class ArrivalRetryServiceTest {
 
     service.retry();
 
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request().steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), request().steps());
     verify(recorder).remove("f:RESTORE:1");
     verify(recorder).remove("a:RESTORE:1");
   }
@@ -1464,7 +1467,7 @@ class ArrivalRetryServiceTest {
 
     ArrivalRetryRun run = service.retry();
 
-    assertEquals(List.of(NodeArrivalStep.arrival("k")), requests(2).get(1).steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("k", RESTORER)), requests(2).get(1).steps());
     verify(recorder).remove("a:RESTORE:1");
     assertEquals(new ArrivalRetryRun(ArrivalRetryRunStatus.COMPLETED, 1, 1, 0), run);
   }
@@ -1522,7 +1525,7 @@ class ArrivalRetryServiceTest {
     assertTrue(service.retryNode("n1"));
 
     assertEquals(BEFORE, request().startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request().steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), request().steps());
     assertEquals(withoutCreator, request().expectedList());
   }
 
@@ -1564,7 +1567,7 @@ class ArrivalRetryServiceTest {
     assertTrue(service.retryNode("n1"));
 
     assertEquals(CHANGED, request().startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), request().steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), request().steps());
   }
 
   @Test
@@ -1692,7 +1695,7 @@ class ArrivalRetryServiceTest {
   }
 
   private static ArrivalFailureRecord restore(String nodeId, Map<String, List<String>> list, String landingId, String keptAncestorId) {
-    return ArrivalFailureRecord.restore(nodeId, WS, DRIVE, list, landingId, keptAncestorId);
+    return ArrivalFailureRecord.restore(nodeId, WS, DRIVE, list, landingId, keptAncestorId, RESTORER);
   }
 
   private static ArrivalFailureRecord versionRestore(String nodeId,

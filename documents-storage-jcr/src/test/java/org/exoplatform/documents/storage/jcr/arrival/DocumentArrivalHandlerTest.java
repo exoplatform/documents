@@ -359,8 +359,10 @@ class DocumentArrivalHandlerTest {
 
   /**
    * A personal document carried in, shared read-only with the space, arrives:
-   * the landing folder's entries, source arrival. Mutant: the verdict
-   * inverted.
+   * the landing folder's entries, source arrival, for the user who restored
+   * it, from its path in the trash, whose read of it decides the merge as for
+   * a move (55581 #28c, the restore). Mutants: the verdict inverted; the restorer not passed;
+   * the step naming no origin.
    */
   @Test
   void aRestoredPersonalDocumentArrivesWithTheLandingFolder() throws Exception {
@@ -369,8 +371,27 @@ class DocumentArrivalHandlerTest {
 
     handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
-    assertEquals(List.of(request("restored", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
+    assertEquals(List.of(request("restored", NodeArrivalStep.arrival("landing", fromTrash("restored")), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
                  requests);
+  }
+
+  /**
+   * A restore by no identified user names no reader: its step merges nothing,
+   * and the restore is logged. Mutant: the warning dropped.
+   */
+  @Test
+  void aRestoreForNoIdentifiedUserNamesNoReader() throws Exception {
+    restoredFolder(true, PERSONAL_LIST);
+    selection = List.of();
+
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, null);
+
+    assertEquals(List.of(request("restored",
+                                 NodeArrivalStep.arrival("landing", ArrivalOrigin.of(null, WORKSPACE, TRASH_HOME + "/restored")),
+                                 DocumentArrival.SOURCE_ARRIVAL,
+                                 PERSONAL_LIST)),
+                 requests);
+    assertTrue(warnings().stream().anyMatch(warning -> warning.contains("for no identified user")), warnings().toString());
   }
 
   /**
@@ -404,10 +425,10 @@ class DocumentArrivalHandlerTest {
 
     handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
-    assertEquals(List.of(request("alone", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
+    assertEquals(List.of(request("alone", NodeArrivalStep.arrival("landing", fromTrash("alone")), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("kept", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST),
-                         request("arriving", NodeArrivalStep.arrival("kept"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
-                         request("deep", NodeArrivalStep.arrival("kept"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
+                         request("arriving", NodeArrivalStep.arrival("kept", fromTrash("arriving")), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
+                         request("deep", NodeArrivalStep.arrival("kept", fromTrash("deep")), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
                  requests);
     assertTrue(records.isEmpty());
   }
@@ -429,7 +450,7 @@ class DocumentArrivalHandlerTest {
 
     handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
-    assertEquals(List.of(request("child", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
+    assertEquals(List.of(request("child", NodeArrivalStep.arrival("landing", fromTrash("child")), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
                  requests);
   }
 
@@ -447,7 +468,7 @@ class DocumentArrivalHandlerTest {
     handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertTrue(requests.isEmpty());
-    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, null, "landing", null)), records);
+    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, null, "landing", null, fromTrash("restored"))), records);
   }
 
   /**
@@ -489,8 +510,8 @@ class DocumentArrivalHandlerTest {
                          request("arriving", NodeArrivalStep.removal(), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("keptChild", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST)),
                  requests);
-    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, KEPT_LIST, "landing", null),
-                         ArrivalFailureRecord.restore("arriving", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", "restored")),
+    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, KEPT_LIST, "landing", null, fromTrash("restored")),
+                         ArrivalFailureRecord.restore("arriving", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", "restored", fromTrash("arriving"))),
                  records);
   }
 
@@ -516,9 +537,9 @@ class DocumentArrivalHandlerTest {
     assertEquals(List.of(request("deep", NodeArrivalStep.removal(), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("deepKept", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST)),
                  requests);
-    assertEquals(List.of(ArrivalFailureRecord.restore("unread", WORKSPACE, DRIVE, null, "landing", null),
-                         ArrivalFailureRecord.restore("child", WORKSPACE, DRIVE, null, "landing", null),
-                         ArrivalFailureRecord.restore("deep", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", null)),
+    assertEquals(List.of(ArrivalFailureRecord.restore("unread", WORKSPACE, DRIVE, null, "landing", null, fromTrash("unread")),
+                         ArrivalFailureRecord.restore("child", WORKSPACE, DRIVE, null, "landing", null, fromTrash("child")),
+                         ArrivalFailureRecord.restore("deep", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", null, fromTrash("deep"))),
                  records);
   }
 
@@ -542,12 +563,12 @@ class DocumentArrivalHandlerTest {
 
     handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
-    assertEquals(List.of(request("arrivingFolder", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
+    assertEquals(List.of(request("arrivingFolder", NodeArrivalStep.arrival("landing", fromTrash("arrivingFolder")), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("deep", NodeArrivalStep.removal(), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
                  requests);
-    assertEquals(List.of(ArrivalFailureRecord.restore("arrivingFolder", WORKSPACE, DRIVE, null, "landing", null),
-                         ArrivalFailureRecord.restore("waiting", WORKSPACE, DRIVE, null, "landing", null),
-                         ArrivalFailureRecord.restore("deep", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", null)),
+    assertEquals(List.of(ArrivalFailureRecord.restore("arrivingFolder", WORKSPACE, DRIVE, null, "landing", null, fromTrash("arrivingFolder")),
+                         ArrivalFailureRecord.restore("waiting", WORKSPACE, DRIVE, null, "landing", null, fromTrash("waiting")),
+                         ArrivalFailureRecord.restore("deep", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", null, fromTrash("deep"))),
                  records);
   }
 
@@ -566,7 +587,7 @@ class DocumentArrivalHandlerTest {
 
     handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
-    assertEquals(List.of(request("restored", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
+    assertEquals(List.of(request("restored", NodeArrivalStep.arrival("landing", fromTrash("restored")), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("restored", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST)),
                  requests);
     assertTrue(records.isEmpty());
@@ -585,7 +606,7 @@ class DocumentArrivalHandlerTest {
     handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(DocumentArrivalHandler.MAX_ATTEMPTS, requests.size());
-    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", null)), records);
+    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", null, fromTrash("restored"))), records);
   }
 
   /**
@@ -603,10 +624,10 @@ class DocumentArrivalHandlerTest {
 
     handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
-    assertEquals(List.of(request("restored", NodeArrivalStep.arrival("landing"), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
+    assertEquals(List.of(request("restored", NodeArrivalStep.arrival("landing", fromTrash("restored")), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST),
                          request("restored", NodeArrivalStep.removal(), DocumentArrival.SOURCE_ARRIVAL, PERSONAL_LIST)),
                  requests);
-    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", null)), records);
+    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", null, fromTrash("restored"))), records);
   }
 
   /**
@@ -628,8 +649,8 @@ class DocumentArrivalHandlerTest {
     handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN);
 
     assertEquals(List.of(request("folder", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST)), requests);
-    assertEquals(List.of(ArrivalFailureRecord.restore("folder", WORKSPACE, DRIVE, null, "landing", null),
-                         ArrivalFailureRecord.restore("child", WORKSPACE, DRIVE, null, "landing", "folder")),
+    assertEquals(List.of(ArrivalFailureRecord.restore("folder", WORKSPACE, DRIVE, null, "landing", null, fromTrash("folder")),
+                         ArrivalFailureRecord.restore("child", WORKSPACE, DRIVE, null, "landing", "folder", fromTrash("child"))),
                  records);
   }
 
@@ -694,6 +715,14 @@ class DocumentArrivalHandlerTest {
     ExtendedNode node = node(id, path, null);
     listsById.put(id, list);
     return node;
+  }
+
+  /**
+   * @return the origin of a restored node: John, who restored it, from the
+   *         node's own path in the trash
+   */
+  private ArrivalOrigin fromTrash(String id) throws Exception {
+    return ArrivalOrigin.of(JOHN, WORKSPACE, TRASH_HOME + "/restored" + nodesById.get(id).getPath().substring(RESTORED.length()));
   }
 
   private RestoredNode selected(String id) throws Exception {

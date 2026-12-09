@@ -476,7 +476,7 @@ class CreatorAccessUpgradeServiceTest {
     selects(DOCUMENTS, "arrival", "restore", "versionRestore", "elsewhere", "trashedSince", "goneAtRead", "unreadable");
     records.put("arrival", Map.of("k1", ArrivalFailureRecord.arrival("arrival", WS, DRIVE, "folder", Map.of(), MOVED)));
     located("arrival", DOCUMENTS + "/arrival", DRIVE);
-    records.put("restore", Map.of("k2", ArrivalFailureRecord.restore("restore", WS, DRIVE, Map.of(), "folder", null)));
+    records.put("restore", Map.of("k2", ArrivalFailureRecord.restore("restore", WS, DRIVE, Map.of(), "folder", null, ArrivalOrigin.recorded(null, null, null))));
     located("restore", DOCUMENTS + "/restore", DRIVE);
     records.put("versionRestore",
                 Map.of("k3", ArrivalFailureRecord.versionRestore("versionRestore", WS, DRIVE, Map.of(), Map.of())));
@@ -496,7 +496,7 @@ class CreatorAccessUpgradeServiceTest {
     records.put("trashed", Map.of("k8", ArrivalFailureRecord.arrival("trashed", WS, DRIVE, "folder", Map.of(), MOVED)));
     located("trashed", TRASH + "/trashed", null);
     records.put("restoredMeanwhile",
-                Map.of("k9", ArrivalFailureRecord.restore("restoredMeanwhile", WS, DRIVE, Map.of(), "folder", null)));
+                Map.of("k9", ArrivalFailureRecord.restore("restoredMeanwhile", WS, DRIVE, Map.of(), "folder", null, ArrivalOrigin.recorded(null, null, null))));
     located("restoredMeanwhile", DOCUMENTS + "/restoredMeanwhile", DRIVE);
 
     CreatorAccessUpgradeRun run = service.run();
