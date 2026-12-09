@@ -73,6 +73,7 @@ import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
 import org.exoplatform.documents.storage.jcr.util.ContentSource;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
+import org.exoplatform.documents.storage.jcr.util.SessionBoundInputStream;
 import org.exoplatform.documents.storage.jcr.util.Utils;
 import org.exoplatform.services.document.DocumentReaderService;
 import org.exoplatform.services.cms.documents.DocumentService;
@@ -828,6 +829,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     String folderPath = filter.getFolderPath();
     boolean includeHiddenFiles = filter.isIncludeHiddenFiles();
     SessionProvider sessionProvider = null;
+    List<SessionProvider> systemProviders = new ArrayList<>();
     try {
       Node parent = null;
       ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
@@ -869,7 +871,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         }
       }
       if (parent != null && StringUtils.isNotBlank(folderPath)) {
-        Node relativeParent = getNodeByPath(parent, folderPath, sessionProvider);
+        Node relativeParent = getNodeByPath(parent, folderPath, sessionProvider, systemProviders);
         if (relativeParent == null) {
           throw new ObjectNotFoundException("Parent Relative Folder '%s' under '%s' doesn't exist".formatted(folderPath, parent.getPath()));
         }
@@ -950,6 +952,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     } catch (Exception e) {
       throw new IllegalStateException("Error retrieving User '" + username + "' parent node", e);
     } finally {
+      systemProviders.forEach(SessionProvider::close);
       if (sessionProvider != null) {
         sessionProvider.close();
       }
@@ -1018,6 +1021,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                             Identity aclIdentity) throws IllegalAccessException, ObjectNotFoundException {
     String username = aclIdentity.getUserId();
     SessionProvider sessionProvider = null;
+    List<SessionProvider> systemProviders = new ArrayList<>();
     List<BreadCrumbItem> parents = new ArrayList<>();
     try {
       Node node = null;
@@ -1032,7 +1036,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         node = getNodeByIdentifier(session, folderId);
       }
       if (StringUtils.isNotBlank(folderPath)) {
-        node = getNodeByPath(node, folderPath, sessionProvider);
+        node = getNodeByPath(node, folderPath, sessionProvider, systemProviders);
       }
       String homePath = "";
       if (node != null) {
@@ -1121,6 +1125,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     } catch (Exception e) {
       throw new IllegalStateException("Error retrieving folder'" + folderId + "' breadcrumb", e);
     } finally {
+      systemProviders.forEach(SessionProvider::close);
       if (sessionProvider != null) {
         sessionProvider.close();
       }
@@ -2645,7 +2650,24 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     return sb.toString();
   }
 
-  private Node getNodeByPath(Node node, String folderPath, SessionProvider sessionProvider) throws ObjectNotFoundException {
+  /**
+   * Resolves a folder path under a node. A path of the user's private folder
+   * that names the public folder is read through a system session, and the node
+   * returned belongs to it: the provider of that session is added to
+   * {@code systemProviders}, and the caller closes it once it has read the node
+   * for the last time.
+   *
+   * @param node the node the path starts from
+   * @param folderPath the folder path
+   * @param sessionProvider the provider of the caller's session
+   * @param systemProviders where the providers opened here are added
+   * @return the node, null when the path leads to none
+   * @throws ObjectNotFoundException when the folder isn't found
+   */
+  private Node getNodeByPath(Node node,
+                             String folderPath,
+                             SessionProvider sessionProvider,
+                             List<SessionProvider> systemProviders) throws ObjectNotFoundException {
     String parentPath = "";
     try {
       parentPath = node.getPath();
@@ -2670,6 +2692,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         }
         if (folderPath.startsWith(USER_PUBLIC_ROOT_NODE)) {
           SessionProvider systemSessionProvides = SessionProvider.createSystemProvider();
+          systemProviders.add(systemSessionProvides);
           Session systemSession = systemSessionProvides.getSession(sessionProvider.getCurrentWorkspace(),
                                                                    sessionProvider.getCurrentRepository());
           Node selectedNode = getNodeByIdentifier(systemSession, ((NodeImpl) node).getIdentifier());
@@ -4126,12 +4149,24 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     return matcher != null && matcher.matches() ? "/spaces/" + matcher.group(1) : null;
   }
 
+  /**
+   * {@inheritDoc}
+   * <p>
+   * The content is read from the repository as the caller reads it, so its
+   * stream keeps the session of the read open: the returned stream closes the
+   * session's provider when it is closed, when it has been read to its end, or
+   * when a read of it fails. The caller closes it when it stops reading before
+   * the end. When no content is returned, the provider is closed here.
+   */
   @Override
   public FileContent getDocumentContent(String documentId, String aclIdentity) throws ObjectNotFoundException {
     Identity identity = identityRegistry.getIdentity(String.valueOf(aclIdentity));
+    SessionProvider sessionProvider = null;
+    boolean handedToTheStream = false;
     try {
       ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
-      Session session = getUserSessionProvider(repositoryService, identity).getSession(COLLABORATION, manageableRepository);
+      sessionProvider = getUserSessionProvider(repositoryService, identity);
+      Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
       Node node = getNodeByIdentifier(session, documentId);
       if (node == null) {
         return null;
@@ -4156,16 +4191,20 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
 
       Property data = content.getProperty(NodeTypeConstants.JCR_DATA);
-      return new DocumentFileContent(documentId,
-                                     JCRDocumentsUtil.getTitle(node),
-                                     mimeType,
-                                     data.getStream(),
-                                     new Date(lastModified),
-                                     data.getLength());
+      String title = JCRDocumentsUtil.getTitle(node);
+      long size = data.getLength();
+      // Nothing that can fail comes after the stream is opened: it is the last read of the session
+      InputStream stream = new SessionBoundInputStream(data.getStream(), sessionProvider);
+      handedToTheStream = true;
+      return new DocumentFileContent(documentId, title, mimeType, stream, new Date(lastModified), size);
     } catch (ItemNotFoundException e) {
       throw new ObjectNotFoundException("Document with id : " + documentId + " isn't found");
     } catch (RepositoryException e) {
       throw new IllegalStateException("Cannot get content from document with id : " + documentId, e);
+    } finally {
+      if (sessionProvider != null && !handedToTheStream) {
+        sessionProvider.close();
+      }
     }
   }
 
@@ -4326,31 +4365,22 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
   @Override
   public void downloadDocuments(int actionId, List<AbstractNode> documents, Identity identity, long authenticatedUserId) {
-    SessionProvider sessionProvider = null;
-    try {
-      ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
-      sessionProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity);
-      Session session = sessionProvider.getSession(manageableRepository.getConfiguration().getDefaultWorkspaceName(),
-                                                   manageableRepository);
-      ActionData actionData = new ActionData();
-      actionData.setActionId(String.valueOf(actionId));
-      actionData.setActionType(ActionType.DOWNLOAD.name());
-      actionData.setNumberOfItems(documents.size());
-      actionData.setIdentity(identity);
-      bulkStorageActionService.executeBulkAction(session,
-                                                 this,
-                                                 null,
-                                                 listenerService,
-                                                 null,
-                                                 documents,
-                                                 actionData,
-                                                 null,
-                                                 null,
-                                                 authenticatedUserId);
-
-    } catch (RepositoryException e) {
-      LOG.error("Error execute download", e);
-    }
+    ActionData actionData = new ActionData();
+    actionData.setActionId(String.valueOf(actionId));
+    actionData.setActionType(ActionType.DOWNLOAD.name());
+    actionData.setNumberOfItems(documents.size());
+    actionData.setIdentity(identity);
+    // The action's thread opens the repository session it works with, and logs it out when it ends
+    bulkStorageActionService.executeBulkAction(repositoryService,
+                                               this,
+                                               null,
+                                               listenerService,
+                                               null,
+                                               documents,
+                                               actionData,
+                                               null,
+                                               null,
+                                               authenticatedUserId);
   }
 
   public byte[] getDownloadZipBytes(int actionId, String userName) throws IOException {
@@ -4445,33 +4475,25 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                             String destPath,
                             Identity userIdentity,
                             long identityId) {
-    SessionProvider sessionProvider;
-    try {
-      ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
-      sessionProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, userIdentity);
-      Session session = sessionProvider.getSession(manageableRepository.getConfiguration().getDefaultWorkspaceName(),
-                                                   manageableRepository);
-      Map<String, Object> params = new HashMap<>();
-      params.put("destPath", destPath);
-      params.put("ownerId", ownerId);
-      ActionData actionData = new ActionData();
-      actionData.setActionId(String.valueOf(actionId));
-      actionData.setActionType(ActionType.MOVE.name());
-      actionData.setNumberOfItems(documents.size());
-      actionData.setIdentity(userIdentity);
-      bulkStorageActionService.executeBulkAction(session,
-                                                 this,
-                                                 null,
-                                                 listenerService,
-                                                 null,
-                                                 documents,
-                                                 actionData,
-                                                 null,
-                                                 params,
-                                                 identityId);
-    } catch (RepositoryException e) {
-      LOG.error("Error execute move", e);
-    }
+    Map<String, Object> params = new HashMap<>();
+    params.put("destPath", destPath);
+    params.put("ownerId", ownerId);
+    ActionData actionData = new ActionData();
+    actionData.setActionId(String.valueOf(actionId));
+    actionData.setActionType(ActionType.MOVE.name());
+    actionData.setNumberOfItems(documents.size());
+    actionData.setIdentity(userIdentity);
+    // The action's thread opens the repository session it works with, and logs it out when it ends
+    bulkStorageActionService.executeBulkAction(repositoryService,
+                                               this,
+                                               null,
+                                               listenerService,
+                                               null,
+                                               documents,
+                                               actionData,
+                                               null,
+                                               params,
+                                               identityId);
   }
 
   /**
@@ -4883,29 +4905,38 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     actionData.setSize(uploadResource.getEstimatedSize());
     bulkStorageActionService.checkTotalUplaodsLimit(identity, true);
     SessionProvider sessionProvider = null;
-    ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
-    sessionProvider = getUserSessionProvider(repositoryService, identity);
-    Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
-    String path = folderPath;
-    Node parent = getIdentityRootNode(spaceService, nodeHierarchyCreator, userName, ownerIdentity, sessionProvider);
-    if (StringUtils.isNotEmpty(path)) {
-      path = path.replace("Private/Public", "Public");
-      parent = parent.getNode(java.net.URLDecoder.decode(path, StandardCharsets.UTF_8).replace("%", "%25"));
+    String parentId;
+    try {
+      ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
+      sessionProvider = getUserSessionProvider(repositoryService, identity);
+      Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
+      String path = folderPath;
+      Node parent = getIdentityRootNode(spaceService, nodeHierarchyCreator, userName, ownerIdentity, sessionProvider);
+      if (StringUtils.isNotEmpty(path)) {
+        path = path.replace("Private/Public", "Public");
+        parent = parent.getNode(java.net.URLDecoder.decode(path, StandardCharsets.UTF_8).replace("%", "%25"));
+      }
+      if (StringUtils.isNotEmpty(folderId)) {
+        parent = ((ExtendedSession) session).getNodeByIdentifier(folderId);
+      }
+      actionData.setParentFolder(getFolderLink(parent, space));
+      actionData.setParentFolderName(parent.getName());
+      parentId = ((NodeImpl) parent).getIdentifier();
+    } finally {
+      // The import runs on its own thread, which opens a session of its own on the folder
+      if (sessionProvider != null) {
+        sessionProvider.close();
+      }
     }
-    if (StringUtils.isNotEmpty(folderId)) {
-      parent = ((ExtendedSession) session).getNodeByIdentifier(folderId);
-    }
-    actionData.setParentFolder(getFolderLink(parent, space));
-    actionData.setParentFolderName(parent.getName());
     actionData.setActionType(ActionType.IMPORT_ZIP.name());
-    bulkStorageActionService.executeBulkAction(session,
+    bulkStorageActionService.executeBulkAction(repositoryService,
                                                this,
                                                null,
                                                listenerService,
                                                uploadService,
                                                null,
                                                actionData,
-                                               parent,
+                                               parentId,
                                                null,
                                                authenticatedUserId);
   }

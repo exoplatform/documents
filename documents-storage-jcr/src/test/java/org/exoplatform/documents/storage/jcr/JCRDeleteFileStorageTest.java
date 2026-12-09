@@ -23,6 +23,9 @@ import static org.mockito.Mockito.*;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.container.PortalContainer;
+import org.exoplatform.documents.model.AbstractNode;
+import org.exoplatform.documents.model.ActionData;
+import org.exoplatform.documents.model.ActionType;
 import org.exoplatform.documents.model.TrashElementNode;
 import org.exoplatform.documents.model.TrashElementNodeFilter;
 import org.exoplatform.documents.storage.TrashStorage;
@@ -118,6 +121,33 @@ public class JCRDeleteFileStorageTest {
   @Before
   public void setUp() throws Exception {
     jcrDeleteFileStorage = spy(new JCRDeleteFileStorageImpl(repositoryService, identityManager, trashStorage, favoriteService, portalContainer, sessionProviderService, listenerService, bulkStorageActionService));
+  }
+
+  /**
+   * A deletion is started with the repository service, not with a session: the
+   * action's thread opens the session it works with, and logs it out.
+   */
+  @Test
+  public void deleteDocumentsLetsTheActionOpenItsOwnSession() {
+    org.exoplatform.services.security.Identity identity = new org.exoplatform.services.security.Identity("john");
+    List<AbstractNode> items = List.of(mock(AbstractNode.class));
+    ActionData actionData = new ActionData();
+    actionData.setActionId("3");
+    actionData.setActionType(ActionType.DELETE.name());
+    actionData.setIdentity(identity);
+
+    jcrDeleteFileStorage.deleteDocuments(3, items, identity, 7L);
+
+    verify(bulkStorageActionService, times(1)).executeBulkAction(repositoryService,
+                                                                 null,
+                                                                 jcrDeleteFileStorage,
+                                                                 listenerService,
+                                                                 null,
+                                                                 items,
+                                                                 actionData,
+                                                                 null,
+                                                                 null,
+                                                                 7L);
   }
 
   @Test

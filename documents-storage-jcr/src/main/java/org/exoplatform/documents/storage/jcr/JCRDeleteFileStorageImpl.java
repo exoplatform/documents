@@ -234,31 +234,21 @@ public class JCRDeleteFileStorageImpl implements JCRDeleteFileStorage, Startable
 
   @Override
   public void deleteDocuments(int actionId, List<AbstractNode> items, Identity identity, long authenticatedUserId) {
-    SessionProvider sessionProvider = null;
-    try {
-      ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
-      sessionProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity);
-      Session session = sessionProvider.getSession(manageableRepository.getConfiguration().getDefaultWorkspaceName(),
-                                                   manageableRepository);
-
-      ActionData actionData = new ActionData();
-      actionData.setActionId(String.valueOf(actionId));
-      actionData.setActionType(ActionType.DELETE.name());
-      actionData.setIdentity(identity);
-      bulkStorageActionService.executeBulkAction(session,
-                                                 null,
-                                                 this,
-                                                 listenerService,
-                                                 null,
-                                                 items,
-                                                 actionData,
-                                                 null,
-                                                 null,
-                                                 authenticatedUserId);
-    } catch (RepositoryException e) {
-      LOG.error("Error execute bulk delete", e);
-    }
-
+    ActionData actionData = new ActionData();
+    actionData.setActionId(String.valueOf(actionId));
+    actionData.setActionType(ActionType.DELETE.name());
+    actionData.setIdentity(identity);
+    // The action's thread opens the repository session it works with, and logs it out when it ends
+    bulkStorageActionService.executeBulkAction(repositoryService,
+                                               null,
+                                               this,
+                                               listenerService,
+                                               null,
+                                               items,
+                                               actionData,
+                                               null,
+                                               null,
+                                               authenticatedUserId);
   }
 
   @Override
