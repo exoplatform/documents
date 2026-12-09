@@ -399,32 +399,29 @@ class DocumentMoveRepositoryTest {
   }
 
   /**
-   * A personal document trashed, then restored by the trash into a space's
-   * folder (its restore path rewritten by a folder move, D-41): the restore
-   * hands it the space's access, and the restore's own writes after its move,
-   * the restore location's removal and the saves of a session that read the
-   * node before the move, leave that list in force, read through a fresh
-   * session from the workspace's cache. Mutant: a restore from the trash not
-   * handled (the creator keeps the entry).
+   * A personal document trashed, then restored by john, who reads it in the
+   * trash, into a space's folder (its restore path rewritten by a folder
+   * move, D-41): the restore, made through a system session, is john's, it
+   * hands the document the space's access, and the restore's own writes after
+   * its move, the restore location's removal and the saves of a session that
+   * read the node before the move, leave that list in force, read through a
+   * fresh session from the workspace's cache. Mutants: a restore from the
+   * trash not handled (the creator keeps the entry); a restore read as
+   * nobody's (the document takes none of the folder's entries).
    */
   @Test
   void aDocumentRestoredIntoASpaceTakesTheSpaceAccessAndKeepsIt() throws Exception {
     String trashedPath = TRASH_HOME + "/report-" + UUID.randomUUID();
-    String id = document(trashedPath, Map.of("john", EVERY_RIGHT, "*:/spaces/team", new String[] { PermissionType.READ }));
-    Session system = repository.getSystemSession(WORKSPACE);
+    String id = trashedDocument(trashedPath);
+
+    ConversationState.setCurrent(new ConversationState(JOHN));
     try {
-      Node trashed = (Node) system.getItem(trashedPath);
-      trashed.addMixin("exo:restoreLocation");
-      trashed.setProperty("exo:restorePath", driveRoot + "/Documents/report.txt");
-      trashed.setProperty("exo:restoreWorkspace", WORKSPACE);
-      trashed.setProperty("exo:trashId", UUID.randomUUID().toString());
-      system.save();
+      trashStorage.restoreFromTrash(trashedPath, sharedSystemProvider);
     } finally {
-      system.logout();
+      ConversationState.setCurrent(null);
     }
 
-    trashStorage.restoreFromTrash(trashedPath, sharedSystemProvider);
-
+    assertEquals(List.of(JOHN), movers);
     Map<String, List<String>> list = accessList(id);
     assertFalse(list.containsKey("john"), list.toString());
     assertTrue(list.get("*:/spaces/team").containsAll(List.of(EVERY_RIGHT)), list.toString());
@@ -435,6 +432,25 @@ class DocumentMoveRepositoryTest {
     } finally {
       fresh.logout();
     }
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * The same restore through a system session on a thread with no user (55581
+   * #28c, the restore): no restorer is identified, and the document takes
+   * none of its folder's entries, its own list kept without its owner's
+   * entry. Mutant: a restore with no restorer merged as before.
+   */
+  @Test
+  void aDocumentRestoredForNoIdentifiedUserTakesNoFolderEntries() throws Exception {
+    String trashedPath = TRASH_HOME + "/report-" + UUID.randomUUID();
+    String id = trashedDocument(trashedPath);
+
+    trashStorage.restoreFromTrash(trashedPath, sharedSystemProvider);
+
+    assertEquals(1, movers.size());
+    assertNull(movers.get(0));
+    assertEquals(Map.of("*:/spaces/team", List.of(PermissionType.READ)), accessList(id));
     verify(recorder, never()).record(any());
   }
 
@@ -530,6 +546,29 @@ class DocumentMoveRepositoryTest {
     } finally {
       session.logout();
     }
+  }
+
+  /**
+   * A personal document of john's in the trash, which the space's members
+   * read, its restore path in the space's Documents folder.
+   *
+   * @param trashedPath its path in the trash
+   * @return its id
+   */
+  private String trashedDocument(String trashedPath) throws Exception {
+    String id = document(trashedPath, Map.of("john", EVERY_RIGHT, "*:/spaces/team", new String[] { PermissionType.READ }));
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      Node trashed = (Node) system.getItem(trashedPath);
+      trashed.addMixin("exo:restoreLocation");
+      trashed.setProperty("exo:restorePath", driveRoot + "/Documents/report.txt");
+      trashed.setProperty("exo:restoreWorkspace", WORKSPACE);
+      trashed.setProperty("exo:trashId", UUID.randomUUID().toString());
+      system.save();
+    } finally {
+      system.logout();
+    }
+    return id;
   }
 
   private String document(String path, Map<String, String[]> list) throws Exception {
