@@ -40,6 +40,9 @@ class ArrivalRecordFoldTest {
 
   private static final String                              WS          = "collaboration";
 
+  /** Who restored the node a restore record names, and from where in the trash */
+  private static final ArrivalOrigin RESTORER = ArrivalOrigin.recorded("mary", WS, "/Trash/node");
+
   private static final String                              DRIVE       = "/Groups/spaces/team";
 
   private static final String                              MANAGERS    = "manager:/spaces/team";
@@ -133,15 +136,15 @@ class ArrivalRecordFoldTest {
     assertEquals(List.of(NodeArrivalStep.memberKeep()), plan.steps());
     assertEquals(SAVED, plan.expectedList());
     assertEquals("ancestor", plan.testFolderId());
-    assertNull(plan.testOrigin());
+    assertEquals(RESTORER, plan.testOrigin());
   }
 
   @Test
   void testAnArrivingRestoreMergesItsKeptAncestorOrElseTheLandingFolder() {
-    assertEquals(List.of(NodeArrivalStep.arrival("ancestor")),
+    assertEquals(List.of(NodeArrivalStep.arrival("ancestor", RESTORER)),
                  fold(List.of(restore(ARRIVED, "landing", "ancestor"))).steps());
     ArrivalRetryPlan plan = fold(List.of(restore(ARRIVED, "landing", null)));
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), plan.steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), plan.steps());
     assertEquals("landing", plan.testFolderId());
   }
 
@@ -157,7 +160,7 @@ class ArrivalRecordFoldTest {
   void testALeadingRestoreWithNoListIsDecidedOnTheListTheFoldStartsFrom() {
     assertEquals(List.of(NodeArrivalStep.memberKeep(), merge("folder")),
                  fold(List.of(restore(null, "landing", null), arrival(SAVED, "folder"))).steps());
-    assertEquals(List.of(NodeArrivalStep.arrival("landing"), merge("folder")),
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER), merge("folder")),
                  fold(List.of(restore(null, "landing", null), arrival(ARRIVED, "folder"))).steps());
   }
 
@@ -391,7 +394,7 @@ class ArrivalRecordFoldTest {
                                                   Map.of("john", List.of("read"), "mary", List.of("read")))) {
       ArrivalRetryPlan plan = fold(List.of(restore(SHARED, "landing", null), versionRestore(left, BROUGHT)));
       assertEquals(SHARED, plan.startingList());
-      assertEquals(List.of(NodeArrivalStep.arrival("landing")), plan.steps());
+      assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), plan.steps());
     }
   }
 
@@ -408,7 +411,7 @@ class ArrivalRecordFoldTest {
 
     ArrivalRetryPlan changed = fold(List.of(restore(SHARED, "landing", null), versionRestore(ADMINS, BROUGHT)));
     assertEquals(ADMINS, changed.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("landing")), changed.steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("landing", RESTORER)), changed.steps());
   }
 
   /**
@@ -468,7 +471,7 @@ class ArrivalRecordFoldTest {
     ArrivalRetryPlan plan = ArrivalRecordFold.fold(records, OWNER, withoutCreator, KEPT);
     assertEquals(ArrivalRetryPlanKind.FOLD, plan.kind());
     assertEquals(BEFORE, plan.startingList());
-    assertEquals(List.of(NodeArrivalStep.arrival("ancestor")), plan.steps());
+    assertEquals(List.of(NodeArrivalStep.arrival("ancestor", RESTORER)), plan.steps());
     assertEquals(withoutCreator, plan.expectedList());
 
     assertEquals(SHARED, ArrivalRecordFold.fold(records, OWNER, RESHARED, KEPT).expectedList());
@@ -507,7 +510,7 @@ class ArrivalRecordFoldTest {
     assertEquals(NodeArrivalStep.memberKeep(), ArrivalRecordFold.currentListStep(plan, SAVED, KEPT));
     assertEquals(merge("folder"), ArrivalRecordFold.currentListStep(plan, ARRIVED, KEPT));
     ArrivalRetryPlan afterRestore = fold(List.of(arrival(SHARED, "folder"), restore(null, "landing", null)));
-    assertEquals(NodeArrivalStep.arrival("landing"), ArrivalRecordFold.currentListStep(afterRestore, ARRIVED, KEPT));
+    assertEquals(NodeArrivalStep.arrival("landing", RESTORER), ArrivalRecordFold.currentListStep(afterRestore, ARRIVED, KEPT));
   }
 
   /**
@@ -561,7 +564,7 @@ class ArrivalRecordFoldTest {
   }
 
   private static ArrivalFailureRecord restore(Map<String, List<String>> list, String landingId, String keptAncestorId) {
-    return ArrivalFailureRecord.restore("node", WS, DRIVE, list, landingId, keptAncestorId);
+    return ArrivalFailureRecord.restore("node", WS, DRIVE, list, landingId, keptAncestorId, RESTORER);
   }
 
   private static ArrivalFailureRecord versionRestore(Map<String, List<String>> before, Map<String, List<String>> broughtBack) {
