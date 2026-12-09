@@ -1844,6 +1844,44 @@ public class DocumentFileRestTest {
 
   }
 
+  /**
+   * A folder download past the limits of the platform answers the error a
+   * failed download answers, with no body, and is logged by one warning that
+   * names the limit reached, with no stack trace.
+   */
+  @Test
+  public void downloadFolderOfAPublicLinkPastTheLimitsAnswersAnErrorAndLogsOneWarning() throws Exception {
+    DownloadItem folderItem = new DownloadItem("456", "folder", null, null);
+    when(publicDocumentAccessService.isDocumentPublicAccessValid("456", null)).thenReturn(true);
+    when(externalDownloadService.getDocumentDownloadItem("456")).thenReturn(folderItem);
+    when(externalDownloadService.downloadZippedFolder("456")).thenThrow(new DownloadTooLargeException("The download visits more than 5 items"));
+    ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(DocumentFileRest.class);
+    ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                                                                                             new ch.qos.logback.core.read.ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+
+    Response response;
+    try {
+      response = documentFileRest.downloadDocument("456", null);
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
+    assertNull(response.getEntity());
+    assertNoStore(response);
+    List<ch.qos.logback.classic.spi.ILoggingEvent> problems =
+                                                            appender.list.stream()
+                                                                         .filter(event -> event.getLevel()
+                                                                                               .isGreaterOrEqual(ch.qos.logback.classic.Level.WARN))
+                                                                         .toList();
+    assertEquals(problems.toString(), 1, problems.size());
+    assertEquals(ch.qos.logback.classic.Level.WARN, problems.get(0).getLevel());
+    assertTrue(problems.get(0).getFormattedMessage(), problems.get(0).getFormattedMessage().contains("more than 5 items"));
+    assertNull("a refusal is logged without a stack trace", problems.get(0).getThrowableProxy());
+  }
+
   private static void assertNoStore(Response response) {
     assertTrue("a download's answer, whatever its status, is never kept by a cache",
                String.valueOf(response.getMetadata().getFirst("Cache-Control")).contains("no-store"));

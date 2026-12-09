@@ -48,7 +48,9 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.commons.utils.PropertyManager;
 import org.exoplatform.container.StandaloneContainer;
+import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -289,6 +291,45 @@ class PublicLinkFolderDownloadTest {
     }
   }
 
+  /**
+   * A download past the item limit is refused, no archive is built and
+   * nothing is left behind (EXO-93952); at the limit the archive is built.
+   */
+  @Test
+  void aDownloadPastTheItemLimitIsRefusedAndLeavesNothingBehind() throws Exception {
+    Node space1 = systemSession.getRootNode().getNode("space1");
+    Node bounded = space1.addNode("Bounded", "nt:folder");
+    for (int i = 0; i < 4; i++) {
+      Node sub = bounded.addNode("sub" + i, "nt:folder");
+      for (int j = 0; j < 5; j++) {
+        addFile(sub, "file" + j + ".txt", "content " + j);
+      }
+    }
+    systemSession.save();
+    String boundedId = ((ExtendedNode) bounded).getIdentifier();
+    java.util.Set<String> foldersBefore = tempDownloadFolders();
+    java.util.Set<String> archivesBefore = tempEntries("downloadzip");
+    try {
+      // 1 + 4 * (1 folder + 5 files) = 25 nodes
+      PropertyManager.setProperty("exo.documents.download.maxItems", "24");
+      DownloadTooLargeException refusal = assertThrows(DownloadTooLargeException.class,
+                                                       () -> storage.downloadFolder(boundedId, MEMBER),
+                                                       "no archive is built past the limit");
+      assertTrue(refusal.getMessage().contains("24 items"), refusal.getMessage());
+      assertEquals(foldersBefore, tempDownloadFolders(), "no temp folder is left behind");
+      assertEquals(archivesBefore, tempEntries("downloadzip"), "no archive is left behind");
+
+      PropertyManager.setProperty("exo.documents.download.maxItems", "25");
+      List<String> entries = zipEntries(storage.downloadFolder(boundedId, MEMBER));
+      assertEquals(20, entries.size(), entries.toString());
+      assertTrue(entries.contains("Bounded/sub3/file4.txt"), entries.toString());
+    } finally {
+      PropertyManager.setProperty("exo.documents.download.maxItems", "");
+      bounded.remove();
+      systemSession.save();
+    }
+  }
+
   private static org.exoplatform.services.jcr.core.ExtendedSession sessionOf(Identity identity) throws Exception {
     return (org.exoplatform.services.jcr.core.ExtendedSession) org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil.openUserSession(
         StandaloneContainer.getInstance().getComponentInstanceOfType(RepositoryService.class), identity);
@@ -300,10 +341,14 @@ class PublicLinkFolderDownloadTest {
    * system property may have changed since.
    */
   private static java.util.Set<String> tempDownloadFolders() throws IOException {
+    return tempEntries(JCRDocumentFileStorage.TEMP_DOWNLOAD_FOLDER_PREFIX);
+  }
+
+  private static java.util.Set<String> tempEntries(String prefix) throws IOException {
     java.nio.file.Path probe = Files.createTempFile("probe", null);
     File tempDirectory = probe.getParent().toFile();
     Files.delete(probe);
-    String[] names = tempDirectory.list((dir, name) -> name.startsWith(JCRDocumentFileStorage.TEMP_DOWNLOAD_FOLDER_PREFIX));
+    String[] names = tempDirectory.list((dir, name) -> name.startsWith(prefix));
     return names == null ? java.util.Set.of() : java.util.Set.of(names);
   }
 
