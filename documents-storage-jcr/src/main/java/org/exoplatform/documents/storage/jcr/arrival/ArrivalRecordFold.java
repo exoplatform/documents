@@ -220,13 +220,14 @@ final class ArrivalRecordFold {
   /**
    * @return D-41's verdict on a restore record, decided on its recorded list,
    *         or, for one whose list could not be read, on the list the fold
-   *         starts from
+   *         starts from; a node the space does not keep merges only for the
+   *         restorer the record names, as an arrival does
    */
   private static NodeArrivalStep getRestoreStep(ArrivalFailureRecord record,
                                                 Map<String, List<String>> start,
                                                 Predicate<Map<String, List<String>>> keptBySpace) {
     Map<String, List<String>> list = record.accessList() == null ? start : record.accessList();
-    return keptBySpace.test(list) ? NodeArrivalStep.memberKeep() : NodeArrivalStep.arrival(getFolderId(record));
+    return keptBySpace.test(list) ? NodeArrivalStep.memberKeep() : NodeArrivalStep.arrival(getFolderId(record), record.toOrigin());
   }
 
   /**
@@ -242,12 +243,12 @@ final class ArrivalRecordFold {
   }
 
   /**
-   * @return the origin a record's merge reads: an arrival's, who brought the
+   * @return the origin a record's merge reads: who brought or restored the
    *         node and the path it came from, recorded for the retry to decide
-   *         again; none for a restore's (D-41)
+   *         again
    */
   private static ArrivalOrigin getOrigin(ArrivalFailureRecord record) {
-    return record.failureCase() == ArrivalFailureCase.ARRIVAL ? record.toOrigin() : null;
+    return record.toOrigin();
   }
 
   private static Optional<ArrivalFailureRecord> getLastArrivalOrRestore(List<ArrivalFailureRecord> records) {
