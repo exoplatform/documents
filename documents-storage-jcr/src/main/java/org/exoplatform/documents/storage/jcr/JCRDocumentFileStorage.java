@@ -2760,15 +2760,16 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * that names the public folder is read through a system session, and the node
    * returned belongs to it: the provider of that session is added to
    * {@code systemProviders}, and the caller closes it once it has read the node
-   * for the last time. A shortcut met in the middle of the path is followed to
-   * its target, and a target in the trash is answered as a missing one unless
-   * the user is a platform administrator.
+   * for the last time. In a space drive, a shortcut met in the middle of the
+   * path is followed to its target, and a target in the trash is answered as a
+   * missing one unless the user is a platform administrator.
    *
    * @param node the node the path starts from
    * @param folderPath the folder path
    * @param sessionProvider the provider of the caller's session
    * @param systemProviders where the providers opened here are added
-   * @param identity the user whose rights apply to the shortcuts followed
+   * @param identity the user a target in the trash is answered for: a platform
+   *          administrator reads it, anyone else finds it missing
    * @return the node, null when the path leads to none
    * @throws ObjectNotFoundException when the folder isn't found
    */
