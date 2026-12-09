@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -55,7 +54,6 @@ class ActionThreadDownloadCancelTest {
     actionData.setActionType(ActionType.DOWNLOAD.name());
     actionData.setStatus(ActionStatus.CANCELED.name());
     BulkStorageActionService bulkStorageActionService = mock(BulkStorageActionService.class);
-    when(bulkStorageActionService.getActionDataById("cancelled-download")).thenReturn(actionData);
     FileNode first = new FileNode();
     first.setId("first");
     FileNode second = new FileNode();
