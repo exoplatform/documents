@@ -52,9 +52,11 @@ import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.manager.IdentityManager;
 
-import tools.jackson.core.StreamReadFeature;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 
 @RunWith(MockitoJUnitRunner.class)
 public class DocumentSearchServiceConnectorTest {
@@ -393,7 +395,7 @@ public class DocumentSearchServiceConnectorTest {
     assertEquals(sharedFolderPath + "/", getPrefixValue(pathClauses, 1));
     JsonNode filePaths = pathClauses.get(2).path("terms").path("path");
     assertEquals(1, filePaths.size());
-    assertEquals(sharedFilePath, filePaths.get(0).asString());
+    assertEquals(sharedFilePath, filePaths.get(0).asText());
   }
 
   /**
@@ -521,7 +523,7 @@ public class DocumentSearchServiceConnectorTest {
       assertEquals(1, root.path("size").asInt());
       assertEquals(Set.of("match"), fieldNames(root.path("query")));
       assertEquals(Set.of("_id"), fieldNames(root.path("query").path("match")));
-      assertEquals("Id " + ids[i], ids[i], root.path("query").path("match").path("_id").asString());
+      assertEquals("Id " + ids[i], ids[i], root.path("query").path("match").path("_id").asText());
     }
   }
 
@@ -558,7 +560,7 @@ public class DocumentSearchServiceConnectorTest {
                                .path("bool")
                                .path("should");
     assertEquals(Set.of("regexp"), fieldNames(permissions.get(2)));
-    List<String> alternatives = splitAlternatives(permissions.get(2).path("regexp").path("permissions").asString());
+    List<String> alternatives = splitAlternatives(permissions.get(2).path("regexp").path("permissions").asText());
     assertEquals(10, alternatives.size());
     assertEquals(Set.of("member:/platform/users",
                         "*:/platform/users",
@@ -598,7 +600,7 @@ public class DocumentSearchServiceConnectorTest {
   private List<String> getFileTypeMimeTypes(JsonNode root) {
     JsonNode fileTypeClause = root.path("query").path("bool").path("filter").get(0).path("bool").path("must").get(1);
     List<String> mimeTypes = new ArrayList<>();
-    fileTypeClause.path("bool").path("should").get(0).path("terms").path("fileType").forEach(type -> mimeTypes.add(type.asString()));
+    fileTypeClause.path("bool").path("should").get(0).path("terms").path("fileType").forEach(type -> mimeTypes.add(type.asText()));
     return mimeTypes;
   }
 
@@ -619,7 +621,7 @@ public class DocumentSearchServiceConnectorTest {
     JsonNode queryString = root.path("query").path("bool").path("must").path("query_string");
     assertEquals("Term " + term + (extendedSearch ? " (extended)" : ""),
                  expectedQueryString,
-                 queryString.path("query").asString());
+                 queryString.path("query").asText());
   }
 
   /**
@@ -653,8 +655,12 @@ public class DocumentSearchServiceConnectorTest {
   private JsonNode parseStrictly(String request) {
     JsonNode root;
     try {
-      root = JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build().readTree(request);
-    } catch (RuntimeException e) {
+      root = JsonMapper.builder()
+                       .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                       .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                       .build()
+                       .readTree(request);
+    } catch (JsonProcessingException e) {
       throw new AssertionError("The search request is not a valid JSON document: " + request, e);
     }
     assertTrue("The search request is not a JSON object: " + request, root.isObject());
@@ -680,7 +686,7 @@ public class DocumentSearchServiceConnectorTest {
   private void assertRequestIsIntact(JsonNode root, String userId, int permissionClauses, int filterClauses) {
     assertEquals(0, root.path("from").asInt());
     assertEquals(10, root.path("size").asInt());
-    assertEquals("ASC", root.path("sort").get(0).path("title.raw").path("order").asString());
+    assertEquals("ASC", root.path("sort").get(0).path("title.raw").path("order").asText());
     JsonNode bool = root.path("query").path("bool");
     assertEquals(Set.of("must", "filter"), fieldNames(bool));
     assertEquals(Set.of("query_string"), fieldNames(bool.path("must")));
@@ -691,15 +697,15 @@ public class DocumentSearchServiceConnectorTest {
     assertEquals(filterClauses, musts.size());
     JsonNode permissions = musts.get(0).path("bool").path("should");
     assertEquals(permissionClauses, permissions.size());
-    assertEquals(userId, permissions.get(0).path("term").path("permissions").asString());
-    assertEquals(IdentityConstants.ANY, permissions.get(1).path("term").path("permissions").asString());
+    assertEquals(userId, permissions.get(0).path("term").path("permissions").asText());
+    assertEquals(IdentityConstants.ANY, permissions.get(1).path("term").path("permissions").asText());
     assertEquals(WORKSPACE,
-                 musts.get(musts.size() - 2).path("bool").path("should").get(0).path("term").path("workspace").asString());
+                 musts.get(musts.size() - 2).path("bool").path("should").get(0).path("term").path("workspace").asText());
   }
 
   private Set<String> fieldNames(JsonNode node) {
     Set<String> names = new HashSet<>();
-    node.propertyNames().forEach(names::add);
+    node.fieldNames().forEachRemaining(names::add);
     return names;
   }
 
