@@ -224,5 +224,29 @@
         </properties-param>
       </init-params>
     </component-plugin>
+    <component-plugin>
+      <name>DocumentsPercentFolderNameUpgrade</name>
+      <set-method>addUpgradePlugin</set-method>
+      <type>org.exoplatform.documents.storage.jcr.upgrade.PercentFolderNameUpgradePlugin</type>
+      <description>Stores the folders named '%' as '%25', or the first free '% (n)' when '%25' is taken, and carries the rename to their title, the restore paths of trashed items and the WebDAV path mappings</description>
+      <init-params>
+        <value-param>
+          <name>product.group.id</name>
+          <value>org.exoplatform.social</value>
+        </value-param>
+        <value-param>
+          <name>plugin.execution.order</name>
+          <value>200</value>
+        </value-param>
+        <value-param>
+          <name>plugin.upgrade.execute.once</name>
+          <value>true</value>
+        </value-param>
+        <value-param>
+          <name>plugin.upgrade.async.execution</name>
+          <value>true</value>
+        </value-param>
+      </init-params>
+    </component-plugin>
   </external-component-plugins>
 </configuration>
