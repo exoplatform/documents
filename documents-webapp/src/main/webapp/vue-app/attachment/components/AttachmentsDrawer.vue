@@ -585,7 +585,15 @@ export default {
         updatedMovedFile.date = updatedMovedFile.created;
         this.uploadedFiles.splice(movedFileIndex, 1, updatedMovedFile);
 
-      });
+      }).catch(e => this.showMoveRefusal(e));
+    },
+    // A move its space's settings refuse shows its rule's label: the file stays where it is
+    showMoveRefusal(e) {
+      if (e?.message === 'documents.space.keptInside.copyMoveShortcut') {
+        this.$root.$emit('alert-message', this.$t(e.message), 'error');
+      } else {
+        console.error(e);
+      }
     },
     deleteDestinationPathForFile(folderId) {
       this.$attachmentService.moveAttachmentToNewPath(
@@ -598,7 +606,7 @@ export default {
           file.pathDestinationFolderForFile = '';
           file.fileDrive = this.currentDrive;
         });
-      });
+      }).catch(e => this.showMoveRefusal(e));
     },
     setCloudDriveProgress({progress}) {
       this.cloudDriveConnecting = progress ? true : false;

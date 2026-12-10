@@ -352,7 +352,12 @@ export function moveAttachmentToNewPath(newPathDrive, newPath, attachmentId, ent
     },
     body: new URLSearchParams(formData).toString(),
   }).then((resp) => {
-    if (!resp || !resp.ok) {
+    if (resp?.status === 403) {
+      // the body names the refusal: the caller shows the label of a rule's code
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
+    } else if (!resp || !resp.ok) {
       throw new Error('Error moving attachment to the new destination path');
     } else {
       return resp.json();
