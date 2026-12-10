@@ -314,6 +314,137 @@ public class JCRDocumentsUtilTest {
     assertEquals(1, listNodes2.size());
   }
 
+  /**
+   * A shortcut whose target the caller skips is left out, a shortcut met inside
+   * the folder another shortcut leads to included, and none is left out when the
+   * caller skips none.
+   */
+  @Test
+  public void toFileNodesLeavesOutAShortcutWhoseTargetIsSkipped() throws RepositoryException {
+    IdentityManager identityManager = mock(IdentityManager.class);
+    Identity aclIdentity = mock(Identity.class);
+    SpaceService spaceService = mock(SpaceService.class);
+    NodeImpl insideTrashedFolder = aPdfFile("inside-trashed-folder.pdf", "insideTrashedIdentifier");
+    NodeImpl trashedFolder = aFolderHolding("trashedFolderIdentifier", "/path/trashed", () -> iteratorOf(insideTrashedFolder));
+    NodeImpl nestedLink = aShortcutTo("trashedFolderIdentifier", "/path/live/nested.lnk");
+    NodeImpl insideLiveFolder = aPdfFile("inside-live-folder.pdf", "insideLiveIdentifier");
+    NodeImpl liveFolder = aFolderHolding("liveFolderIdentifier", "/path/live", () -> iteratorOf(insideLiveFolder, nestedLink));
+    ExtendedSession session = mock(ExtendedSession.class);
+    when(session.getNodeByIdentifier("trashedFolderIdentifier")).thenReturn(trashedFolder);
+    when(session.getNodeByIdentifier("liveFolderIdentifier")).thenReturn(liveFolder);
+    NodeImpl linkToLiveFolder = aShortcutTo("liveFolderIdentifier", "/path/links/live.lnk");
+    NodeImpl linkToTrashedFolder = aShortcutTo("trashedFolderIdentifier", "/path/links/trashed.lnk");
+
+    List<FileNode> kept = JCRDocumentsUtil.toFileNodes(identityManager,
+                                                       iteratorOf(linkToLiveFolder, linkToTrashedFolder),
+                                                       aclIdentity,
+                                                       session,
+                                                       spaceService,
+                                                       false,
+                                                       target -> target == trashedFolder);
+    assertEquals(List.of("inside-live-folder.pdf"), kept.stream().map(FileNode::getName).toList());
+
+    List<FileNode> all = JCRDocumentsUtil.toFileNodes(identityManager,
+                                                      iteratorOf(linkToLiveFolder, linkToTrashedFolder),
+                                                      aclIdentity,
+                                                      session,
+                                                      spaceService,
+                                                      false,
+                                                      target -> false);
+    assertEquals(List.of("inside-live-folder.pdf", "inside-trashed-folder.pdf", "inside-trashed-folder.pdf"),
+                 all.stream().map(FileNode::getName).toList());
+  }
+
+  /** A shortcut whose target the caller skips is not listed, as one whose target is gone is not. */
+  @Test
+  public void toNodesInRowOrderLeavesOutAShortcutWhoseTargetIsSkipped() throws RepositoryException {
+    IdentityManager identityManager = mock(IdentityManager.class);
+    Identity aclIdentity = mock(Identity.class);
+    SpaceService spaceService = mock(SpaceService.class);
+    NodeImpl liveFolder = aFolderHolding("liveFolderIdentifier", "/path/live", () -> iteratorOf());
+    NodeImpl trashedFolder = aFolderHolding("trashedFolderIdentifier", "/path/trashed", () -> iteratorOf());
+    ExtendedSession session = mock(ExtendedSession.class);
+    when(session.getNodeByIdentifier("liveFolderIdentifier")).thenReturn(liveFolder);
+    when(session.getNodeByIdentifier("trashedFolderIdentifier")).thenReturn(trashedFolder);
+    NodeImpl linkToLiveFolder = aShortcutTo("liveFolderIdentifier", "/path/links/live.lnk");
+    NodeImpl linkToTrashedFolder = aShortcutTo("trashedFolderIdentifier", "/path/links/trashed.lnk");
+
+    assertEquals(1,
+                 JCRDocumentsUtil.toNodesInRowOrder(identityManager,
+                                                    session,
+                                                    iteratorOf(linkToLiveFolder, linkToTrashedFolder),
+                                                    aclIdentity,
+                                                    spaceService,
+                                                    false,
+                                                    target -> target == trashedFolder)
+                                 .size());
+    assertEquals(2,
+                 JCRDocumentsUtil.toNodesInRowOrder(identityManager,
+                                                    session,
+                                                    iteratorOf(linkToLiveFolder, linkToTrashedFolder),
+                                                    aclIdentity,
+                                                    spaceService,
+                                                    false,
+                                                    target -> false)
+                                 .size());
+    assertEquals(2,
+                 JCRDocumentsUtil.toNodesInRowOrder(identityManager,
+                                                    session,
+                                                    iteratorOf(linkToLiveFolder, linkToTrashedFolder),
+                                                    aclIdentity,
+                                                    spaceService,
+                                                    false)
+                                 .size());
+  }
+
+  private NodeImpl aPdfFile(String name, String identifier) throws RepositoryException {
+    NodeImpl file = mock(NodeImpl.class);
+    NodeImpl content = mock(NodeImpl.class);
+    when(file.getName()).thenReturn(name);
+    when(file.getIdentifier()).thenReturn(identifier);
+    when(file.isNodeType(NodeTypeConstants.NT_FILE)).thenReturn(true);
+    when(file.getNode(NodeTypeConstants.JCR_CONTENT)).thenReturn(content);
+    when(content.hasProperty(NodeTypeConstants.DC_DESCRIPTION)).thenReturn(false);
+    when(content.hasProperty(NodeTypeConstants.JCR_MIME_TYPE)).thenReturn(true);
+    Property mimeType = mock(Property.class);
+    when(mimeType.getString()).thenReturn("application/pdf");
+    when(content.getProperty(NodeTypeConstants.JCR_MIME_TYPE)).thenReturn(mimeType);
+    when(file.hasProperty(NodeTypeConstants.JCR_DATA)).thenReturn(false);
+    when(file.getACL()).thenReturn(new AccessControlList());
+    return file;
+  }
+
+  /** A folder whose children are read from the iterator the supplier gives, a new one at each read. */
+  private NodeImpl aFolderHolding(String identifier,
+                                  String path,
+                                  java.util.function.Supplier<NodeIterator> children) throws RepositoryException {
+    NodeImpl folder = mock(NodeImpl.class);
+    when(folder.getIdentifier()).thenReturn(identifier);
+    when(folder.getPath()).thenReturn(path);
+    when(folder.isNodeType(NodeTypeConstants.NT_FOLDER)).thenReturn(true);
+    when(folder.getNodes()).thenAnswer(invocation -> children.get());
+    return folder;
+  }
+
+  private NodeImpl aShortcutTo(String targetIdentifier, String path) throws RepositoryException {
+    NodeImpl shortcut = mock(NodeImpl.class);
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    Property targetProperty = mock(Property.class);
+    when(targetProperty.getString()).thenReturn(targetIdentifier);
+    when(shortcut.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(targetProperty);
+    when(shortcut.getPath()).thenReturn(path);
+    when(shortcut.getACL()).thenReturn(new AccessControlList());
+    return shortcut;
+  }
+
+  private static NodeIterator iteratorOf(Node... nodes) {
+    Iterator<Node> iterator = Arrays.asList(nodes).iterator();
+    NodeIterator nodeIterator = mock(NodeIterator.class);
+    when(nodeIterator.hasNext()).thenAnswer(invocation -> iterator.hasNext());
+    when(nodeIterator.nextNode()).thenAnswer(invocation -> iterator.next());
+    return nodeIterator;
+  }
+
   @Test
   public void retrieveFileContentProperties() throws RepositoryException, IOException {
     Node contentNode = mock(Node.class);

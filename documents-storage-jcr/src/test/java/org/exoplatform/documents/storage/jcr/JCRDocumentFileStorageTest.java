@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.security.AccessControlException;
 import java.util.*;
+import java.util.concurrent.Callable;
 
 import javax.jcr.*;
 import javax.jcr.nodetype.NodeType;
@@ -38,6 +39,8 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.commons.utils.PropertyManager;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.model.*;
+import org.exoplatform.documents.storage.TrashStorage;
+import org.exoplatform.documents.storage.jcr.bulkactions.ActionThread;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
@@ -137,6 +140,9 @@ public class JCRDocumentFileStorageTest {
   @Mock
   private org.exoplatform.services.cms.documents.DocumentService documentService;
 
+  @Mock
+  private TrashStorage                  trashStorage;
+
 
   private JCRDocumentFileStorage         jcrDocumentFileStorage;
 
@@ -162,7 +168,7 @@ public class JCRDocumentFileStorageTest {
                                                              activityManager,
                                                              bulkStorageActionService,
                                                              documentService,
-                                                             null);
+                                                             trashStorage);
     // countNodeAccessList reads the owner rule from JCRDocumentsUtil, which this class mocks statically
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isAclOwner(any(), any(), any())).thenCallRealMethod();
   }
@@ -1203,7 +1209,8 @@ public class JCRDocumentFileStorageTest {
                                                                      any(NodeIterator.class),
                                                                      eq(identity),
                                                                      eq(spaceService),
-                                                                     eq(false)))
+                                                                     eq(false),
+                                                                     any()))
                       .thenCallRealMethod();
 
 
@@ -1244,7 +1251,8 @@ public class JCRDocumentFileStorageTest {
                                                                      any(NodeIterator.class),
                                                                      eq(identity),
                                                                      eq(spaceService),
-                                                                     eq(false)))
+                                                                     eq(false),
+                                                                     any()))
                       .thenCallRealMethod();
     List<AbstractNode> nodes1 = jcrDocumentFileStorage.getFolderChildNodes(filter, identity, 0, 2);
     assertEquals(2, nodes1.size());
@@ -1263,7 +1271,8 @@ public class JCRDocumentFileStorageTest {
                                                                      any(NodeIterator.class),
                                                                      eq(identity),
                                                                      eq(spaceService),
-                                                                     eq(false)))
+                                                                     eq(false),
+                                                                     any()))
                       .thenCallRealMethod();
 
     //assert NumberFormatException when try to parse specific folder name
@@ -1452,6 +1461,93 @@ public class JCRDocumentFileStorageTest {
                                                   eq("collaboration"),
                                                   eq(List.of(drivePath)),
                                                   eq(List.of("/Users/a___/alice/Private/Documents/TEST.docx")),
+                                                  eq(filter),
+                                                  eq(0),
+                                                  eq(10),
+                                                  nullable(String.class),
+                                                  nullable(String.class));
+  }
+
+  /**
+   * The shortcut a drive holds to a file in the trash is not followed into the
+   * trash by the timeline search, but for a platform administrator, who reads
+   * the trash. Out of the trash, the file is searched again.
+   */
+  @Test
+  public void aTimelineSearchDoesNotFollowAShortcutToATrashedFileForAnyoneButAnAdministrator() throws Exception {
+    org.exoplatform.social.core.identity.model.Identity ownerIdentity =
+                                                                    mock(org.exoplatform.social.core.identity.model.Identity.class);
+    when(identityManager.getIdentity("1")).thenReturn(ownerIdentity);
+    String drivePath = "/Users/b___/bob/Private";
+    String filePath = "/Users/a___/alice/Private/Documents/TEST.docx";
+    Node driveRoot = mock(Node.class);
+    Session userSession = mock(Session.class);
+    when(driveRoot.getPath()).thenReturn(drivePath);
+    when(driveRoot.getSession()).thenReturn(userSession);
+    for (org.exoplatform.services.security.Identity user : List.of(SHAREE, ADMINISTRATOR)) {
+      SessionProvider sessionProvider = mock(SessionProvider.class);
+      JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, user)).thenReturn(sessionProvider);
+      JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
+                                                                         nodeHierarchyCreator,
+                                                                         user.getUserId(),
+                                                                         ownerIdentity,
+                                                                         sessionProvider))
+                        .thenReturn(driveRoot);
+    }
+    Workspace workspace = mock(Workspace.class);
+    QueryManager queryManager = mock(QueryManager.class);
+    when(userSession.getWorkspace()).thenReturn(workspace);
+    when(workspace.getName()).thenReturn("collaboration");
+    when(workspace.getQueryManager()).thenReturn(queryManager);
+
+    Node sharedFile = mock(Node.class);
+    when(sharedFile.isNodeType(NodeTypeConstants.NT_FILE)).thenReturn(true);
+    when(sharedFile.getPath()).thenReturn(filePath);
+    Node fileLink = mockSymlinkTo(userSession, "fileId", sharedFile);
+    NodeIterator symlinks = mock(NodeIterator.class);
+    when(symlinks.nextNode()).thenReturn(fileLink);
+    QueryImpl symlinksQuery = mock(QueryImpl.class);
+    QueryResult symlinksResult = mock(QueryResult.class);
+    when(queryManager.createQuery("SELECT * FROM exo:symlink WHERE jcr:path LIKE '" + drivePath + "/%'",
+                                  Query.SQL)).thenReturn(symlinksQuery);
+    when(symlinksQuery.execute()).thenReturn(symlinksResult);
+    when(symlinksResult.getNodes()).thenReturn(symlinks);
+    DocumentTimelineFilter filter = new DocumentTimelineFilter();
+    filter.setOwnerId(1L);
+    filter.setQuery("TEST");
+
+    when(trashStorage.isInTrash(sharedFile)).thenReturn(true);
+    when(symlinks.hasNext()).thenReturn(true, false);
+    jcrDocumentFileStorage.getFilesTimeline(filter, SHAREE, 0, 10);
+    verify(documentSearchServiceConnector).search(eq(SHAREE),
+                                                  eq("collaboration"),
+                                                  eq(List.of(drivePath)),
+                                                  eq(List.of()),
+                                                  eq(filter),
+                                                  eq(0),
+                                                  eq(10),
+                                                  nullable(String.class),
+                                                  nullable(String.class));
+
+    when(symlinks.hasNext()).thenReturn(true, false);
+    jcrDocumentFileStorage.getFilesTimeline(filter, ADMINISTRATOR, 0, 10);
+    verify(documentSearchServiceConnector).search(eq(ADMINISTRATOR),
+                                                  eq("collaboration"),
+                                                  eq(List.of(drivePath)),
+                                                  eq(List.of(filePath)),
+                                                  eq(filter),
+                                                  eq(0),
+                                                  eq(10),
+                                                  nullable(String.class),
+                                                  nullable(String.class));
+
+    when(trashStorage.isInTrash(sharedFile)).thenReturn(false);
+    when(symlinks.hasNext()).thenReturn(true, false);
+    jcrDocumentFileStorage.getFilesTimeline(filter, SHAREE, 0, 10);
+    verify(documentSearchServiceConnector).search(eq(SHAREE),
+                                                  eq("collaboration"),
+                                                  eq(List.of(drivePath)),
+                                                  eq(List.of(filePath)),
                                                   eq(filter),
                                                   eq(0),
                                                   eq(10),
@@ -2078,7 +2174,7 @@ public class JCRDocumentFileStorageTest {
     when(queryManager.createQuery(anyString(), anyString())).thenReturn(jcrQuery);
     when(jcrQuery.execute()).thenReturn(queryResult);
 
-    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toNodesInRowOrder(any(), any(), any(), any(), any(), anyBoolean()))
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toNodesInRowOrder(any(), any(), any(), any(), any(), anyBoolean(), any()))
                       .thenCallRealMethod();
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toFolderNode(any(), any(), any(), any(), any())).thenCallRealMethod();
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getTitle(any()))
@@ -2598,30 +2694,58 @@ public class JCRDocumentFileStorageTest {
 
   /**
    * A download is started with the repository service, not with a session: the
-   * action's thread opens the session it works with, and logs it out.
+   * action's thread opens the session it works with, and logs it out. The
+   * session the storage opens to tell the documents the user reads is closed.
    */
   @Test
-  public void downloadDocumentsLetsTheActionOpenItsOwnSession() {
-    org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
-    List<AbstractNode> documents = List.of(mock(AbstractNode.class));
+  public void downloadDocumentsLetsTheActionOpenItsOwnSession() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    SessionProvider sessionProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, SHAREE);
+    when(getNodeByIdentifier(session, "doc")).thenReturn(mock(Node.class));
+    AbstractNode document = mock(AbstractNode.class);
+    when(document.getId()).thenReturn("doc");
+    List<AbstractNode> documents = List.of(document);
     ActionData actionData = new ActionData();
     actionData.setActionType(ActionType.DOWNLOAD.name());
     actionData.setActionId("5");
-    actionData.setIdentity(identity);
+    actionData.setIdentity(SHAREE);
     actionData.setNumberOfItems(1);
 
-    jcrDocumentFileStorage.downloadDocuments(5, documents, identity, 1L);
+    jcrDocumentFileStorage.downloadDocuments(5, documents, SHAREE, 1L);
 
-    verify(bulkStorageActionService, times(1)).executeBulkAction(repositoryService,
-                                                                 jcrDocumentFileStorage,
-                                                                 null,
-                                                                 listenerService,
-                                                                 null,
-                                                                 documents,
-                                                                 actionData,
-                                                                 null,
-                                                                 null,
-                                                                 1L);
+    ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
+    verify(bulkStorageActionService, times(1)).executeBulkAction(eq(repositoryService),
+                                                                 eq(jcrDocumentFileStorage),
+                                                                 isNull(),
+                                                                 eq(listenerService),
+                                                                 isNull(),
+                                                                 eq(documents),
+                                                                 eq(actionData),
+                                                                 isNull(),
+                                                                 params.capture(),
+                                                                 eq(1L));
+    assertTrue(params.getValue().containsKey(ActionThread.DOWNLOAD_SKIP_TARGET));
+    verify(sessionProvider).close();
+  }
+
+  /**
+   * When no document of the download is left the user can read, the download is
+   * refused as one of a missing document: no action is started, and the session
+   * that told so is closed all the same.
+   */
+  @Test
+  public void downloadDocumentsClosesItsSessionWhenNoDocumentIsReadable() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    SessionProvider sessionProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, SHAREE);
+    when(getNodeByIdentifier(session, "doc")).thenReturn(null);
+    AbstractNode document = mock(AbstractNode.class);
+    when(document.getId()).thenReturn("doc");
+    List<AbstractNode> documents = List.of(document);
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.downloadDocuments(5, documents, SHAREE, 1L));
+
+    verify(sessionProvider).close();
+    verify(bulkStorageActionService, never()).executeBulkAction(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyLong());
   }
 
   @Test
@@ -2675,6 +2799,127 @@ public class JCRDocumentFileStorageTest {
                                                                  null,
                                                                  1L);
 
+  }
+
+  /**
+   * Sharing a shortcut follows it to its target, which is refused as a missing
+   * node when it is in the trash, but for a platform administrator. Out of the
+   * trash, the sharing goes on to the shortcut it adds to the destination.
+   */
+  @Test
+  public void shareDocumentRefusesAShortcutToATrashedNodeToAnyoneButAnAdministrator() throws Exception {
+    Session systemSession = mock(Session.class);
+    Identity destination = mock(Identity.class);
+    org.exoplatform.services.security.Identity user = mock(org.exoplatform.services.security.Identity.class);
+    Node rootNode = mock(Node.class);
+    Node sharedNode = mock(Node.class);
+    Node shortcut = mock(Node.class);
+    Node target = mock(Node.class);
+    Property targetId = mock(Property.class);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    when(SessionProvider.createSystemProvider()).thenReturn(sessionProvider);
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = mock(RepositoryEntry.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryEntry.getDefaultWorkspaceName()).thenReturn("collaboration");
+    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    when(identityManager.getIdentity("1")).thenReturn(destination);
+    when(destination.getProviderId()).thenReturn("USER");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "shortcutId")).thenReturn(shortcut);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "targetId")).thenReturn(target);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
+                                                                       nodeHierarchyCreator,
+                                                                       destination,
+                                                                       systemSession))
+                      .thenReturn(rootNode);
+    when(rootNode.getNode("Documents")).thenReturn(rootNode);
+    when(rootNode.addNode("Shared")).thenReturn(sharedNode);
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    when(shortcut.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(targetId);
+    when(targetId.getString()).thenReturn("targetId");
+    when(target.getName()).thenReturn("target");
+    when(trashStorage.isInTrash(target)).thenReturn(true);
+
+    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                                                 () -> jcrDocumentFileStorage.shareDocument("shortcutId", 1L, user, false));
+    assertTrue(refusal.getCause() instanceof ObjectNotFoundException);
+    verify(sharedNode, never()).addNode(anyString(), anyString());
+
+    assertNotRefusedAsMissing(() -> jcrDocumentFileStorage.shareDocument("shortcutId", 1L, ADMINISTRATOR, false));
+    verify(sharedNode, times(1)).addNode("target", NodeTypeConstants.EXO_SYMLINK);
+
+    when(trashStorage.isInTrash(target)).thenReturn(false);
+    assertNotRefusedAsMissing(() -> jcrDocumentFileStorage.shareDocument("shortcutId", 1L, user, false));
+    verify(sharedNode, times(2)).addNode("target", NodeTypeConstants.EXO_SYMLINK);
+  }
+
+  /**
+   * The sharing goes on past the lookup, to collaborators the test does not
+   * wire: it may fail there, but not as a node that is missing.
+   */
+  private static void assertNotRefusedAsMissing(Runnable action) {
+    try {
+      action.run();
+    } catch (IllegalStateException e) {
+      assertFalse(e.getCause() instanceof ObjectNotFoundException);
+    }
+  }
+
+  /**
+   * An import into a folder in the trash is answered as one into a missing
+   * folder to everyone but a platform administrator, and no action is started.
+   * The session that reads the folder is closed whatever the outcome: the import
+   * opens a session of its own. Out of the trash, the folder takes the import.
+   */
+  @Test
+  public void importFilesRefusesATrashedFolderToAnyoneButAnAdministrator() throws Exception {
+    SessionImpl shareeSession = mockUserSession(SHAREE);
+    SessionImpl adminSession = mockUserSession(ADMINISTRATOR);
+    SessionProvider shareeProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, SHAREE);
+    SessionProvider adminProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, ADMINISTRATOR);
+    NodeImpl folder = mock(NodeImpl.class);
+    when(folder.getIdentifier()).thenReturn("folderIdentifier");
+    when(shareeSession.getNodeByIdentifier("folderIdentifier")).thenReturn(folder);
+    when(adminSession.getNodeByIdentifier("folderIdentifier")).thenReturn(folder);
+    when(uploadService.getUploadResource(any())).thenReturn(mock(UploadResource.class));
+    when(trashStorage.isInTrash(folder)).thenReturn(true);
+
+    assertTrue("a user who is not an administrator", importIsRefused(SHAREE));
+    verify(shareeProvider).close();
+    verify(bulkStorageActionService, never()).executeBulkAction(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyLong());
+
+    assertFalse("a platform administrator", importIsRefused(ADMINISTRATOR));
+    verify(adminProvider).close();
+    verifyImportStartedFor(ADMINISTRATOR);
+
+    when(trashStorage.isInTrash(folder)).thenReturn(false);
+    assertFalse("the user, once the folder is restored", importIsRefused(SHAREE));
+    verify(shareeProvider, times(2)).close();
+    verifyImportStartedFor(SHAREE);
+  }
+
+  /** The import of the identity is started once, with the repository service and the folder's identifier. */
+  private void verifyImportStartedFor(org.exoplatform.services.security.Identity user) {
+    verify(bulkStorageActionService).executeBulkAction(eq(repositoryService),
+                                                       any(),
+                                                       any(),
+                                                       any(),
+                                                       any(),
+                                                       any(),
+                                                       argThat((ActionData data) -> data.getIdentity() == user),
+                                                       eq("folderIdentifier"),
+                                                       any(),
+                                                       eq(1L));
+  }
+
+  private boolean importIsRefused(org.exoplatform.services.security.Identity user) throws Exception {
+    try {
+      jcrDocumentFileStorage.importFiles("1", null, null, "folderIdentifier", null, null, user, "1", 1L);
+      return false;
+    } catch (ObjectNotFoundException e) {
+      return true;
+    }
   }
 
   @Test
@@ -4232,7 +4477,7 @@ public class JCRDocumentFileStorageTest {
     Node parentNode = mock(Node.class);
     when(parentNode.getPath()).thenReturn("/documents/path");
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "12e2")).thenReturn(parentNode);
-    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toNodesInRowOrder(any(), any(), any(), any(), any(), anyBoolean()))
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toNodesInRowOrder(any(), any(), any(), any(), any(), anyBoolean(), any()))
                       .thenCallRealMethod();
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toNodes(any(), any(), any(), any(), any(), anyBoolean(), any()))
                       .thenCallRealMethod();
@@ -5776,5 +6021,1057 @@ public class JCRDocumentFileStorageTest {
 
     jcrDocumentFileStorage.cancelBulkAction("7", "alice");
     assertEquals(ActionStatus.CANCELED.name(), alicesDownload.getStatus());
+  }
+
+  private static final org.exoplatform.services.security.Identity SHAREE        =
+                                                                         new org.exoplatform.services.security.Identity("john");
+
+  /** A platform administrator, whatever its membership type. */
+  private static final org.exoplatform.services.security.Identity ADMINISTRATOR =
+                                                                         new org.exoplatform.services.security.Identity("root",
+                                                                                                                        List.of(new org.exoplatform.services.security.MembershipEntry("/platform/administrators",
+                                                                                                                                                                                       "member")));
+
+  /**
+   * The user's session of a storage method that reads with the user's rights,
+   * whose provider and identity registry answer for the given identity.
+   */
+  private SessionImpl mockUserSession(org.exoplatform.services.security.Identity identity) throws Exception {
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    if (repositoryService.getCurrentRepository() == null) {
+      ManageableRepository repository = mock(ManageableRepository.class);
+      org.exoplatform.services.jcr.config.RepositoryEntry repositoryEntry = mock(org.exoplatform.services.jcr.config.RepositoryEntry.class);
+      when(repositoryEntry.getDefaultWorkspaceName()).thenReturn("collaboration");
+      when(repository.getConfiguration()).thenReturn(repositoryEntry);
+      when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    }
+    ManageableRepository repository = repositoryService.getCurrentRepository();
+    when(identityRegistry.getIdentity(identity.getUserId())).thenReturn(identity);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, identity)).thenReturn(sessionProvider);
+    SessionImpl session = mock(SessionImpl.class);
+    when(sessionProvider.getSession("collaboration", repository)).thenReturn(session);
+    return session;
+  }
+
+  /**
+   * A file in the trash is answered as a missing one to everyone but a platform
+   * administrator. Out of the trash, it is read again.
+   */
+  @Test
+  public void getDocumentByIdHidesATrashedFileFromAnyoneButAnAdministrator() throws Exception {
+    SessionImpl shareeSession = mockUserSession(SHAREE);
+    SessionImpl adminSession = mockUserSession(ADMINISTRATOR);
+    Node file = createFileMock("trashed", Calendar.getInstance(), shareeSession);
+    when(getNodeByIdentifier(adminSession, "trashedFileIdentifier")).thenReturn(file);
+    FileNode fileNode = new FileNode();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFile(file)).thenReturn(true);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toFileNode(any(IdentityManager.class),
+                                                              any(org.exoplatform.services.security.Identity.class),
+                                                              eq(file),
+                                                              eq(""),
+                                                              any(SpaceService.class)))
+                      .thenReturn(fileNode);
+    when(trashStorage.isInTrash(file)).thenReturn(true);
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.getDocumentById("trashedFileIdentifier", "john"));
+    assertSame(fileNode, jcrDocumentFileStorage.getDocumentById("trashedFileIdentifier", "root"));
+
+    when(trashStorage.isInTrash(file)).thenReturn(false);
+    assertSame(fileNode, jcrDocumentFileStorage.getDocumentById("trashedFileIdentifier", "john"));
+  }
+
+  /**
+   * A shortcut whose target is in the trash is answered as one whose target
+   * can't be read, but for a platform administrator.
+   */
+  @Test
+  public void getDocumentByIdHidesAShortcutToATrashedFileFromAnyoneButAnAdministrator() throws Exception {
+    SessionImpl shareeSession = mockUserSession(SHAREE);
+    SessionImpl adminSession = mockUserSession(ADMINISTRATOR);
+    Node file = createFileMock("trashed", Calendar.getInstance(), shareeSession);
+    when(getNodeByIdentifier(adminSession, "trashedFileIdentifier")).thenReturn(file);
+    Node shortcut = createSymlinkMock("trashedFileIdentifier", "report");
+    when(shortcut.getSession()).thenReturn(shareeSession);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(shareeSession, "shortcutId")).thenReturn(shortcut);
+    FileNode fileNode = new FileNode();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFile(file)).thenReturn(true);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toFileNode(any(IdentityManager.class),
+                                                              any(org.exoplatform.services.security.Identity.class),
+                                                              eq(file),
+                                                              eq(""),
+                                                              any(SpaceService.class)))
+                      .thenReturn(fileNode);
+    when(trashStorage.isInTrash(file)).thenReturn(true);
+
+    assertThrows(ItemNotFoundException.class, () -> jcrDocumentFileStorage.getDocumentById(shareeSession, "shortcutId", SHAREE));
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.getDocumentById("shortcutId", "john"));
+
+    when(trashStorage.isInTrash(file)).thenReturn(false);
+    assertSame(fileNode, jcrDocumentFileStorage.getDocumentById(shareeSession, "shortcutId", SHAREE));
+  }
+
+  /**
+   * The answer of a read that must answer a node in the trash as a missing one:
+   * that it throws instead is a failed assertion.
+   */
+  private static <T> T answered(Callable<T> read) {
+    try {
+      return read.call();
+    } catch (Exception e) {
+      throw new AssertionError("the read must answer, it threw " + e, e);
+    }
+  }
+
+  /**
+   * A version of a file is answered as the file it versions is: a platform
+   * administrator only reads it while that file is in the trash.
+   */
+  @Test
+  public void getDocumentByIdHidesAVersionOfATrashedFileFromAnyoneButAnAdministrator() throws Exception {
+    SessionImpl shareeSession = mockUserSession(SHAREE);
+    SessionImpl adminSession = mockUserSession(ADMINISTRATOR);
+    Node file = createFileMock("trashed", Calendar.getInstance(), shareeSession);
+    Node version = versionOf(file, shareeSession);
+    when(getNodeByIdentifier(shareeSession, "versionIdentifier")).thenReturn(version);
+    when(getNodeByIdentifier(adminSession, "versionIdentifier")).thenReturn(version);
+    FileNode fileNode = readableAs(version);
+    when(trashStorage.isInTrash(file)).thenReturn(true);
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.getDocumentById("versionIdentifier", "john"));
+    assertSame(fileNode, jcrDocumentFileStorage.getDocumentById("versionIdentifier", "root"));
+
+    when(trashStorage.isInTrash(file)).thenReturn(false);
+    assertSame(fileNode, jcrDocumentFileStorage.getDocumentById("versionIdentifier", "john"));
+  }
+
+  /** A version whose file cannot be found is not given, but to a platform administrator. */
+  @Test
+  public void getDocumentByIdHidesAVersionWhoseFileCannotBeFoundFromAnyoneButAnAdministrator() throws Exception {
+    SessionImpl shareeSession = mockUserSession(SHAREE);
+    SessionImpl adminSession = mockUserSession(ADMINISTRATOR);
+    Node file = createFileMock("trashed", Calendar.getInstance(), shareeSession);
+    Node version = versionOf(file, shareeSession);
+    when(shareeSession.getNodeByUUID("versionedFileId")).thenThrow(new ItemNotFoundException());
+    when(getNodeByIdentifier(shareeSession, "versionIdentifier")).thenReturn(version);
+    when(getNodeByIdentifier(adminSession, "versionIdentifier")).thenReturn(version);
+    FileNode fileNode = readableAs(version);
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.getDocumentById("versionIdentifier", "john"));
+    assertSame(fileNode, jcrDocumentFileStorage.getDocumentById("versionIdentifier", "root"));
+  }
+
+  /**
+   * A version whose file the repository fails to look up is not given either,
+   * but to a platform administrator.
+   */
+  @Test
+  public void getDocumentByIdHidesAVersionWhoseFileFailsToBeLookedUpFromAnyoneButAnAdministrator() throws Exception {
+    SessionImpl shareeSession = mockUserSession(SHAREE);
+    SessionImpl adminSession = mockUserSession(ADMINISTRATOR);
+    Node file = createFileMock("trashed", Calendar.getInstance(), shareeSession);
+    Node version = versionOf(file, shareeSession);
+    when(shareeSession.getNodeByUUID("versionedFileId")).thenThrow(new RepositoryException("lookup failure"));
+    when(getNodeByIdentifier(shareeSession, "versionIdentifier")).thenReturn(version);
+    when(getNodeByIdentifier(adminSession, "versionIdentifier")).thenReturn(version);
+    FileNode fileNode = readableAs(version);
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.getDocumentById("versionIdentifier", "john"));
+    assertSame(fileNode, jcrDocumentFileStorage.getDocumentById("versionIdentifier", "root"));
+  }
+
+  /** A version of the given file, read with the given session. */
+  private Node versionOf(Node file, SessionImpl session) throws Exception {
+    Node version = mock(NodeImpl.class);
+    when(version.isNodeType(NodeTypeConstants.NT_FROZEN_NODE)).thenReturn(true);
+    Property versionedId = mock(Property.class);
+    when(versionedId.getString()).thenReturn("versionedFileId");
+    when(version.getProperty(NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn(versionedId);
+    when(version.getSession()).thenReturn(session);
+    when(session.getNodeByUUID("versionedFileId")).thenReturn(file);
+    return version;
+  }
+
+  /** The file node a read of the given node gives. */
+  private FileNode readableAs(Node node) {
+    FileNode fileNode = new FileNode();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFile(node)).thenReturn(true);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toFileNode(any(IdentityManager.class),
+                                                              any(org.exoplatform.services.security.Identity.class),
+                                                              eq(node),
+                                                              eq(""),
+                                                              any(SpaceService.class)))
+                      .thenReturn(fileNode);
+    return fileNode;
+  }
+
+  /** A folder in the trash, for the user's session of the folder reads. */
+  private SessionImpl sessionWithATrashedFolder() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    Node folder = createFolderMock("trashed", Calendar.getInstance(), session);
+    when(trashStorage.isInTrash(folder)).thenReturn(true);
+    when(identityManager.getIdentity("1")).thenReturn(mock(Identity.class));
+    return session;
+  }
+
+  /**
+   * The folder reads by identifier answer a folder in the trash as one the user
+   * can't read: no listing query runs, and nothing of the folder is returned.
+   */
+  @Test
+  public void getFolderChildNodesAnswersATrashedFolderAsMissing() throws Exception {
+    SessionImpl session = sessionWithATrashedFolder();
+    DocumentFolderFilter listing = new DocumentFolderFilter("trashedIdentifier", "", 1L, "");
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.getFolderChildNodes(listing, SHAREE, 0, 10));
+
+    verify(session, never()).getWorkspace();
+  }
+
+  @Test
+  public void getBreadcrumbAnswersATrashedFolderAsMissing() throws Exception {
+    sessionWithATrashedFolder();
+
+    assertTrue(answered(() -> jcrDocumentFileStorage.getBreadcrumb(1L, "trashedIdentifier", null, SHAREE)).isEmpty());
+  }
+
+  @Test
+  public void getFullTreeDataAnswersATrashedFolderAsMissing() throws Exception {
+    sessionWithATrashedFolder();
+
+    assertTrue(answered(() -> jcrDocumentFileStorage.getFullTreeData(1L, "trashedIdentifier", null, SHAREE, true, true)).isEmpty());
+  }
+
+  @Test
+  public void getFilesTimelineAnswersATrashedFolderAsMissing() throws Exception {
+    SessionImpl session = sessionWithATrashedFolder();
+    DocumentTimelineFilter timeline = new DocumentTimelineFilter();
+    timeline.setOwnerId(1L);
+    timeline.setParentFolderId("trashedIdentifier");
+
+    assertTrue(answered(() -> jcrDocumentFileStorage.getFilesTimeline(timeline, SHAREE, 0, 10)).isEmpty());
+
+    verify(session, never()).getWorkspace();
+  }
+
+  @Test
+  public void searchAnswersATrashedFolderAsMissing() throws Exception {
+    sessionWithATrashedFolder();
+    DocumentTimelineFilter timeline = new DocumentTimelineFilter();
+    timeline.setOwnerId(1L);
+    timeline.setParentFolderId("trashedIdentifier");
+
+    assertTrue(answered(() -> jcrDocumentFileStorage.search(timeline, SHAREE, 0, 10)).isEmpty());
+
+    verifyNoInteractions(documentSearchServiceConnector);
+  }
+
+  /** A shortcut, as the folder reads meet it, to the given target. */
+  private Node shortcutTo(SessionImpl session, String targetId, String name) throws Exception {
+    Node shortcut = createSymlinkMock(targetId, name);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, name + "LinkIdentifier")).thenReturn(shortcut);
+    return shortcut;
+  }
+
+  /** A shortcut to a folder in the trash is answered as one whose target can't be read. */
+  @Test
+  public void getFolderChildNodesAnswersAShortcutToATrashedFolderAsMissing() throws Exception {
+    SessionImpl session = sessionWithATrashedFolder();
+    shortcutTo(session, "trashedIdentifier", "link");
+    DocumentFolderFilter listing = new DocumentFolderFilter("linkLinkIdentifier", "", 1L, "");
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.getFolderChildNodes(listing, SHAREE, 0, 10));
+
+    verify(session, never()).getWorkspace();
+  }
+
+  /** The same through a shortcut to a shortcut, which the listing resolves a second time. */
+  @Test
+  public void getFolderChildNodesAnswersAShortcutToAShortcutToATrashedFolderAsMissing() throws Exception {
+    SessionImpl session = sessionWithATrashedFolder();
+    shortcutTo(session, "trashedIdentifier", "linkB");
+    shortcutTo(session, "linkBLinkIdentifier", "linkA");
+    DocumentFolderFilter listing = new DocumentFolderFilter("linkALinkIdentifier", "", 1L, "");
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.getFolderChildNodes(listing, SHAREE, 0, 10));
+
+    verify(session, never()).getWorkspace();
+  }
+
+  @Test
+  public void getFilesTimelineAnswersAShortcutToATrashedFolderAsMissing() throws Exception {
+    SessionImpl session = sessionWithATrashedFolder();
+    shortcutTo(session, "trashedIdentifier", "link");
+    DocumentTimelineFilter timeline = new DocumentTimelineFilter();
+    timeline.setOwnerId(1L);
+    timeline.setParentFolderId("linkLinkIdentifier");
+
+    assertTrue(answered(() -> jcrDocumentFileStorage.getFilesTimeline(timeline, SHAREE, 0, 10)).isEmpty());
+
+    verify(session, never()).getWorkspace();
+  }
+
+  @Test
+  public void searchAnswersAShortcutToATrashedFolderAsMissing() throws Exception {
+    SessionImpl session = sessionWithATrashedFolder();
+    shortcutTo(session, "trashedIdentifier", "link");
+    DocumentTimelineFilter timeline = new DocumentTimelineFilter();
+    timeline.setOwnerId(1L);
+    timeline.setParentFolderId("linkLinkIdentifier");
+
+    assertTrue(answered(() -> jcrDocumentFileStorage.search(timeline, SHAREE, 0, 10)).isEmpty());
+
+    verifyNoInteractions(documentSearchServiceConnector);
+  }
+
+  /** The content of a shortcut to a file in the trash is answered as the content of a file the user can't read. */
+  @Test
+  public void getDocumentContentAnswersAShortcutToATrashedFileAsMissing() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    Node file = createFileMock("trashed", Calendar.getInstance(), session);
+    shortcutTo(session, "trashedFileIdentifier", "link");
+    when(trashStorage.isInTrash(file)).thenReturn(true);
+
+    assertNull(answered(() -> jcrDocumentFileStorage.getDocumentContent("linkLinkIdentifier", "john")));
+  }
+
+  /**
+   * The transcript of a file in the trash is read by no user who isn't a
+   * platform administrator, whichever part of it is asked: the access is closed
+   * where the file is resolved, before any of its content is read.
+   */
+  private Node aMediaFileInTheTrash() throws Exception {
+    SessionImpl shareeSession = mockUserSession(SHAREE);
+    SessionImpl adminSession = mockUserSession(ADMINISTRATOR);
+    Node media = createFileMock("trashedMedia", Calendar.getInstance(), shareeSession);
+    when(getNodeByIdentifier(adminSession, "trashedMediaFileIdentifier")).thenReturn(media);
+    when(media.isNodeType(NodeTypeConstants.EXO_TRANSCRIPTION)).thenReturn(true);
+    when(media.hasProperty(NodeTypeConstants.EXO_TRANSCRIPTION)).thenReturn(true);
+    when(media.getProperty(NodeTypeConstants.EXO_TRANSCRIPTION)).thenAnswer(invocation -> {
+      Property transcription = mock(Property.class);
+      when(transcription.getStream()).thenReturn(new java.io.ByteArrayInputStream("the transcript".getBytes()));
+      return transcription;
+    });
+    when(trashStorage.isInTrash(media)).thenReturn(true);
+    return media;
+  }
+
+  @Test
+  public void getTranscriptionStateAnswersATrashedFileAsMissing() throws Exception {
+    aMediaFileInTheTrash();
+
+    assertThrows(ObjectNotFoundException.class,
+                 () -> jcrDocumentFileStorage.getTranscriptionState("trashedMediaFileIdentifier", SHAREE));
+  }
+
+  @Test
+  public void getTranscriptionSegmentsAnswersATrashedFileAsMissing() throws Exception {
+    aMediaFileInTheTrash();
+
+    assertThrows(ObjectNotFoundException.class,
+                 () -> jcrDocumentFileStorage.getTranscriptionSegments("trashedMediaFileIdentifier", SHAREE));
+  }
+
+  @Test
+  public void getTranscriptionChaptersAnswersATrashedFileAsMissing() throws Exception {
+    aMediaFileInTheTrash();
+
+    assertThrows(ObjectNotFoundException.class,
+                 () -> jcrDocumentFileStorage.getTranscriptionChapters("trashedMediaFileIdentifier", SHAREE));
+  }
+
+  @Test
+  public void getTranscriptionSpeakersAnswersATrashedFileAsMissing() throws Exception {
+    aMediaFileInTheTrash();
+
+    assertThrows(ObjectNotFoundException.class,
+                 () -> jcrDocumentFileStorage.getTranscriptionSpeakers("trashedMediaFileIdentifier", SHAREE));
+  }
+
+  @Test
+  public void getTranscriptionSpeakerSuggestionsAnswersATrashedFileAsMissing() throws Exception {
+    aMediaFileInTheTrash();
+
+    assertThrows(ObjectNotFoundException.class,
+                 () -> jcrDocumentFileStorage.getTranscriptionSpeakerSuggestions("trashedMediaFileIdentifier", SHAREE));
+  }
+
+  @Test
+  public void getAudioTranscriptionReadsATrashedFileForAnAdministratorOnly() throws Exception {
+    Node media = aMediaFileInTheTrash();
+
+    assertThrows(IllegalStateException.class,
+                 () -> jcrDocumentFileStorage.getAudioTranscription("trashedMediaFileIdentifier", SHAREE));
+    assertEquals("the transcript", jcrDocumentFileStorage.getAudioTranscription("trashedMediaFileIdentifier", ADMINISTRATOR));
+
+    when(trashStorage.isInTrash(media)).thenReturn(false);
+    assertEquals("the transcript", jcrDocumentFileStorage.getAudioTranscription("trashedMediaFileIdentifier", SHAREE));
+  }
+
+  /** The system session of the default workspace, as the calls that carry no user open it. */
+  private Session systemSessionOfTheDefaultWorkspace() throws Exception {
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    when(SessionProvider.createSystemProvider()).thenReturn(sessionProvider);
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = mock(RepositoryEntry.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryEntry.getDefaultWorkspaceName()).thenReturn("collaboration");
+    Session session = mock(SessionImpl.class);
+    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
+    return session;
+  }
+
+  /** Makes the session provider of another user open the given session, as the user's own does. */
+  private void openTheSameSessionFor(org.exoplatform.services.security.Identity user, Session session) throws Exception {
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, user)).thenReturn(sessionProvider);
+    when(sessionProvider.getSession("collaboration", repositoryService.getCurrentRepository())).thenReturn(session);
+  }
+
+  private static Throwable rootCauseOf(Throwable error) {
+    Throwable cause = error;
+    while (cause.getCause() != null && cause.getCause() != cause) {
+      cause = cause.getCause();
+    }
+    return cause;
+  }
+
+  /**
+   * The notification of a share names the document: a call that carries no user
+   * is not a platform administrator, so a document in the trash is answered as a
+   * missing one and nobody is told about it.
+   */
+  @Test
+  public void notifyMemberAnswersATrashedDocumentAsMissing() throws Exception {
+    Session systemSession = systemSessionOfTheDefaultWorkspace();
+    Node document = createFileMock("trashed", Calendar.getInstance(), systemSession);
+    Identity destination = mock(Identity.class);
+    when(identityManager.getIdentity("1")).thenReturn(destination);
+    when(trashStorage.isInTrash(document)).thenReturn(true);
+    UTILS.clearInvocations();
+
+    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                                                 () -> jcrDocumentFileStorage.notifyMember("trashedFileIdentifier", 1L));
+    assertTrue(rootCauseOf(refusal) instanceof ObjectNotFoundException);
+    UTILS.verify(() -> Utils.broadcast(any(), anyString(), any(), any()), never());
+
+    when(trashStorage.isInTrash(document)).thenReturn(false);
+    jcrDocumentFileStorage.notifyMember("trashedFileIdentifier", 1L);
+    UTILS.verify(() -> Utils.broadcast(listenerService, "share_document_event", destination, document), times(1));
+  }
+
+  /** The folder "Shared" of the drive of the identity 1, and the shortcut to the named document it holds. */
+  private Node sharedShortcutOf(Session systemSession, String documentName) throws Exception {
+    Identity destination = mock(Identity.class);
+    when(destination.getProviderId()).thenReturn("USER");
+    when(identityManager.getIdentity("1")).thenReturn(destination);
+    Node rootNode = mock(Node.class);
+    Node sharedNode = mock(Node.class);
+    Node link = mock(Node.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
+                                                                       nodeHierarchyCreator,
+                                                                       destination,
+                                                                       systemSession))
+                      .thenReturn(rootNode);
+    when(rootNode.getNode("Documents")).thenReturn(rootNode);
+    when(rootNode.hasNode("Shared")).thenReturn(true);
+    when(rootNode.getNode("Shared")).thenReturn(sharedNode);
+    when(sharedNode.hasNode(documentName)).thenReturn(true);
+    when(sharedNode.getNode(documentName)).thenReturn(link);
+    when(link.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    // the shortcut of the document: a shortcut of another one is left as it is
+    Property target = mock(Property.class);
+    when(target.getString()).thenReturn(documentName + "FileIdentifier");
+    when(link.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(true);
+    when(link.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(target);
+    return link;
+  }
+
+  /**
+   * Stopping the share of a document goes through a call that carries no user: a
+   * document in the trash is answered as a missing one, and its share is left as
+   * it is until the document is restored.
+   */
+  @Test
+  public void unShareDocumentAnswersATrashedDocumentAsMissing() throws Exception {
+    Session systemSession = systemSessionOfTheDefaultWorkspace();
+    Node document = createFileMock("trashed", Calendar.getInstance(), systemSession);
+    Node link = sharedShortcutOf(systemSession, "trashed");
+    when(trashStorage.isInTrash(document)).thenReturn(true);
+
+    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                                                 () -> jcrDocumentFileStorage.unShareDocument("trashedFileIdentifier", 1L));
+    assertTrue(rootCauseOf(refusal) instanceof ObjectNotFoundException);
+    verify(link, never()).remove();
+
+    when(trashStorage.isInTrash(document)).thenReturn(false);
+    jcrDocumentFileStorage.unShareDocument("trashedFileIdentifier", 1L);
+    verify(link, times(1)).remove();
+  }
+
+  /** The same through a shortcut to the document, which the call follows to its target. */
+  @Test
+  public void unShareDocumentAnswersAShortcutToATrashedDocumentAsMissing() throws Exception {
+    Session systemSession = systemSessionOfTheDefaultWorkspace();
+    Node document = createFileMock("trashed", Calendar.getInstance(), systemSession);
+    Node shortcut = createSymlinkMock("trashedFileIdentifier", "reference");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "referenceLinkIdentifier")).thenReturn(shortcut);
+    Node link = sharedShortcutOf(systemSession, "trashed");
+    when(trashStorage.isInTrash(document)).thenReturn(true);
+
+    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                                                 () -> jcrDocumentFileStorage.unShareDocument("referenceLinkIdentifier", 1L));
+    assertTrue(rootCauseOf(refusal) instanceof ObjectNotFoundException);
+    verify(link, never()).remove();
+
+    when(trashStorage.isInTrash(document)).thenReturn(false);
+    jcrDocumentFileStorage.unShareDocument("referenceLinkIdentifier", 1L);
+    verify(link, times(1)).remove();
+  }
+
+  /**
+   * Stopping the share on behalf of a user: a document in the trash is answered
+   * as a missing one, but for a platform administrator, who stops it as before.
+   */
+  @Test
+  public void unShareDocumentOnBehalfOfAUserAnswersATrashedDocumentToAnAdministratorOnly() throws Exception {
+    Session systemSession = systemSessionOfTheDefaultWorkspace();
+    Node document = createFileMock("trashed", Calendar.getInstance(), systemSession);
+    Node link = sharedShortcutOf(systemSession, "trashed");
+    when(trashStorage.isInTrash(document)).thenReturn(true);
+
+    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                                                 () -> jcrDocumentFileStorage.unShareDocument("trashedFileIdentifier",
+                                                                                              1L,
+                                                                                              SHAREE));
+    assertTrue(rootCauseOf(refusal) instanceof ObjectNotFoundException);
+    verify(link, never()).remove();
+
+    answered(() -> {
+      jcrDocumentFileStorage.unShareDocument("trashedFileIdentifier", 1L, ADMINISTRATOR);
+      return null;
+    });
+    verify(link, times(1)).remove();
+
+    when(trashStorage.isInTrash(document)).thenReturn(false);
+    answered(() -> {
+      jcrDocumentFileStorage.unShareDocument("trashedFileIdentifier", 1L, SHAREE);
+      return null;
+    });
+    verify(link, times(2)).remove();
+  }
+
+  /** The same through a shortcut to the document, whose target is judged by the same rule. */
+  @Test
+  public void unShareDocumentOnBehalfOfAUserAnswersAShortcutToATrashedDocumentToAnAdministratorOnly() throws Exception {
+    Session systemSession = systemSessionOfTheDefaultWorkspace();
+    Node document = createFileMock("trashed", Calendar.getInstance(), systemSession);
+    Node shortcut = createSymlinkMock("trashedFileIdentifier", "reference");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "referenceLinkIdentifier")).thenReturn(shortcut);
+    Node link = sharedShortcutOf(systemSession, "trashed");
+    when(trashStorage.isInTrash(document)).thenReturn(true);
+
+    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                                                 () -> jcrDocumentFileStorage.unShareDocument("referenceLinkIdentifier",
+                                                                                              1L,
+                                                                                              SHAREE));
+    assertTrue(rootCauseOf(refusal) instanceof ObjectNotFoundException);
+    verify(link, never()).remove();
+
+    answered(() -> {
+      jcrDocumentFileStorage.unShareDocument("referenceLinkIdentifier", 1L, ADMINISTRATOR);
+      return null;
+    });
+    verify(link, times(1)).remove();
+
+    when(trashStorage.isInTrash(document)).thenReturn(false);
+    answered(() -> {
+      jcrDocumentFileStorage.unShareDocument("referenceLinkIdentifier", 1L, SHAREE);
+      return null;
+    });
+    verify(link, times(2)).remove();
+  }
+
+  /**
+   * The share of a document with a notification tells the member about the
+   * document: the user who shares a document in the trash is refused as for a
+   * missing one and nobody is told, but for a platform administrator, who shares
+   * and notifies as before.
+   */
+  @Test
+  public void shareDocumentWithANotificationAnswersATrashedDocumentToAnAdministratorOnly() throws Exception {
+    Session systemSession = systemSessionOfTheDefaultWorkspace();
+    Node document = createFileMock("trashed", Calendar.getInstance(), systemSession);
+    Identity destination = mock(Identity.class);
+    when(destination.getProviderId()).thenReturn("USER");
+    when(destination.getRemoteId()).thenReturn("username");
+    when(identityManager.getIdentity("1")).thenReturn(destination);
+    Node rootNode = mock(Node.class);
+    Node sharedNode = mock(Node.class);
+    Node linkNode = mock(NodeImpl.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
+                                                                       nodeHierarchyCreator,
+                                                                       destination,
+                                                                       systemSession))
+                      .thenReturn(rootNode);
+    when(rootNode.getNode("Documents")).thenReturn(rootNode);
+    when(rootNode.hasNode("Shared")).thenReturn(true);
+    when(rootNode.getNode("Shared")).thenReturn(sharedNode);
+    when(sharedNode.hasNode("trashed")).thenReturn(false);
+    when(sharedNode.addNode("trashed", NodeTypeConstants.EXO_SYMLINK)).thenReturn(linkNode);
+    NodeType nodeType = mock(NodeType.class);
+    when(nodeType.getName()).thenReturn("nt:file");
+    when(document.getPrimaryNodeType()).thenReturn(nodeType);
+    when(((ExtendedNode) document).getACL()).thenReturn(new AccessControlList("username",
+                                                                              Arrays.asList(new AccessControlEntry("username",
+                                                                                                                   "read"))));
+    when(trashStorage.isInTrash(document)).thenReturn(true);
+    UTILS.clearInvocations();
+
+    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                                                 () -> jcrDocumentFileStorage.shareDocument("trashedFileIdentifier",
+                                                                                            1L,
+                                                                                            SHAREE,
+                                                                                            true));
+    assertTrue(rootCauseOf(refusal) instanceof ObjectNotFoundException);
+    UTILS.verify(() -> Utils.broadcast(any(), anyString(), any(), any()), never());
+
+    answered(() -> {
+      jcrDocumentFileStorage.shareDocument("trashedFileIdentifier", 1L, ADMINISTRATOR, true);
+      return null;
+    });
+    UTILS.verify(() -> Utils.broadcast(listenerService, "share_document_event", destination, document), times(1));
+
+    when(trashStorage.isInTrash(document)).thenReturn(false);
+    answered(() -> {
+      jcrDocumentFileStorage.shareDocument("trashedFileIdentifier", 1L, SHAREE, true);
+      return null;
+    });
+    UTILS.verify(() -> Utils.broadcast(listenerService, "share_document_event", destination, document), times(2));
+  }
+
+  /**
+   * A call that carries no user answers a file in the trash as a missing one,
+   * whoever asked: the platform administrators included, since nothing says who
+   * is behind it. Out of the trash, the file is read again.
+   */
+  @Test
+  public void getDocumentByIdWithoutUserHidesATrashedFile() throws Exception {
+    Session systemSession = systemSessionOfTheDefaultWorkspace();
+    Node file = createFileMock("trashed", Calendar.getInstance(), systemSession);
+    FileNode fileNode = new FileNode();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFile(file)).thenReturn(true);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toFileNode(any(IdentityManager.class),
+                                                              nullable(org.exoplatform.services.security.Identity.class),
+                                                              eq(file),
+                                                              eq(""),
+                                                              any(SpaceService.class)))
+                      .thenReturn(fileNode);
+    when(trashStorage.isInTrash(file)).thenReturn(true);
+
+    assertNull(jcrDocumentFileStorage.getDocumentById("trashedFileIdentifier"));
+
+    when(trashStorage.isInTrash(file)).thenReturn(false);
+    assertSame(fileNode, jcrDocumentFileStorage.getDocumentById("trashedFileIdentifier"));
+  }
+
+  /** The same through a shortcut whose target is in the trash. */
+  @Test
+  public void getDocumentByIdWithoutUserHidesAShortcutToATrashedFile() throws Exception {
+    Session systemSession = systemSessionOfTheDefaultWorkspace();
+    Node file = createFileMock("trashed", Calendar.getInstance(), systemSession);
+    Node shortcut = createSymlinkMock("trashedFileIdentifier", "report");
+    when(shortcut.getSession()).thenReturn((SessionImpl) systemSession);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "shortcutId")).thenReturn(shortcut);
+    FileNode fileNode = new FileNode();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFile(file)).thenReturn(true);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toFileNode(any(IdentityManager.class),
+                                                              nullable(org.exoplatform.services.security.Identity.class),
+                                                              eq(file),
+                                                              eq(""),
+                                                              any(SpaceService.class)))
+                      .thenReturn(fileNode);
+    when(trashStorage.isInTrash(file)).thenReturn(true);
+
+    assertNull(jcrDocumentFileStorage.getDocumentById("shortcutId"));
+
+    when(trashStorage.isInTrash(file)).thenReturn(false);
+    assertSame(fileNode, jcrDocumentFileStorage.getDocumentById("shortcutId"));
+  }
+
+  /**
+   * The new name of a folder is proposed with the user's session: the root of a
+   * drive the user can't read is answered as a missing folder, whether the
+   * lookup finds nothing or fails to reach it, and the session is closed.
+   */
+  @Test
+  public void getNewNameOfADriveTheUserCannotReadAnswersNotFound() throws Exception {
+    org.exoplatform.services.security.Identity aclIdentity = mock(org.exoplatform.services.security.Identity.class);
+    when(aclIdentity.getUserId()).thenReturn("user");
+    Identity ownerIdentity = mock(Identity.class);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(mock(ManageableRepository.class));
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, aclIdentity))
+                      .thenReturn(sessionProvider);
+    when(identityManager.getIdentity("1")).thenReturn(ownerIdentity);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
+                                                                       nodeHierarchyCreator,
+                                                                       "user",
+                                                                       ownerIdentity,
+                                                                       sessionProvider))
+                      .thenReturn(null);
+
+    assertThrows(ObjectNotFoundException.class,
+                 () -> jcrDocumentFileStorage.getNewName(1L, null, null, "title", aclIdentity));
+    verify(sessionProvider, times(1)).close();
+
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
+                                                                       nodeHierarchyCreator,
+                                                                       "user",
+                                                                       ownerIdentity,
+                                                                       sessionProvider))
+                      .thenThrow(new PathNotFoundException("not readable"));
+
+    assertThrows(ObjectNotFoundException.class,
+                 () -> jcrDocumentFileStorage.getNewName(1L, null, null, "title", aclIdentity));
+    verify(sessionProvider, times(2)).close();
+  }
+
+  /** A folder path that leads nowhere under the folder is answered as a missing folder too. */
+  @Test
+  public void getNewNameMissingFolderPathOfAUserThrowsObjectNotFound() throws Exception {
+    org.exoplatform.services.security.Identity aclIdentity = mock(org.exoplatform.services.security.Identity.class);
+    when(aclIdentity.getUserId()).thenReturn("user");
+    Identity ownerIdentity = mock(Identity.class);
+    NodeImpl ownerRootNode = mock(NodeImpl.class);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(mock(ManageableRepository.class));
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, aclIdentity))
+                      .thenReturn(sessionProvider);
+    when(identityManager.getIdentity("1")).thenReturn(ownerIdentity);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
+                                                                       nodeHierarchyCreator,
+                                                                       "user",
+                                                                       ownerIdentity,
+                                                                       sessionProvider))
+                      .thenReturn(ownerRootNode);
+    when(ownerRootNode.getNode("missing")).thenThrow(new PathNotFoundException("missing"));
+
+    assertThrows(ObjectNotFoundException.class,
+                 () -> jcrDocumentFileStorage.getNewName(1L, null, "missing", "title", aclIdentity));
+    verify(sessionProvider, times(1)).close();
+  }
+
+  /**
+   * A folder tree leaves out a shortcut to a folder in the trash, as it leaves
+   * out one to a folder that is gone, but for a platform administrator.
+   */
+  @Test
+  public void getFullTreeDataLeavesOutAShortcutToATrashedFolderForAnyoneButAnAdministrator() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    openTheSameSessionFor(ADMINISTRATOR, session);
+    Node root = createFolderMock("root", Calendar.getInstance(), session);
+    Node target = createFolderMock("target", Calendar.getInstance(), session);
+    when(target.getNodes()).thenAnswer(invocation -> nodeIteratorOf());
+    Node shortcut = createSymlinkMock("targetIdentifier", "link");
+    when(root.getNodes()).thenAnswer(invocation -> nodeIteratorOf(shortcut));
+    when(identityManager.getIdentity("1")).thenReturn(mock(Identity.class));
+    when(trashStorage.isInTrash(target)).thenReturn(true);
+
+    assertEquals(0, answered(() -> jcrDocumentFileStorage.getFullTreeData(1L, "rootIdentifier", null, SHAREE, true, false))
+                                                                                                                         .get(0)
+                                                                                                                         .getChildren()
+                                                                                                                         .size());
+    assertEquals(1, answered(() -> jcrDocumentFileStorage.getFullTreeData(1L, "rootIdentifier", null, ADMINISTRATOR, true, false))
+                                                                                                                                 .get(0)
+                                                                                                                                 .getChildren()
+                                                                                                                                 .size());
+
+    when(trashStorage.isInTrash(target)).thenReturn(false);
+    assertEquals(1, answered(() -> jcrDocumentFileStorage.getFullTreeData(1L, "rootIdentifier", null, SHAREE, true, false))
+                                                                                                                       .get(0)
+                                                                                                                       .getChildren()
+                                                                                                                       .size());
+  }
+
+  private static NodeIterator nodeIteratorOf(Node... nodes) {
+    Iterator<Node> iterator = Arrays.asList(nodes).iterator();
+    NodeIterator nodeIterator = mock(NodeIterator.class);
+    when(nodeIterator.hasNext()).thenAnswer(invocation -> iterator.hasNext());
+    when(nodeIterator.nextNode()).thenAnswer(invocation -> iterator.next());
+    return nodeIterator;
+  }
+
+  /**
+   * A shortcut met in the middle of the folder path of a listing is followed to
+   * its target, and a target in the trash is answered as a missing folder but
+   * for a platform administrator.
+   */
+  @Test
+  public void getFolderChildNodesDoesNotFollowAShortcutOfThePathIntoTheTrashForAnyoneButAnAdministrator() throws Exception {
+    SessionImpl session = mockFolderListingSession(SHAREE);
+    openTheSameSessionFor(ADMINISTRATOR, session);
+    Node parent = createFolderMock("parent", Calendar.getInstance(), session);
+    Node target = createFolderMock("target", Calendar.getInstance(), session);
+    Node child = createFolderMock("child", Calendar.getInstance(), session);
+    Node shortcut = createSymlinkMock("targetIdentifier", "link");
+    when(shortcut.getSession()).thenReturn(session);
+    when(parent.hasNode("link")).thenReturn(true);
+    when(parent.getNode("link")).thenReturn(shortcut);
+    when(target.hasNode("child")).thenReturn(true);
+    when(target.getNode("child")).thenReturn(child);
+    mockFolderListingQueries(session, List.of(), List.of());
+    DocumentFolderFilter filter = new DocumentFolderFilter("parentIdentifier", "link/child", 1L, "");
+    filter.setSortField(DocumentSortField.NAME);
+    filter.setAscending(true);
+    when(trashStorage.isInTrash(target)).thenReturn(true);
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.getFolderChildNodes(filter, SHAREE, 0, 10));
+    assertTrue(answered(() -> jcrDocumentFileStorage.getFolderChildNodes(filter, ADMINISTRATOR, 0, 10)).isEmpty());
+
+    when(trashStorage.isInTrash(target)).thenReturn(false);
+    assertTrue(answered(() -> jcrDocumentFileStorage.getFolderChildNodes(filter, SHAREE, 0, 10)).isEmpty());
+  }
+
+  /**
+   * The same path of a breadcrumb: a shortcut of the path to a folder in the
+   * trash gives no breadcrumb, but to a platform administrator.
+   */
+  @Test
+  public void getBreadcrumbDoesNotFollowAShortcutOfThePathIntoTheTrashForAnyoneButAnAdministrator() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    openTheSameSessionFor(ADMINISTRATOR, session);
+    Node parent = createFolderMock("parent", Calendar.getInstance(), session);
+    Node target = createFolderMock("target", Calendar.getInstance(), session);
+    Node child = createFolderMock("child", Calendar.getInstance(), session);
+    when(((ExtendedNode) child).getACL()).thenReturn(new AccessControlList());
+    Node shortcut = createSymlinkMock("targetIdentifier", "link");
+    when(shortcut.getSession()).thenReturn(session);
+    when(parent.hasNode("link")).thenReturn(true);
+    when(parent.getNode("link")).thenReturn(shortcut);
+    when(target.hasNode("child")).thenReturn(true);
+    when(target.getNode("child")).thenReturn(child);
+    when(identityManager.getIdentity("1")).thenReturn(mock(Identity.class));
+    when(trashStorage.isInTrash(target)).thenReturn(true);
+
+    assertTrue(answered(() -> jcrDocumentFileStorage.getBreadcrumb(1L, "parentIdentifier", "link/child", SHAREE)).isEmpty());
+    assertEquals(1, answered(() -> jcrDocumentFileStorage.getBreadcrumb(1L, "parentIdentifier", "link/child", ADMINISTRATOR)).size());
+
+    when(trashStorage.isInTrash(target)).thenReturn(false);
+    assertEquals(1, answered(() -> jcrDocumentFileStorage.getBreadcrumb(1L, "parentIdentifier", "link/child", SHAREE)).size());
+  }
+
+  /**
+   * The shortcut a listing is told to have been navigated through is sent by the
+   * client, and the breadcrumb of the folder it leads to puts it in place of the
+   * folder: one in the trash is not shown, but to a platform administrator.
+   */
+  @Test
+  public void getBreadcrumbDoesNotShowTheShortcutOfTheNavigationHistoryInTheTrashForAnyoneButAnAdministrator() throws Exception {
+    jcrDocumentFileStorage.clearSymlinksNavHistory();
+    try {
+      SessionImpl session = mockFolderListingSession(SHAREE);
+      openTheSameSessionFor(ADMINISTRATOR, session);
+      Node target = createFolderMock("target", Calendar.getInstance(), session);
+      Node child = createFolderMock("child", Calendar.getInstance(), session);
+      Node shortcut = createSymlinkMock("targetIdentifier", "link");
+      when(getNodeByIdentifier(session, "linkLinkIdentifier")).thenReturn(shortcut);
+      when(child.getParent()).thenReturn(target);
+      for (Node node : List.of(target, child, shortcut)) {
+        when(((ExtendedNode) node).getACL()).thenReturn(new AccessControlList());
+      }
+      when(identityManager.getIdentity("1")).thenReturn(mock(Identity.class));
+      mockFolderListingQueries(session, List.of(), List.of());
+      // the listing of the target, told to have been reached through the shortcut
+      DocumentFolderFilter filter = new DocumentFolderFilter("targetIdentifier", "", 1L, "linkLinkIdentifier");
+      filter.setSortField(DocumentSortField.NAME);
+      filter.setAscending(true);
+      answered(() -> jcrDocumentFileStorage.getFolderChildNodes(filter, SHAREE, 0, 10));
+      when(trashStorage.isInTrash(shortcut)).thenReturn(true);
+
+      assertEquals(List.of("childIdentifier", "targetIdentifier"),
+                   answered(() -> jcrDocumentFileStorage.getBreadcrumb(1L, "childIdentifier", "", SHAREE)).stream()
+                                                                                                         .map(item -> item.getId())
+                                                                                                         .toList());
+      assertEquals(List.of("childIdentifier", "linkLinkIdentifier"),
+                   answered(() -> jcrDocumentFileStorage.getBreadcrumb(1L, "childIdentifier", "", ADMINISTRATOR)).stream()
+                                                                                                                .map(item -> item.getId())
+                                                                                                                .toList());
+
+      when(trashStorage.isInTrash(shortcut)).thenReturn(false);
+      assertEquals(List.of("childIdentifier", "linkLinkIdentifier"),
+                   answered(() -> jcrDocumentFileStorage.getBreadcrumb(1L, "childIdentifier", "", SHAREE)).stream()
+                                                                                                         .map(item -> item.getId())
+                                                                                                         .toList());
+    } finally {
+      jcrDocumentFileStorage.clearSymlinksNavHistory();
+    }
+  }
+
+  /**
+   * A folder listing leaves out a shortcut to a file in the trash, as it leaves
+   * out one to a file that is gone, but for a platform administrator.
+   */
+  @Test
+  public void getFolderChildNodesLeavesOutAShortcutToATrashedFileForAnyoneButAnAdministrator() throws Exception {
+    SessionImpl session = mockFolderListingSession(SHAREE);
+    openTheSameSessionFor(ADMINISTRATOR, session);
+    Node trashed = createFileMock("trashedTarget", Calendar.getInstance(), session);
+    Node shortcut = createSymlinkMock("trashedTargetFileIdentifier", "S");
+    mockFolderListingQueries(session, List.of(shortcut), List.of(shortcut));
+    DocumentFolderFilter filter = new DocumentFolderFilter("12e2", "", 1L, "");
+    filter.setSortField(DocumentSortField.NAME);
+    filter.setAscending(true);
+    when(trashStorage.isInTrash(trashed)).thenReturn(true);
+
+    assertTrue(answered(() -> jcrDocumentFileStorage.getFolderChildNodes(filter, SHAREE, 0, 10)).isEmpty());
+    assertEquals(List.of("S.lnk"),
+                 answered(() -> jcrDocumentFileStorage.getFolderChildNodes(filter, ADMINISTRATOR, 0, 10)).stream()
+                                                                                                          .map(AbstractNode::getName)
+                                                                                                          .toList());
+
+    when(trashStorage.isInTrash(trashed)).thenReturn(false);
+    assertEquals(List.of("S.lnk"),
+                 answered(() -> jcrDocumentFileStorage.getFolderChildNodes(filter, SHAREE, 0, 10)).stream()
+                                                                                                    .map(AbstractNode::getName)
+                                                                                                    .toList());
+  }
+
+  /**
+   * The timeline of a folder reads the shortcuts it meets with a test that sends
+   * a target in the trash away, but for a platform administrator.
+   */
+  @Test
+  public void getFilesTimelineLeavesOutAShortcutToATrashedFileForAnyoneButAnAdministrator() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    openTheSameSessionFor(ADMINISTRATOR, session);
+    Node folder = createFolderMock("folder", Calendar.getInstance(), session);
+    when(folder.getSession()).thenReturn(session);
+    Node trashed = createFileMock("trashedTarget", Calendar.getInstance(), session);
+    WorkspaceImpl workspace = mock(WorkspaceImpl.class);
+    QueryManager queryManager = mock(QueryManager.class);
+    QueryImpl query = mock(QueryImpl.class);
+    QueryResult queryResult = mock(QueryResult.class);
+    when(session.getWorkspace()).thenReturn(workspace);
+    doReturn(queryManager).when(workspace).getQueryManager();
+    when(queryManager.createQuery(any(), eq(Query.SQL))).thenReturn(query);
+    when(query.execute()).thenReturn(queryResult);
+    when(identityManager.getIdentity("1")).thenReturn(mock(Identity.class));
+    List<java.util.function.Predicate<Node>> skippingTargets = new ArrayList<>();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toFileNodes(any(), any(), any(), any(), any(), anyBoolean(), any()))
+                      .thenAnswer(invocation -> {
+                        skippingTargets.add(invocation.getArgument(6));
+                        return new ArrayList<FileNode>();
+                      });
+    DocumentTimelineFilter timeline = new DocumentTimelineFilter();
+    timeline.setOwnerId(1L);
+    timeline.setParentFolderId("folderIdentifier");
+    when(trashStorage.isInTrash(trashed)).thenReturn(true);
+
+    jcrDocumentFileStorage.getFilesTimeline(timeline, SHAREE, 0, 10);
+    jcrDocumentFileStorage.getFilesTimeline(timeline, ADMINISTRATOR, 0, 10);
+    when(trashStorage.isInTrash(trashed)).thenReturn(false);
+    jcrDocumentFileStorage.getFilesTimeline(timeline, SHAREE, 0, 10);
+
+    assertEquals(3, skippingTargets.size());
+    assertNotNull(skippingTargets.get(0));
+    assertNotNull(skippingTargets.get(1));
+    assertNotNull(skippingTargets.get(2));
+    when(trashStorage.isInTrash(trashed)).thenReturn(true);
+    assertTrue("the target in the trash, for a user", skippingTargets.get(0).test(trashed));
+    assertFalse("the target in the trash, for a platform administrator", skippingTargets.get(1).test(trashed));
+    when(trashStorage.isInTrash(trashed)).thenReturn(false);
+    assertFalse("the target out of the trash", skippingTargets.get(2).test(trashed));
+  }
+
+  /**
+   * A shortcut met along the chain a shortcut leads through, one in the middle
+   * of the chain included, stops the resolution of the targets a timeline
+   * search follows as a missing one does, but for a platform administrator.
+   */
+  @Test
+  public void aTimelineSearchStopsAtAShortcutOfTheChainInTheTrashForAnyoneButAnAdministrator() throws Exception {
+    org.exoplatform.social.core.identity.model.Identity ownerIdentity =
+                                                                    mock(org.exoplatform.social.core.identity.model.Identity.class);
+    when(identityManager.getIdentity("1")).thenReturn(ownerIdentity);
+    String drivePath = "/Users/b___/bob/Private";
+    String filePath = "/Users/a___/alice/Private/Documents/TEST.docx";
+    Node driveRoot = mock(Node.class);
+    Session userSession = mock(Session.class);
+    when(driveRoot.getPath()).thenReturn(drivePath);
+    when(driveRoot.getSession()).thenReturn(userSession);
+    for (org.exoplatform.services.security.Identity user : List.of(SHAREE, ADMINISTRATOR)) {
+      SessionProvider sessionProvider = mock(SessionProvider.class);
+      JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, user)).thenReturn(sessionProvider);
+      JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService,
+                                                                         nodeHierarchyCreator,
+                                                                         user.getUserId(),
+                                                                         ownerIdentity,
+                                                                         sessionProvider))
+                        .thenReturn(driveRoot);
+    }
+    Workspace workspace = mock(Workspace.class);
+    QueryManager queryManager = mock(QueryManager.class);
+    when(userSession.getWorkspace()).thenReturn(workspace);
+    when(workspace.getName()).thenReturn("collaboration");
+    when(workspace.getQueryManager()).thenReturn(queryManager);
+
+    Node file = mock(Node.class);
+    when(file.isNodeType(NodeTypeConstants.NT_FILE)).thenReturn(true);
+    when(file.getPath()).thenReturn(filePath);
+    // two shortcuts lead to the file through a shortcut that is in the trash:
+    // one meets it at once, the other after a shortcut that is not
+    Node trashedLink = mockSymlinkTo(userSession, "fileId", file);
+    when(trashedLink.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "trashedLinkId")).thenReturn(trashedLink);
+    Node liveLink = mockSymlinkTo(userSession, "trashedLinkId", trashedLink);
+    when(liveLink.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(userSession, "liveLinkId")).thenReturn(liveLink);
+    Node linkToTrashedLink = mockSymlinkTo(userSession, "trashedLinkId", trashedLink);
+    Node linkToLiveLink = mockSymlinkTo(userSession, "liveLinkId", liveLink);
+    QueryImpl symlinksQuery = mock(QueryImpl.class);
+    QueryResult symlinksResult = mock(QueryResult.class);
+    when(queryManager.createQuery("SELECT * FROM exo:symlink WHERE jcr:path LIKE '" + drivePath + "/%'",
+                                  Query.SQL)).thenReturn(symlinksQuery);
+    when(symlinksQuery.execute()).thenReturn(symlinksResult);
+    when(symlinksResult.getNodes()).thenAnswer(invocation -> nodeIteratorOf(linkToTrashedLink, linkToLiveLink));
+    DocumentTimelineFilter filter = new DocumentTimelineFilter();
+    filter.setOwnerId(1L);
+    filter.setQuery("TEST");
+
+    when(trashStorage.isInTrash(trashedLink)).thenReturn(true);
+    jcrDocumentFileStorage.getFilesTimeline(filter, SHAREE, 0, 10);
+    verify(documentSearchServiceConnector).search(eq(SHAREE),
+                                                  eq("collaboration"),
+                                                  eq(List.of(drivePath)),
+                                                  eq(List.of()),
+                                                  eq(filter),
+                                                  eq(0),
+                                                  eq(10),
+                                                  nullable(String.class),
+                                                  nullable(String.class));
+
+    jcrDocumentFileStorage.getFilesTimeline(filter, ADMINISTRATOR, 0, 10);
+    verify(documentSearchServiceConnector).search(eq(ADMINISTRATOR),
+                                                  eq("collaboration"),
+                                                  eq(List.of(drivePath)),
+                                                  eq(List.of(filePath)),
+                                                  eq(filter),
+                                                  eq(0),
+                                                  eq(10),
+                                                  nullable(String.class),
+                                                  nullable(String.class));
+
+    when(trashStorage.isInTrash(trashedLink)).thenReturn(false);
+    jcrDocumentFileStorage.getFilesTimeline(filter, SHAREE, 0, 10);
+    verify(documentSearchServiceConnector).search(eq(SHAREE),
+                                                  eq("collaboration"),
+                                                  eq(List.of(drivePath)),
+                                                  eq(List.of(filePath)),
+                                                  eq(filter),
+                                                  eq(0),
+                                                  eq(10),
+                                                  nullable(String.class),
+                                                  nullable(String.class));
   }
 }

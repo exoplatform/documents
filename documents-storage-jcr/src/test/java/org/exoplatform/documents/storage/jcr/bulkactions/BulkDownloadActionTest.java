@@ -362,6 +362,7 @@ class BulkDownloadActionTest {
                                                   anyString(),
                                                   anyString(),
                                                   any(Node.class),
+                                                  any(),
                                                   any(DownloadBudget.class)))
           .thenThrow(new IOException("cannot copy the document"));
       thread.processAction();
@@ -396,6 +397,7 @@ class BulkDownloadActionTest {
                                                   anyString(),
                                                   anyString(),
                                                   any(Node.class),
+                                                  any(),
                                                   any(DownloadBudget.class)))
           .thenThrow(new IOException("cannot copy the document"));
       newThread(replaced, List.of(item), listener).processAction();
@@ -479,6 +481,7 @@ class BulkDownloadActionTest {
                                                   anyString(),
                                                   anyString(),
                                                   any(Node.class),
+                                                  any(),
                                                   any(DownloadBudget.class)))
           .thenAnswer(invocation -> {
             download.setStatus(ActionStatus.CANCELED.name());
@@ -510,6 +513,7 @@ class BulkDownloadActionTest {
                                                   anyString(),
                                                   anyString(),
                                                   any(Node.class),
+                                                  any(),
                                                   any(DownloadBudget.class)))
           .thenAnswer(invocation -> {
             Path folder = Path.of((String) invocation.getArgument(3));
@@ -550,9 +554,10 @@ class BulkDownloadActionTest {
                                                                  anyString(),
                                                                  anyString(),
                                                                  any(Node.class),
+                                                                 any(),
                                                                  any(DownloadBudget.class)))
           .thenAnswer(invocation -> {
-            budgets.add(invocation.getArgument(5));
+            budgets.add(invocation.getArgument(6));
             return null;
           });
       util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
@@ -560,9 +565,10 @@ class BulkDownloadActionTest {
                                                   anyString(),
                                                   anyString(),
                                                   any(Node.class),
+                                                  any(),
                                                   any(DownloadBudget.class)))
           .thenAnswer(invocation -> {
-            budgets.add(invocation.getArgument(5));
+            budgets.add(invocation.getArgument(6));
             return null;
           });
       thread.processAction();
@@ -589,6 +595,7 @@ class BulkDownloadActionTest {
                                                                  anyString(),
                                                                  anyString(),
                                                                  any(Node.class),
+                                                                 any(),
                                                                  any(DownloadBudget.class)))
           .thenThrow(refusal);
       util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
@@ -596,6 +603,7 @@ class BulkDownloadActionTest {
                                                   anyString(),
                                                   anyString(),
                                                   any(Node.class),
+                                                  any(),
                                                   any(DownloadBudget.class)))
           .thenThrow(refusal);
       thread.processAction();

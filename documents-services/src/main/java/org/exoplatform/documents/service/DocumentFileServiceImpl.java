@@ -494,8 +494,20 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   }
 
   @Override
+  @Deprecated(since = "7.3.x")
   public String getNewName(long ownerId, String folderId, String folderPath, String name) throws IllegalAccessException, ObjectAlreadyExistsException, ObjectNotFoundException {
     return documentFileStorage.getNewName(ownerId, folderId, folderPath, name);
+  }
+
+  @Override
+  public String getNewName(long ownerId,
+                           String folderId,
+                           String folderPath,
+                           String name,
+                           long authenticatedUserId) throws IllegalAccessException,
+                                                     ObjectAlreadyExistsException,
+                                                     ObjectNotFoundException {
+    return documentFileStorage.getNewName(ownerId, folderId, folderPath, name, getAclUserIdentity(authenticatedUserId));
   }
 
   @Override
@@ -529,7 +541,7 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   @Override
   public void downloadDocuments(int actionId,
                                 List<AbstractNode> documents,
-                                long authenticatedUserId) throws IllegalAccessException {
+                                long authenticatedUserId) throws IllegalAccessException, ObjectNotFoundException {
     documentFileStorage.downloadDocuments(actionId, documents, getAclUserIdentity(authenticatedUserId), authenticatedUserId);
   }
 
@@ -548,7 +560,7 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     if (nodePermissionEntity.getToUnShare() != null) {
       nodePermissionEntity.getToUnShare().keySet().forEach(destId -> {
         try {
-          unShareDocument(documentId, destId);
+          documentFileStorage.unShareDocument(documentId, destId, getAclUserIdentity(authenticatedUserId));
         } catch (Exception e) {
           throw new IllegalStateException("Error when unsharing the document " + documentId + "with identity " + destId, e);
         }
