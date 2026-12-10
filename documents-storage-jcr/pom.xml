@@ -77,6 +77,12 @@
       <type>test-jar</type>
       <scope>test</scope>
     </dependency>
+    <!-- Runs the search request against a real engine (*IT, run-its profile) -->
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>testcontainers-elasticsearch</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
   <build>
     <finalName>documents-storage-jcr</finalName>
