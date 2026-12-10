@@ -950,7 +950,15 @@ export default {
       localStorage.setItem(`bulkDownloadSourceName${actionId}`, eXo?.env?.portal?.spaceDisplayName || 'My Drive');
       return this.$documentFileService
         .bulkDownloadDocument(actionId,this.selectedDocuments)
-        .catch(e => console.error(e));
+        .catch(e => {
+          console.error(e);
+          this.setMultiActionLoading(false);
+          this.$root.$emit('close-download-drawer');
+          this.$root.$emit('show-alert', {
+            type: 'error',
+            message: this.$t('documents.alert.error.label.bulkDownload')
+          });
+        });
     },
     bulkEditCategories(){
       this.setMultiActionLoading(true, 'categories');

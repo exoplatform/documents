@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage.jcr;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -53,6 +54,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
@@ -68,6 +71,7 @@ import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.IdentityRegistry;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.manager.ActivityManager;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.spi.SpaceService;
@@ -130,6 +134,9 @@ class ShareDocumentShortcutPermissionsTest {
 
   @Mock
   private DocumentSearchServiceConnector                      documentSearchServiceConnector;
+
+  @Mock
+  private TrashStorage                                        trashStorage;
 
   @Mock
   private ManageableRepository                                repository;
@@ -203,7 +210,7 @@ class ShareDocumentShortcutPermissionsTest {
                                          activityManager,
                                          bulkStorageActionService,
                                          documentService,
-                                         null);
+                                         trashStorage);
   }
 
   @AfterEach
@@ -353,6 +360,47 @@ class ShareDocumentShortcutPermissionsTest {
     assertArrayEquals(READ, permissions.get(SPACE_MEMBERS));
     assertArrayEquals(PermissionType.ALL, permissions.get("john"));
     verify(sharedForUser, never()).addNode(anyString(), anyString());
+  }
+
+  /**
+   * The share with a notification of a document in the trash, to a space whose
+   * shortcut of the document holds other entries: a platform administrator
+   * aligns the shortcut and the notification goes out once, the document being
+   * resolved for the sharer; anyone else is refused as for a missing document,
+   * and nothing is written or sent. Mutant: the sharer left out of the
+   * notification, which then answers a document in the trash as missing to
+   * everyone.
+   *
+   * @throws Exception never
+   */
+  @Test
+  void aShareOfATrashedDocumentWithANotificationAlignsTheShortcutForAnAdministratorOnly() throws Exception {
+    spaceRecipient();
+    ExtendedNode document = document("doc",
+                                     acl(grant(SPACE_MEMBERS, READ), grant("john", PermissionType.ALL), grant("any", READ)));
+    shortcutList = Map.of(SPACE_MEMBERS,
+                          READ,
+                          "john",
+                          new String[] { "read", "read", "add_node", "set_property", "remove" },
+                          "any",
+                          new String[] { "read", "read", "add_node", "set_property", "remove", "read" });
+    shortcutTarget = "doc-uuid";
+    when(trashStorage.isInTrash(document)).thenReturn(true);
+
+    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                                                 () -> storage.shareDocument("doc", 5L, aclIdentity, true));
+    assertInstanceOf(ObjectNotFoundException.class, refusal.getCause());
+    verify(systemShortcut, never()).setPermissions(any());
+    verify(listenerService, never()).broadcast(eq("share_document_event"), any(), any());
+
+    when(aclIdentity.isMemberOf(any(MembershipEntry.class))).thenReturn(true);
+    assertDoesNotThrow(() -> storage.shareDocument("doc", 5L, aclIdentity, true),
+                       "a platform administrator shares and notifies a document in the trash");
+
+    verify(systemShortcut, times(1)).setPermissions(any());
+    assertArrayEquals(PermissionType.ALL, writtenList().get("john"));
+    assertArrayEquals(READ, writtenList().get("any"));
+    verify(listenerService, times(1)).broadcast("share_document_event", recipient, document);
   }
 
   /**

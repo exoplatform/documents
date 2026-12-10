@@ -175,6 +175,25 @@ public class JCRDocumentsUtil {
                                            Session session,
                                            SpaceService spaceService,
                                            boolean includeHiddenFiles) throws RepositoryException {
+    return toFileNodes(identityManager, nodeIterator, aclIdentity, session, spaceService, includeHiddenFiles, null);
+  }
+
+  /**
+   * Same as
+   * {@link #toFileNodes(IdentityManager, NodeIterator, Identity, Session, SpaceService, boolean)},
+   * leaving out the shortcuts whose target satisfies {@code skipTarget}, those
+   * met inside the folders the shortcuts lead to included.
+   *
+   * @param skipTarget tests the target of a shortcut, a target it accepts is
+   *          neither listed nor entered; null skips none
+   */
+  public static List<FileNode> toFileNodes(IdentityManager identityManager,
+                                           NodeIterator nodeIterator,
+                                           Identity aclIdentity,
+                                           Session session,
+                                           SpaceService spaceService,
+                                           boolean includeHiddenFiles,
+                                           Predicate<Node> skipTarget) throws RepositoryException {
     List<FileNode> fileNodes = new ArrayList<>();
     JCRDeleteFileStorage jCRDeleteFileStorage =  CommonsUtils.getService(JCRDeleteFileStorage.class);
     Map<String, String> documetsToDelete = jCRDeleteFileStorage.getDocumentsToDelete();
@@ -189,7 +208,7 @@ public class JCRDocumentsUtil {
         if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
           sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
           sourceNode = getNodeByIdentifier(session, sourceID);
-          if (sourceNode == null) {
+          if (sourceNode == null || (skipTarget != null && skipTarget.test(sourceNode))) {
             continue;
           }
           if (sourceNode.isNodeType(NodeTypeConstants.NT_FOLDER) || sourceNode.isNodeType(NodeTypeConstants.NT_UNSTRUCTURED)) {
@@ -197,7 +216,13 @@ public class JCRDocumentsUtil {
             if(node.getPath().contains(sourceNode.getPath())) {
               continue;
             }
-            List<FileNode> files = toFileNodes(identityManager, sourceNode.getNodes(), aclIdentity, session, spaceService, includeHiddenFiles);
+            List<FileNode> files = toFileNodes(identityManager,
+                                               sourceNode.getNodes(),
+                                               aclIdentity,
+                                               session,
+                                               spaceService,
+                                               includeHiddenFiles,
+                                               skipTarget);
             if (!files.isEmpty()) {
               fileNodes.addAll(files);
             }
@@ -313,6 +338,25 @@ public class JCRDocumentsUtil {
                                                      Identity aclIdentity,
                                                      SpaceService spaceService,
                                                      boolean includeHiddenFiles) {
+    return toNodesInRowOrder(identityManager, session, nodeIterator, aclIdentity, spaceService, includeHiddenFiles, null);
+  }
+
+  /**
+   * Same as
+   * {@link #toNodesInRowOrder(IdentityManager, Session, NodeIterator, Identity, SpaceService, boolean)},
+   * leaving out the shortcuts whose target satisfies {@code skipTarget}, as it
+   * leaves out one whose target is gone.
+   *
+   * @param skipTarget tests the target of a shortcut, a target it accepts is not
+   *          listed; null skips none
+   */
+  public static List<AbstractNode> toNodesInRowOrder(IdentityManager identityManager,
+                                                     Session session,
+                                                     NodeIterator nodeIterator,
+                                                     Identity aclIdentity,
+                                                     SpaceService spaceService,
+                                                     boolean includeHiddenFiles,
+                                                     Predicate<Node> skipTarget) {
     List<AbstractNode> fileNodes = new ArrayList<>();
     while (nodeIterator.hasNext()) {
       Node node = nodeIterator.nextNode();
@@ -322,7 +366,7 @@ public class JCRDocumentsUtil {
         if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
           sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
           sourceNode = getNodeByIdentifier(session, sourceID);
-          if (sourceNode == null) {
+          if (sourceNode == null || (skipTarget != null && skipTarget.test(sourceNode))) {
             continue;
           }
         }
@@ -1403,10 +1447,29 @@ public class JCRDocumentsUtil {
                                  String tempFolderPath,
                                  Node parentNode,
                                  DownloadBudget budget) throws RepositoryException, IOException {
+    createFile(node, symlinkPath, sourcePath, tempFolderPath, parentNode, null, budget);
+  }
+
+  /**
+   * Same as {@link #createFile(Node, String, String, String, Node, DownloadBudget)},
+   * leaving out the shortcuts whose target satisfies {@code skipTarget}.
+   *
+   * @param skipTarget tests the target of a shortcut, a target it accepts is not
+   *          copied; null skips none
+   * @param budget what the download may still visit and copy
+   * @throws DownloadTooLargeException when the download passes the budget
+   */
+  public static void createFile(Node node,
+                                 String symlinkPath,
+                                 String sourcePath,
+                                 String tempFolderPath,
+                                 Node parentNode,
+                                 Predicate<Node> skipTarget,
+                                 DownloadBudget budget) throws RepositoryException, IOException {
     if (node == null) {
       return;
     }
-    createFile(node, symlinkPath, sourcePath, tempFolderPath, getPathWithTitles(parentNode), budget);
+    createFile(node, symlinkPath, sourcePath, tempFolderPath, getPathWithTitles(parentNode), skipTarget, budget);
   }
 
   private static void createFile(Node node,
@@ -1414,6 +1477,7 @@ public class JCRDocumentsUtil {
                                  String sourcePath,
                                  String tempFolderPath,
                                  String parentPath,
+                                 Predicate<Node> skipTarget,
                                  DownloadBudget budget) throws RepositoryException, IOException {
     if (node == null) {
       return;
@@ -1423,10 +1487,13 @@ public class JCRDocumentsUtil {
       String sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
       Node sourceNode = getNodeByIdentifier(node.getSession(), sourceID);
       String shortcutPath = getDownloadPath(node, symlinkPath, sourcePath);
-      if (sourceNode != null && toTempFolderPath(tempFolderPath, getRelativePath(node, symlinkPath, sourcePath, parentPath)) == null) {
+      if (sourceNode == null || (skipTarget != null && skipTarget.test(sourceNode))) {
+        return;
+      }
+      if (toTempFolderPath(tempFolderPath, getRelativePath(node, symlinkPath, sourcePath, parentPath)) == null) {
         LOG.warn("Shortcut {} left out of the download: its path is not a path in the download folder", node.getPath());
-      } else if (sourceNode != null) {
-        createFile(sourceNode, shortcutPath, getPathWithTitles(sourceNode), tempFolderPath, parentPath, budget);
+      } else {
+        createFile(sourceNode, shortcutPath, getPathWithTitles(sourceNode), tempFolderPath, parentPath, skipTarget, budget);
       }
       return;
     }
@@ -1498,6 +1565,25 @@ public class JCRDocumentsUtil {
                                                String tempFolderPath,
                                                Node parentNode,
                                                DownloadBudget budget) throws Exception {
+    createTempFilesAndFolders(node, symlinkPath, sourcePath, tempFolderPath, parentNode, null, budget);
+  }
+
+  /**
+   * Same as {@link #createTempFilesAndFolders(Node, String, String, String, Node, DownloadBudget)},
+   * leaving out the shortcuts whose target satisfies {@code skipTarget}.
+   *
+   * @param skipTarget tests the target of a shortcut met in the walk, a target
+   *          it accepts is not copied; null skips none
+   * @param budget what the download may still visit and copy
+   * @throws DownloadTooLargeException when the download passes the budget
+   */
+  public static void createTempFilesAndFolders(Node node,
+                                               String symlinkPath,
+                                               String sourcePath,
+                                               String tempFolderPath,
+                                               Node parentNode,
+                                               Predicate<Node> skipTarget,
+                                               DownloadBudget budget) throws Exception {
     if (node == null) {
       return;
     }
@@ -1506,7 +1592,7 @@ public class JCRDocumentsUtil {
                               sourcePath,
                               tempFolderPath,
                               getPathWithTitles(parentNode),
-                              null,
+                              skipTarget,
                               budget);
   }
 

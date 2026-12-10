@@ -40,6 +40,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
@@ -104,7 +105,7 @@ class ShareDocumentToSpaceRepositoryTest {
                                          null,
                                          null,
                                          null,
-                                         null);
+                                         mock(TrashStorage.class));
   }
 
   @AfterAll
