@@ -757,6 +757,63 @@ public class JCRDocumentFileStorageTest {
   }
 
   /**
+   * A folder stored as {@code %25}, copied into another folder, keeps that node
+   * name.
+   * Mutant: the node name of the copy not given through
+   * {@code NodeNameUtil#appNodeName}.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void copyOfAFolderIntoAnotherFolderKeepsTheNodeNameTheAppGaveIt() throws Exception {
+    Session systemSession = mock(Session.class);
+    NodeImpl sourceNode = mock(NodeImpl.class);
+    NodeImpl sourceParent = mock(NodeImpl.class);
+    NodeImpl destinationNode = mock(NodeImpl.class);
+    NodeImpl copyNode = mock(NodeImpl.class);
+    Property property = mock(Property.class);
+    NodeType nodeType = mock(NodeType.class);
+    NodeIterator noChildren = mock(NodeIterator.class);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    org.exoplatform.services.security.Identity userID = new org.exoplatform.services.security.Identity("username");
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = mock(RepositoryEntry.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryEntry.getDefaultWorkspaceName()).thenReturn("collaboration");
+    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, userID))
+                      .thenReturn(sessionProvider);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "1")).thenReturn(sourceNode);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "2")).thenReturn(destinationNode);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNewIndexedName(anyString(), anyString())).thenCallRealMethod();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(any(Node.class))).thenCallRealMethod();
+
+    when(sourceNode.getName()).thenReturn("%25");
+    when(sourceNode.hasProperty(NodeTypeConstants.EXO_TITLE)).thenReturn(true);
+    when(sourceNode.getProperty(NodeTypeConstants.EXO_TITLE)).thenReturn(property);
+    when(property.getString()).thenReturn("%");
+    when(sourceNode.getPrimaryNodeType()).thenReturn(nodeType);
+    when(nodeType.getName()).thenReturn(NodeTypeConstants.NT_FOLDER);
+    when(sourceNode.isNodeType(NodeTypeConstants.NT_FOLDER)).thenReturn(true);
+    when(sourceNode.getNodes()).thenReturn(noChildren);
+    when(sourceNode.getParent()).thenReturn(sourceParent);
+    when(sourceParent.getIdentifier()).thenReturn("10");
+    when(destinationNode.getIdentifier()).thenReturn("2");
+    when(sourceNode.getPath()).thenReturn("/Groups/spaces/legal/Documents/%25");
+    when(sourceParent.getPath()).thenReturn("/Groups/spaces/legal/Documents");
+    when(destinationNode.getPath()).thenReturn("/Groups/spaces/legal/Documents/Archive");
+    when(destinationNode.addNode(anyString(), anyString())).thenReturn(copyNode);
+
+    jcrDocumentFileStorage.copyDocument("1", "2", userID);
+
+    ArgumentCaptor<String> copyName = ArgumentCaptor.forClass(String.class);
+    verify(destinationNode).addNode(copyName.capture(), eq(NodeTypeConstants.NT_FOLDER));
+    Assert.assertEquals("%25", copyName.getValue());
+    verify(copyNode).setProperty(NodeTypeConstants.EXO_TITLE, "%");
+  }
+
+  /**
    * A prefixed duplicate of a folder prefixes the folder only: its children
    * are copied under their own names into the new folder.
    * Mutant: the prefix applied to every copied node, not only to the

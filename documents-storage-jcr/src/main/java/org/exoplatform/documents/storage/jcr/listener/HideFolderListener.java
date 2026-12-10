@@ -22,6 +22,7 @@ import javax.jcr.RepositoryException;
 import javax.jcr.query.Query;
 import javax.jcr.query.QueryResult;
 
+import org.exoplatform.documents.storage.jcr.util.JCRSQLUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.listener.Event;
 import org.exoplatform.services.listener.Listener;
@@ -61,12 +62,13 @@ public class HideFolderListener extends Listener<Node, Boolean> {
   }
 
   private String getFolderDocumentsQuery(String folderPath) {
+    String escapedFolderPath = JCRSQLUtil.escapePath(folderPath);
     return new StringBuilder().append("SELECT * FROM nt:base")
                               .append(" WHERE jcr:path LIKE '")
-                              .append(folderPath)
+                              .append(escapedFolderPath)
                               .append("/%'")
                               .append(" AND NOT jcr:path LIKE '")
-                              .append(folderPath)
+                              .append(escapedFolderPath)
                               .append("/%/%' ")
                               .toString();
   }

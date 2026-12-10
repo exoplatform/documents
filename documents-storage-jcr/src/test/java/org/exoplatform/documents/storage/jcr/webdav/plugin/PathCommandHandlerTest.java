@@ -394,6 +394,52 @@ public class PathCommandHandlerTest {
     assertEquals("a%3Ab (1)", handler.allocateTechnicalName(session, USER_BASE_JCR_PATH, "a:b"));
   }
 
+  /**
+   * A visible name that is {@code %} alone is stored as {@code %25}, as folder
+   * creation does.
+   */
+  @Test
+  public void testToTechnicalNameIsTheNodeNameTheAppGives() {
+    assertEquals("%25", handler.toTechnicalName("%"));
+    assertEquals("100%", handler.toTechnicalName("100%"));
+    assertEquals("%%", handler.toTechnicalName("%%"));
+    assertEquals("% (1)", handler.toTechnicalName("% (1)"));
+  }
+
+  @Test
+  @SneakyThrows
+  public void testAllocateTechnicalNameAddsTheCounterWhenTheAppsNodeNameIsTaken() {
+    when(session.itemExists(USER_BASE_JCR_PATH + "/%25")).thenReturn(true);
+
+    assertEquals("% (1)", handler.allocateTechnicalName(session, USER_BASE_JCR_PATH, "%"));
+  }
+
+  /**
+   * A client path is read back as the visible name the mapping holds, and
+   * resolves to the node stored under {@code %25}.
+   */
+  @Test
+  @SneakyThrows
+  public void testResolveToJcrPathFindsTheNodeStoredUnderTheAppsNodeNameByItsVisibleName() {
+    mockUserIdentity(123L);
+    when(webDavPathMappingStorage.findJcrPath(USER_BASE_JCR_PATH, "%")).thenReturn(USER_BASE_JCR_PATH + "/%25");
+
+    assertEquals(USER_BASE_JCR_PATH + "/%25", handler.resolveToJcrPath(session, "/John Doe (123)/%25"));
+  }
+
+  /**
+   * Without a mapping or a title, the visible name of a node stored as
+   * {@code %25} is the name it was given, {@code %}.
+   */
+  @Test
+  @SneakyThrows
+  public void testGetVisibleNameOfANodeStoredUnderTheAppsNodeName() {
+    when(node.getName()).thenReturn("%25");
+    when(webDavPathMappingStorage.findByJcrPath(JCR_PATH)).thenReturn(Optional.empty());
+
+    assertEquals("%", handler.getVisibleName(node));
+  }
+
   @Test(expected = WebDavException.class)
   @SneakyThrows
   public void testResolveToJcrPathNotFoundWhenNoMappingAndNoLegacyPath() {

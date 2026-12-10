@@ -52,6 +52,7 @@ import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.jcr.model.DownloadBudget;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.documents.storage.jcr.util.NodeNameUtil;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.ext.utils.VersionHistoryUtils;
@@ -808,7 +809,7 @@ public class ActionThread implements Runnable {
           for (String folderName : folderPath.split("/")) {
             if (StringUtils.isNotEmpty(folderName)) {
               String name = Text.escapeIllegalJcrChars(JCRDocumentsUtil.cleanName(folderName));
-              name = URLDecoder.decode(name, StandardCharsets.UTF_8);
+              name = NodeNameUtil.appNodeName(URLDecoder.decode(name, StandardCharsets.UTF_8));
               if (folderNode.hasNode(name)) {
                 String existingFolderId = folderNode.getNode(name).getUUID();
                 if (actionData.getConflict().equals("duplicate")) {
@@ -863,7 +864,7 @@ public class ActionThread implements Runnable {
         }
         String title = file.getName();
         String name = Text.escapeIllegalJcrChars(JCRDocumentsUtil.cleanName(title.toLowerCase()));
-        name = URLDecoder.decode(name, StandardCharsets.UTF_8);
+        name = NodeNameUtil.appNodeName(URLDecoder.decode(name, StandardCharsets.UTF_8));
         if (!folderNode.hasNode(name)) {
           createFile(folderNode, file, name, title);
           actionData.addCreatedFile(filePath.replace(tempFolderPath, ""));

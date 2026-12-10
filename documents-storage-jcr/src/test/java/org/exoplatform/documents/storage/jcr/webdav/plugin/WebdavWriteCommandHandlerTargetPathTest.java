@@ -28,8 +28,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -296,6 +298,81 @@ public class WebdavWriteCommandHandlerTargetPathTest {
     verify(nodes.get(DRIVE_ROOT_JCR_PATH)).addNode("a%3Ab", "nt:file");
     verify(created).setProperty("exo:title", "a:b");
     assertMappingSaved("a:b", DRIVE_ROOT_JCR_PATH + "/a%3Ab");
+  }
+
+  /**
+   * A folder created over WebDAV under the name {@code %} is stored as
+   * {@code %25}, as folder creation does, and keeps the name as its visible
+   * name.
+   */
+  @Test
+  public void testCreateFolderStoresTheNodeNameTheAppGives() throws Exception {
+    NodeImpl created = node(DRIVE_ROOT_JCR_PATH + "/%25", "created");
+    nodes.remove(DRIVE_ROOT_JCR_PATH + "/%25");
+    List<String> addedNames = new ArrayList<>();
+    when(nodes.get(DRIVE_ROOT_JCR_PATH).addNode(anyString(), eq("nt:folder"))).thenAnswer(invocation -> {
+      addedNames.add(invocation.getArgument(0));
+      return created;
+    });
+
+    handler.createFolder(session, DRIVE + "/%25", null);
+
+    assertEquals(List.of("%25"), addedNames);
+    verify(created).setProperty("exo:title", "%");
+    assertMappingSaved("%", DRIVE_ROOT_JCR_PATH + "/%25");
+  }
+
+  /**
+   * The document counterpart of {@link #testCreateFolderStoresTheNodeNameTheAppGives()}.
+   */
+  @Test
+  public void testSaveFileStoresTheNodeNameTheAppGives() throws Exception {
+    NodeImpl created = node(DRIVE_ROOT_JCR_PATH + "/%25", "created");
+    nodes.remove(DRIVE_ROOT_JCR_PATH + "/%25");
+    List<String> addedNames = new ArrayList<>();
+    when(nodes.get(DRIVE_ROOT_JCR_PATH).addNode(anyString(), eq("nt:file"))).thenAnswer(invocation -> {
+      addedNames.add(invocation.getArgument(0));
+      return created;
+    });
+    Node content = mock(Node.class);
+    when(created.addNode("jcr:content", "nt:resource")).thenReturn(content);
+    when(created.getNode("jcr:content")).thenReturn(content);
+
+    handler.saveFile(session, DRIVE + "/%25", "text/plain", null, new java.io.ByteArrayInputStream(new byte[] { 1 }));
+
+    assertEquals(List.of("%25"), addedNames);
+    verify(created).setProperty("exo:title", "%");
+    assertMappingSaved("%", DRIVE_ROOT_JCR_PATH + "/%25");
+  }
+
+  /**
+   * The move counterpart of {@link #testCreateFolderStoresTheNodeNameTheAppGives()}.
+   */
+  @Test
+  public void testMoveStoresTheNodeNameTheAppGives() throws Exception {
+    doAnswer(invocation -> arrive(invocation.getArgument(1))).when(session).move(anyString(), anyString());
+
+    handler.move(session, DRIVE + "/S", DRIVE + "/%25", false);
+
+    ArgumentCaptor<String> target = ArgumentCaptor.forClass(String.class);
+    verify(session).move(eq(SOURCE_JCR_PATH), target.capture());
+    assertEquals(DRIVE_ROOT_JCR_PATH + "/%25", target.getValue());
+    assertMappingSaved("%", DRIVE_ROOT_JCR_PATH + "/%25");
+  }
+
+  /**
+   * The copy counterpart of {@link #testCreateFolderStoresTheNodeNameTheAppGives()}.
+   */
+  @Test
+  public void testCopyStoresTheNodeNameTheAppGives() throws Exception {
+    doAnswer(invocation -> arrive(invocation.getArgument(1))).when(workspace).copy(anyString(), anyString());
+
+    handler.copy(session, DRIVE + "/S", DRIVE + "/%25", false, false);
+
+    ArgumentCaptor<String> target = ArgumentCaptor.forClass(String.class);
+    verify(workspace).copy(eq(SOURCE_JCR_PATH), target.capture());
+    assertEquals(DRIVE_ROOT_JCR_PATH + "/%25", target.getValue());
+    assertMappingSaved("%", DRIVE_ROOT_JCR_PATH + "/%25");
   }
 
   /**

@@ -231,8 +231,12 @@ public class TrashStorageImpl implements TrashStorage {
    */
   public List<Node> getAllNodeInTrashByUser(SessionProvider sessionProvider,
                                             String userName) throws RepositoryException {
+    String home = trashHome.endsWith("/") ? trashHome.substring(0, trashHome.length() - 1) : trashHome;
     StringBuilder query = new StringBuilder(
-        "SELECT * FROM nt:base WHERE exo:restorePath IS NOT NULL AND exo:lastModifier='").append(userName).append("'");
+        "SELECT * FROM nt:base WHERE exo:restorePath IS NOT NULL AND jcr:path LIKE '").append(home.replace("'", "''"))
+                                                                                       .append("/%' AND exo:lastModifier='")
+                                                                                       .append(userName.replace("'", "''"))
+                                                                                       .append("'");
     return selectNodesByQuery(sessionProvider, query.toString(), Query.SQL);
   }
 
@@ -264,6 +268,24 @@ public class TrashStorageImpl implements TrashStorage {
 
   public boolean isInTrash(Node node) throws RepositoryException {
     return node.getPath().startsWith(this.trashHome) && !node.getPath().equals(this.trashHome);
+  }
+
+  /**
+   * @return the path of the trash home node, as this storage is configured with
+   *         it: the {@code trashHomeNodePath} parameter, or the File Explorer
+   *         portlet's preference when it differs
+   */
+  public String getTrashHome() {
+    return trashHome;
+  }
+
+  /**
+   * @return the workspace of the trash home node, as this storage is configured
+   *         with it: the {@code trashWorkspace} parameter, or the File Explorer
+   *         portlet's preference when it differs
+   */
+  public String getTrashWorkspace() {
+    return trashWorkspace;
   }
 
   /**
