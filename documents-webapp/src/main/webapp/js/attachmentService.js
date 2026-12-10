@@ -78,7 +78,13 @@ export function createFolder(currentDrive, workspace, parentPath, newFolderName,
   }
   const params = new URLSearchParams(formData).toString();
 
-  return fetch(`/portal/rest/managedocument/createFolder?${params}`, {})
+  return fetch(`/portal/rest/managedocument/createFolder?${params}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json'
+    }
+  })
     .then(response => {
       if (response.ok) {
         return response.text();
@@ -125,8 +131,11 @@ export function deleteFolderOrFile(currentDrive, workspace, itemPath) {
 
 export function renameFolder(pathFolder, newTitle) {
   return fetch(`/portal/rest/contents/rename/rename?oldPath=${pathFolder}&newTitle=${newTitle}`, {
+    method: 'POST',
     credentials: 'include',
-    method: 'GET',
+    headers: {
+      'Content-Type': 'application/json'
+    }
   }).then((resp) => {
     if (resp && resp.ok) {
       return resp.ok;
