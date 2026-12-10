@@ -16,6 +16,7 @@
  */
 package org.exoplatform.documents.webdav.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
@@ -26,16 +27,22 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Field;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 import org.exoplatform.documents.webdav.model.WebDavException;
 import org.exoplatform.documents.webdav.plugin.WebDavHttpMethodPlugin;
 import org.exoplatform.documents.webdav.plugin.impl.WebDavErrorHandler;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
@@ -63,11 +70,18 @@ public class WebDavHttpMethodDispatcherTest {
   @Mock
   private HttpServletResponse         response;
 
+  private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+
+  private Logger                      logger;
+
   private WebDavHttpMethodDispatcher  dispatcher;
 
   @BeforeEach
   @SuppressWarnings("unchecked")
   public void setUp() throws Exception {
+    logger = (Logger) LoggerFactory.getLogger(WebDavHttpMethodDispatcher.class);
+    appender.start();
+    logger.addAppender(appender);
     dispatcher = new WebDavHttpMethodDispatcher();
     setField("handlers", List.of(moveHandler));
     setField("errorHandler", errorHandler);
@@ -76,6 +90,12 @@ public class WebDavHttpMethodDispatcherTest {
     dispatcher.init();
     lenient().when(request.getMethod()).thenReturn("MOVE");
     lenient().when(request.getRequestURI()).thenReturn("/webdav/drives/d/space%20%2825%29/sample.docx");
+  }
+
+  @AfterEach
+  public void tearDown() {
+    logger.detachAppender(appender);
+    appender.stop();
   }
 
   /**
@@ -143,6 +163,41 @@ public class WebDavHttpMethodDispatcherTest {
     dispatcher.handle(request, response);
 
     verify(response).sendError(409, "conflict");
+  }
+
+  /**
+   * A request refused because another user holds the document's lock is an
+   * expected refusal, answered 423 without a warning, as a 403 or a 404 is.
+   */
+  @Test
+  public void testLockRefusalIsAnsweredWithoutAWarning() throws Exception {
+    whenHandlerThrows(new WebDavException(423, "locked"));
+
+    dispatcher.handle(request, response);
+
+    verify(response).sendError(423, "locked");
+    assertEquals(List.of(), warnings());
+  }
+
+  /**
+   * Any other status the WebDAV code chose is reported, as a request the server
+   * could not take.
+   */
+  @Test
+  public void testConflictIsLoggedAsAWarning() throws Exception {
+    whenHandlerThrows(new WebDavException(409, "conflict"));
+
+    dispatcher.handle(request, response);
+
+    verify(response).sendError(409, "conflict");
+    assertEquals(1, warnings().size());
+  }
+
+  private List<String> warnings() {
+    return appender.list.stream()
+                        .filter(event -> event.getLevel().isGreaterOrEqual(Level.WARN))
+                        .map(ILoggingEvent::getFormattedMessage)
+                        .toList();
   }
 
   private void whenHandlerThrows(Throwable throwable) throws WebDavException {
