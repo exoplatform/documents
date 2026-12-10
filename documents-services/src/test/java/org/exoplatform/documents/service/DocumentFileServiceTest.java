@@ -493,6 +493,44 @@ public class DocumentFileServiceTest {
 
   }
 
+  /**
+   * The shares a permission update stops are stopped on behalf of the user who
+   * updates it, never through the call that carries no user.
+   */
+  @Test
+  public void updatePermissionsStopsTheSharesOnBehalfOfTheAuthenticatedUser() throws Exception {
+    NodePermission nodePermission = new NodePermission();
+    nodePermission.setToShare(new HashMap<>());
+    Map<Long, String> toUnShare = new HashMap<>();
+    toUnShare.put(2L, "read");
+    nodePermission.setToUnShare(toUnShare);
+    org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
+    Identity socialIdentity = mock(Identity.class);
+    when(identityRegistry.getIdentity("username")).thenReturn(identity);
+    when(socialIdentity.getRemoteId()).thenReturn("username");
+    when(identityManager.getIdentity(1)).thenReturn(socialIdentity);
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+
+    verify(documentFileStorage, times(1)).unShareDocument("123", 2L, identity);
+    verify(documentFileStorage, never()).unShareDocument(anyString(), anyLong());
+  }
+
+  /** The folder is resolved for the user who asks, never through the call that carries no user. */
+  @Test
+  @SuppressWarnings("deprecation")
+  public void getNewNameResolvesTheFolderForTheAuthenticatedUser() throws Exception {
+    org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
+    Identity socialIdentity = mock(Identity.class);
+    when(identityRegistry.getIdentity("username")).thenReturn(identity);
+    when(socialIdentity.getRemoteId()).thenReturn("username");
+    when(identityManager.getIdentity(1)).thenReturn(socialIdentity);
+    when(documentFileStorage.getNewName(1L, "folder", "path", "title", identity)).thenReturn("title (1)");
+
+    assertEquals("title (1)", documentFileService.getNewName(1L, "folder", "path", "title", 1L));
+    verify(documentFileStorage, never()).getNewName(anyLong(), anyString(), anyString(), anyString());
+  }
+
   @Test
   public void testDeleteDocuments() throws IllegalAccessException {
 
@@ -535,7 +573,7 @@ public class DocumentFileServiceTest {
   }
 
   @Test
-  public void testDownloadDocuments() throws IllegalAccessException {
+  public void testDownloadDocuments() throws IllegalAccessException, ObjectNotFoundException {
 
     org.exoplatform.services.security.Identity identity = mock(org.exoplatform.services.security.Identity.class);
     Identity socialIdentity = mock(Identity.class);

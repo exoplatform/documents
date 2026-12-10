@@ -44,6 +44,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -110,7 +111,7 @@ class VersionRestoreAccessListTest {
                                          null,
                                          null,
                                          null,
-                                         null);
+                                         mock(TrashStorage.class));
   }
 
   @AfterAll

@@ -29,6 +29,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import javax.jcr.Node;
@@ -117,6 +118,12 @@ public class ActionThread implements Runnable {
   public static final String             EXO_SORTABLE           = "exo:sortable";
 
   public static final String             MIX_VERSIONABLE        = "mix:versionable";
+
+  /**
+   * Key, in the parameters of a download, of the {@code Predicate<Node>} that
+   * tells the target of a shortcut the download leaves out.
+   */
+  public static final String             DOWNLOAD_SKIP_TARGET   = "skipTarget";
 
   private static final List<Charset> CHARSETS = Arrays.asList(
           StandardCharsets.ISO_8859_1,
@@ -642,11 +649,18 @@ public class ActionThread implements Runnable {
     }
   }
 
+  /** The test of the targets of shortcuts a download leaves out, null when it gives none. */
+  @SuppressWarnings("unchecked")
+  private Predicate<Node> downloadSkipTarget() {
+    return params == null ? null : (Predicate<Node>) params.get(DOWNLOAD_SKIP_TARGET);
+  }
+
   private void downloadItems() {
     List<javax.jcr.Node> nodes = items.stream()
                                       .map(document -> JCRDocumentsUtil.getNodeByIdentifier(session, document.getId()))
                                       .toList();
 
+    Predicate<Node> skipTarget = downloadSkipTarget();
     try {
       tempFolderPath = Files.createTempDirectory(BulkStorageActionService.TEMP_DOWNLOAD_FOLDER_PREFIX).toString();
 
@@ -664,9 +678,9 @@ public class ActionThread implements Runnable {
           }
           parentNode = node.getParent();
           if (hasFolders) {
-            JCRDocumentsUtil.createTempFilesAndFolders(node, "", "", tempFolderPath, parentNode, budget);
+            JCRDocumentsUtil.createTempFilesAndFolders(node, "", "", tempFolderPath, parentNode, skipTarget, budget);
           } else {
-            JCRDocumentsUtil.createFile(node, "", "", tempFolderPath, parentNode, budget);
+            JCRDocumentsUtil.createFile(node, "", "", tempFolderPath, parentNode, skipTarget, budget);
           }
 
         }
