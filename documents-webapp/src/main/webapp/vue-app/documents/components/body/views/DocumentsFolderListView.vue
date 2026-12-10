@@ -121,6 +121,8 @@
                     :data-isFolder="item.folder? 'true': 'false'"
                     :data-canEdit="canEditFile(item)? 'true': 'false'"
                     :data-canAdd="canAddToFile(item)? 'true': 'false'"
+                    :data-kept-inside-space="item.acl && item.acl.keptInsideSpace ? item.acl.spacePrettyName || '' : null"
+                    :data-space-name="item.acl && item.acl.spacePrettyName || ''"
                     :draggable="!editName"
                     @mouseover="showSelectionInput(item)"
                     @mouseleave="hideSelectionInput(item)"
