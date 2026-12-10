@@ -143,6 +143,28 @@ public class DocumentFileServiceTest {
     when(documentFileStorage.hasEditPermissions(anyString(), any())).thenReturn(true);
   }
 
+  /**
+   * The decision a tool asks before writing a document's content into another
+   * folder is the storage's, made for the user the identity id names, and its
+   * refusal reaches the caller. Mutant: another user's identity passed.
+   */
+  @Test
+  public void checkCanCopyIntoDecidesForTheUser() throws Exception {
+    org.exoplatform.services.security.Identity aclIdentity = identityRegistry.getIdentity(userName);
+    DocumentSharingRefusedException refusal = new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                                                  7L,
+                                                                                  "doc",
+                                                                                  "convert");
+    doThrow(refusal).when(documentFileStorage).checkCanCopyInto("doc", "outside", aclIdentity, "convert");
+
+    documentFileService.checkCanCopyInto("doc", "inside", currentOwnerId, "convert");
+
+    verify(documentFileStorage).checkCanCopyInto("doc", "inside", aclIdentity, "convert");
+    assertSame(refusal,
+               assertThrows(DocumentSharingRefusedException.class,
+                            () -> documentFileService.checkCanCopyInto("doc", "outside", currentOwnerId, "convert")));
+  }
+
   @Test
   public void testClearActivityCacheWhenFileRenamed() throws Exception {
 

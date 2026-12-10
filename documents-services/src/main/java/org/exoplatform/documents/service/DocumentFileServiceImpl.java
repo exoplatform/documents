@@ -440,6 +440,14 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   }
 
   @Override
+  public void checkCanCopyInto(String sourceId,
+                               String destinationFolderId,
+                               long userIdentityId,
+                               String action) throws IllegalAccessException, ObjectNotFoundException {
+    documentFileStorage.checkCanCopyInto(sourceId, destinationFolderId, getAclUserIdentity(userIdentityId), action);
+  }
+
+  @Override
   public AbstractNode createDocumentFromTemplateDocument(long ownerId,
                                                          String templateDocumentId,
                                                          String destinationFolderId,

@@ -36,8 +36,10 @@ import org.exoplatform.commons.ObjectAlreadyExistsException;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.commons.utils.PropertyManager;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.model.*;
+import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
@@ -144,8 +146,17 @@ public class JCRDocumentFileStorageTest {
   @Mock
   private org.exoplatform.services.cms.documents.DocumentService documentService;
 
+  @Mock
+  private TrashStorage                   trashStorage;
+
 
   private JCRDocumentFileStorage         jcrDocumentFileStorage;
+
+  /**
+   * The space guard the storage reads: it lets every copy, move and shortcut
+   * leave its folder unless a test stubs its refusal
+   */
+  private DocumentSpaceGuard             spaceGuard;
 
   /** The user's session provider of a restore mocked by mockRestoreWhosePutBackFails */
   private SessionProvider                restoreSessionProvider;
@@ -161,6 +172,7 @@ public class JCRDocumentFileStorageTest {
 
   @Before
   public void setUp() {
+    this.spaceGuard = mock(DocumentSpaceGuard.class);
     this.jcrDocumentFileStorage = new JCRDocumentFileStorage(nodeHierarchyCreator,
                                                              repositoryService,
                                                              documentSearchServiceConnector,
@@ -172,7 +184,12 @@ public class JCRDocumentFileStorageTest {
                                                              activityManager,
                                                              bulkStorageActionService,
                                                              documentService,
-                                                             null);
+                                                             trashStorage) {
+      @Override
+      protected DocumentSpaceGuard getDocumentSpaceGuard() {
+        return spaceGuard;
+      }
+    };
     // The rights the storage computes match the entries, the owner and the add
     // right as the repository does (D-37): the real rules, the node types they
     // read stubbed per test
@@ -649,6 +666,8 @@ public class JCRDocumentFileStorageTest {
     when(parentNode.addNode(anyString(), anyString())).thenReturn(currentNode);
 
     jcrDocumentFileStorage.duplicateDocument(1L, "1", "", userID);
+    // the duplicate is decided on its source and the folder it is written in
+    verify(spaceGuard).getLeftKeptInsideSpace(currentNode, parentNode);
 
     // Before the fix this was addNode("report.docx (1)", ...), which Mockito reports
     // verbatim as the actual invocation when this verification fails.
@@ -746,6 +765,88 @@ public class JCRDocumentFileStorageTest {
     when(destinationNode.addNode("nodeName", "nt:file")).thenReturn(node);
     jcrDocumentFileStorage.copyDocument("1", "2", userID);
     verify(sessionProvider, times(3)).close();
+    // the copy is decided on its source and the folder it is written in
+    verify(spaceGuard).getLeftKeptInsideSpace(node, destinationNode);
+  }
+
+  /**
+   * A copy given a folder shortcut as its destination copies into the folder
+   * the shortcut leads to, and "Keep documents inside the space" decides on
+   * that folder: the link, which holds no child, is never written under nor
+   * decided on. A shortcut to a file is not followed, so no copy lands inside
+   * a file through it. Mutants: the shortcut not followed (the guard asked
+   * about the link, the copy added under it); any shortcut followed (the copy
+   * added under the file).
+   */
+  @Test
+  public void aCopyIntoAFolderShortcutIsMadeAndDecidedInItsTarget() throws Exception {
+    Session session = mock(Session.class);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    org.exoplatform.services.security.Identity userID = new org.exoplatform.services.security.Identity("username");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, userID)).thenReturn(sessionProvider);
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
+    NodeImpl source = mock(NodeImpl.class);
+    NodeImpl sourceParent = mock(NodeImpl.class);
+    NodeImpl link = mock(NodeImpl.class);
+    NodeImpl target = mock(NodeImpl.class);
+    NodeType nodeType = mock(NodeType.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "source")).thenReturn(source);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "link")).thenReturn(link);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "target")).thenReturn(target);
+    when(link.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    when(link.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(true);
+    Property uuid = mock(Property.class);
+    when(uuid.getString()).thenReturn("target");
+    when(link.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(uuid);
+    when(source.getParent()).thenReturn(sourceParent);
+    when(source.getPath()).thenReturn("/Groups/spaces/team/Documents/report.txt");
+    when(source.getName()).thenReturn("report.txt");
+    when(source.getPrimaryNodeType()).thenReturn(nodeType);
+    when(nodeType.getName()).thenReturn("nt:file");
+    when(sourceParent.getIdentifier()).thenReturn("parent");
+    when(target.getIdentifier()).thenReturn("target");
+    when(target.getPath()).thenReturn("/Groups/spaces/team/Documents/sub");
+    when(target.addNode("report.txt", "nt:file")).thenReturn(mock(NodeImpl.class));
+    // the link answers like a node, so that a copy written under it fails on the assertions below
+    when(link.getIdentifier()).thenReturn("link");
+    when(link.getPath()).thenReturn("/Groups/spaces/team/Documents/to-sub");
+    when(link.addNode("report.txt", "nt:file")).thenReturn(mock(NodeImpl.class));
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(target)).thenReturn(true);
+
+    jcrDocumentFileStorage.copyDocument("source", "link", userID);
+
+    verify(spaceGuard).getLeftKeptInsideSpace(source, target);
+    verify(spaceGuard, never()).getLeftKeptInsideSpace(source, link);
+    verify(target).addNode("report.txt", "nt:file");
+    verify(link, never()).addNode(anyString(), anyString());
+    verify(target).save();
+
+    // a shortcut to a file is not followed: nothing is ever copied into a file through it
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(target)).thenReturn(false);
+    clearInvocations(target);
+
+    jcrDocumentFileStorage.copyDocument("source", "link", userID);
+
+    verify(target, never()).addNode(anyString(), anyString());
+    verify(spaceGuard).getLeftKeptInsideSpace(source, link);
+
+    // a shortcut whose target is in the trash, which keeps its identifier, or gone, or unreadable,
+    // leads nowhere: not found, nothing decided nor copied
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFolder(target)).thenReturn(true);
+    when(trashStorage.isInTrash(target)).thenReturn(true);
+    clearInvocations(spaceGuard, link, target);
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.copyDocument("source", "link", userID));
+
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "target")).thenReturn(null);
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.copyDocument("source", "link", userID));
+
+    verifyNoInteractions(spaceGuard);
+    verify(link, never()).addNode(anyString(), anyString());
+    verify(target, never()).addNode(anyString(), anyString());
   }
 
   /**
@@ -2097,11 +2198,15 @@ public class JCRDocumentFileStorageTest {
                                                                 .toList());
   }
 
+  /**
+   * @return the space guard the storage reads, the storage made a spy so that
+   *         a test may stub its other collaborators
+   */
   private DocumentSpaceGuard mockDocumentSpaceGuard() {
-    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
-    this.jcrDocumentFileStorage = spy(this.jcrDocumentFileStorage);
-    doReturn(guard).when(this.jcrDocumentFileStorage).getDocumentSpaceGuard();
-    return guard;
+    if (!mockingDetails(this.jcrDocumentFileStorage).isSpy()) {
+      this.jcrDocumentFileStorage = spy(this.jcrDocumentFileStorage);
+    }
+    return spaceGuard;
   }
 
   @Test
@@ -4457,6 +4562,8 @@ public class JCRDocumentFileStorageTest {
     verify(target).addNode("modele-test.docx", "nt:file");
     verify(target).save();
     verify(shortcut, never()).addNode(anyString(), anyString());
+    // decided on the folder the copy lands in, the shortcut's target
+    verify(spaceGuard).getLeftKeptInsideSpace(template, target);
     verify(listenerService).broadcast(JCRDocumentFileStorage.CREATE_DOCUMENT_EVENT, "john", newNode);
   }
 
@@ -4556,6 +4663,48 @@ public class JCRDocumentFileStorageTest {
 
     verify(driveRoot).addNode("modele-test.docx", "nt:file");
     verify(listenerService).broadcast(JCRDocumentFileStorage.CREATE_DOCUMENT_EVENT, "john", newNode);
+    // decided on the owner's drive root, where the copy lands
+    verify(spaceGuard).getLeftKeptInsideSpace(template, driveRoot);
+  }
+
+  /**
+   * A protected template copied, with no destination folder, into the owner's
+   * drive root outside its space is refused before the add right and before
+   * anything is written (row #5, the template copy: the owner id pin).
+   * Mutant: the check run only for a destination folder named by id.
+   */
+  @Test
+  public void createDocumentFromTemplateDocumentIntoAnOwnersDriveOutsideTheTemplatesSpaceIsRefused() throws Exception {
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("john");
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    Session session = mockTemplateCopySession(aclIdentity, sessionProvider);
+    Node template = mockTemplateFile("modele-test.docx");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "tpl")).thenReturn(template);
+    Identity ownerIdentity = mock(Identity.class);
+    when(identityManager.getIdentity("7")).thenReturn(ownerIdentity);
+    ExtendedNode driveRoot = mockDestinationFolder();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getIdentityRootNode(spaceService, nodeHierarchyCreator, "john", ownerIdentity, sessionProvider))
+                      .thenReturn(driveRoot);
+    Space space = new Space();
+    space.setId("5");
+    when(spaceGuard.getLeftKeptInsideSpace(template, driveRoot)).thenReturn(space);
+    when(spaceGuard.getDocumentIdentifier(template)).thenReturn("tpl");
+
+    DocumentSharingRefusedException refusal =
+                                            assertThrows(DocumentSharingRefusedException.class,
+                                                         () -> jcrDocumentFileStorage.createDocumentFromTemplateDocument(7L,
+                                                                                                                          "tpl",
+                                                                                                                          null,
+                                                                                                                          "modele-test.docx",
+                                                                                                                          aclIdentity));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT, refusal.getMessageCode());
+    assertEquals(5L, refusal.getSpaceId());
+    assertEquals("tpl", refusal.getDocumentId());
+    assertEquals(DocumentSharingRefusedException.CREATE_FROM_TEMPLATE_ACTION, refusal.getAction());
+    verify(session, never()).checkPermission(anyString(), anyString());
+    verify(driveRoot, never()).addNode(anyString(), anyString());
+    verify(listenerService, never()).broadcast(anyString(), any(), any());
   }
 
   @Test

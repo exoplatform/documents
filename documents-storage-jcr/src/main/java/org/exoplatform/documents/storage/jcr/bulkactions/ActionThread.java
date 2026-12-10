@@ -42,6 +42,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.exoplatform.commons.utils.MimeTypeResolver;
 import org.exoplatform.container.PortalContainer;
 import org.exoplatform.container.component.RequestLifeCycle;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.AbstractNode;
 import org.exoplatform.documents.model.ActionData;
 import org.exoplatform.documents.model.ActionStatus;
@@ -472,6 +473,14 @@ public class ActionThread implements Runnable {
                                          actionData.getIdentity(),
                                          "keepBoth");
         treatedItemsIds.add(item.getId());
+      } catch (DocumentSharingRefusedException e) {
+        // The item's space keeps its documents inside: that item is not moved,
+        // the action's other items are, and the refusal is logged with the
+        // channel of the request that started the action
+        e.audit(actionData.getIdentity() == null ? null : actionData.getIdentity().getUserId(),
+                DocumentSharingRefusedException.REST_CHANNEL);
+        log.debug("Document {} is kept inside its space: not moved to path {}", item.getId(), params.get("destPath"), e);
+        errors++;
       } catch (Exception e) {
         log.error("Error while moving document {} to path {}", item.getName(), params.get("destPath"), e);
         errors++;
