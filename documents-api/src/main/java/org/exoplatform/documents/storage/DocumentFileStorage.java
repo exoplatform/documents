@@ -978,6 +978,8 @@ public interface DocumentFileStorage {
    * @return downloaded zip path, or null when the zip cannot be built
    * @throws ObjectNotFoundException when the user cannot read the folder or no
    *           node has this id
+   * @throws org.exoplatform.documents.model.DownloadTooLargeException when the
+   *           download passes the limits of the platform
    */
   String downloadFolder(String folderId, Identity aclIdentity) throws ObjectNotFoundException;
 
