@@ -73,6 +73,7 @@ import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionServic
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
 import org.exoplatform.services.jcr.core.ManageableRepository;
@@ -191,7 +192,13 @@ public class SessionProviderCloseTest {
                                          activityManager,
                                          bulkStorageActionService,
                                          documentService,
-                                         null);
+                                         null) {
+      // no space keeps these documents inside: the storage's sessions are what these tests watch
+      @Override
+      protected DocumentSpaceGuard getDocumentSpaceGuard() {
+        return mock(DocumentSpaceGuard.class);
+      }
+    };
   }
 
   @After
@@ -271,6 +278,34 @@ public class SessionProviderCloseTest {
     doReturn(null).when(spied).getDocumentById(eq(session), eq("doc"), eq(aclIdentity));
 
     assertThrows(org.exoplatform.commons.exception.ObjectNotFoundException.class, () -> spied.getDocumentById("doc", USER));
+
+    verify(sessionProvider).close();
+  }
+
+  /**
+   * The decision a tool asks before a copy closes the user's provider it
+   * opens, when it decides and when the folder is not found. Mutant: the
+   * close in its finally removed.
+   */
+  @Test
+  public void checkCanCopyIntoClosesTheUserProvider() throws Exception {
+    Node source = mock(Node.class);
+    Node folder = mock(Node.class);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "doc")).thenReturn(source);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "folder")).thenReturn(folder);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.isFolder(folder)).thenReturn(true);
+
+    storage.checkCanCopyInto("doc", "folder", aclIdentity, "convert");
+
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void checkCanCopyIntoClosesTheUserProviderWhenTheFolderIsMissing() throws Exception {
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "doc")).thenReturn(mock(Node.class));
+
+    assertThrows(org.exoplatform.commons.exception.ObjectNotFoundException.class,
+                 () -> storage.checkCanCopyInto("doc", "missing", aclIdentity, "convert"));
 
     verify(sessionProvider).close();
   }

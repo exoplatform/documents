@@ -2053,6 +2053,9 @@ public class DocumentMcpTool implements McpToolPlugin {
                                        destination.getPath(),
                                        getCurrentUserIdentityId(),
                                        StringUtils.isBlank(conflictAction) ? "keepBoth" : conflictAction);
+    } catch (DocumentSharingRefusedException e) {
+      e.audit(getCurrentUserName(), DocumentSharingRefusedException.MCP_CHANNEL);
+      throw e;
     } catch (ObjectAlreadyExistsException e) {
       throw new IllegalStateException("A document with the same name already exists in the destination folder. Retry with conflict_action set to 'keepBoth' (move as a renamed copy) or 'createNewVersion' (replace the existing file's content, keeping its history).");
     }
@@ -2098,7 +2101,12 @@ public class DocumentMcpTool implements McpToolPlugin {
     String expectedName = source.getName();
     Class<? extends AbstractNode> kind = kindOf(source);
     Set<String> beforeIds = currentChildIds(destinationFolderId, kind, MSG_TOO_MANY_CHILDREN_TO_COPY_INTO);
-    documentFileService.copyDocument(documentId, destinationFolderId, getCurrentUserIdentityId());
+    try {
+      documentFileService.copyDocument(documentId, destinationFolderId, getCurrentUserIdentityId());
+    } catch (DocumentSharingRefusedException e) {
+      e.audit(getCurrentUserName(), DocumentSharingRefusedException.MCP_CHANNEL);
+      throw e;
+    }
     return requireResolvedChild(destinationFolderId, beforeIds, expectedName, kind, "copied");
   }
 
@@ -2138,15 +2146,11 @@ public class DocumentMcpTool implements McpToolPlugin {
     if (StringUtils.isBlank(parentFolderId)) {
       // No resolvable parent (e.g. a root node): the folder-diff resolution is not
       // possible, so fall back to the storage return.
-      AbstractNode duplicateReturn = documentFileService.duplicateDocument(getOwnerId(documentId),
-                                                                           documentId,
-                                                                           prefix,
-                                                                           getCurrentUserIdentityId());
-      return toDocumentModel(duplicateReturn);
+      return toDocumentModel(duplicate(documentId, prefix));
     }
     Class<? extends AbstractNode> kind = kindOf(source);
     Set<String> beforeIds = currentChildIds(parentFolderId, kind, MSG_TOO_MANY_CHILDREN_TO_DUPLICATE_IN);
-    documentFileService.duplicateDocument(getOwnerId(documentId), documentId, prefix, getCurrentUserIdentityId());
+    duplicate(documentId, prefix);
     return requireResolvedChild(parentFolderId, beforeIds, expectedName, kind, "duplicated");
   }
 
@@ -2398,6 +2402,9 @@ public class DocumentMcpTool implements McpToolPlugin {
                                          destination.getPath(),
                                          getCurrentUserName(),
                                          StringUtils.isBlank(conflictAction) ? "keepBoth" : conflictAction);
+    } catch (DocumentSharingRefusedException e) {
+      e.audit(getCurrentUserName(), DocumentSharingRefusedException.MCP_CHANNEL);
+      throw e;
     } catch (ObjectAlreadyExistsException e) {
       throw new IllegalStateException("A node with the same name already exists in the destination folder. Retry with conflict_action set to 'keepBoth' to create the shortcut under a renamed entry.");
     }
@@ -3626,6 +3633,20 @@ public class DocumentMcpTool implements McpToolPlugin {
   private long getCurrentUserIdentityId() {
     return identityManager.getOrCreateUserIdentity(getCurrentUserName())
                           .getIdentityId();
+  }
+
+  /**
+   * Duplicates a node in its own folder, logging a refusal of its space's
+   * "Keep documents inside the space": a shortcut kept outside its target's
+   * space is not duplicated there.
+   */
+  private AbstractNode duplicate(String documentId, String prefix) throws IllegalAccessException, ObjectNotFoundException {
+    try {
+      return documentFileService.duplicateDocument(getOwnerId(documentId), documentId, prefix, getCurrentUserIdentityId());
+    } catch (DocumentSharingRefusedException e) {
+      e.audit(getCurrentUserName(), DocumentSharingRefusedException.MCP_CHANNEL);
+      throw e;
+    }
   }
 
 }

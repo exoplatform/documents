@@ -701,8 +701,10 @@ export default {
           // from a template are not editable and would error in the editor.
           this.manageNewCreatedDocument(newDoc, this.isTemplateEditable(template));
         })
-        .catch(() => {
-          this.$root.$emit('alert-message', this.newDocCreationFailedLabel, 'error');
+        .catch(e => {
+          // a template its space keeps inside is not copied outside that space: the refusal's label says why
+          const message = e?.message === 'documents.space.keptInside.copyMoveShortcut' ? this.$t(e.message) : this.newDocCreationFailedLabel;
+          this.$root.$emit('alert-message', message, 'error');
           this.$root.$emit('end-loading-attachment-drawer');
         })
         .finally(() => {

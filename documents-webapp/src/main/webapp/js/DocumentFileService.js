@@ -176,7 +176,12 @@ export function duplicateDocument(fileId,destinationFolderId,ownerId,prefixClone
     method: 'post',
     credentials: 'include',
   }).then(resp => {
-    if (!resp || !resp.ok) {
+    if (resp?.status === 403) {
+      // the body names the rule that refused the copy, when one did
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
+    } else if (!resp || !resp.ok) {
       throw new Error('Response code indicates a server error', resp);
     } else {
       return resp.json();
@@ -233,6 +238,11 @@ export function createDocumentFromTemplate(ownerId, templateId, destinationFolde
     } else if (resp?.status === 409) {
       // The title is already taken in the destination folder: the caller shows its message
       return resp;
+    } else if (resp?.status === 403) {
+      // the body names the refusal: the caller shows the label of a rule's code
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
     } else {
       throw new Error('Response code indicates a server error', resp);
     }

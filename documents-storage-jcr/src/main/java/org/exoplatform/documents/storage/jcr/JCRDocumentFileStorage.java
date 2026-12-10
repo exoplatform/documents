@@ -62,6 +62,7 @@ import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.commons.utils.IOUtil;
 import org.exoplatform.documents.constant.TranscriptionStatus;
 import org.exoplatform.documents.constant.UploadConflictAction;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.TrashStorage;
@@ -2057,12 +2058,15 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       Node newNode = null;
 
       if (oldNode != null) {
+        // A duplicate stays in its source's folder, so it leaves no space but
+        // when the source is a shortcut kept outside its target's space
+        checkCanLeaveSpace(oldNode, parentNode, DocumentSharingRefusedException.COPY_ACTION);
         newNode = duplicateItem(oldNode, parentNode, parentNode, prefixClone);
         parentNode.save();
       }
       VersionHistoryUtils.createVersion(newNode);
       return toFileNode(identityManager, aclIdentity, parentNode, "", spaceService);
-    } catch (ObjectNotFoundException e) {
+    } catch (ObjectNotFoundException | DocumentSharingRefusedException e) {
       throw e;
     } catch (Exception e) {
       throw new IllegalStateException("Error retrieving duplicate file'" + fileId, e);
@@ -2118,6 +2122,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
           throw new IllegalArgumentException("destination_is_not_a_folder", e);
         }
       }
+      // Decided on both ends as resolved, before the add right: the template's
+      // target and the folder the copy lands in, the owner's drive root
+      // included
+      checkCanLeaveSpace(templateNode, destinationNode, DocumentSharingRefusedException.CREATE_FROM_TEMPLATE_ACTION);
       // The repository's own rule, the one it applies again at save: the
       // folder's owner holds every right, and add_node is the right an added
       // node needs
@@ -2195,7 +2203,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   @Override
-  public AbstractNode copyDocument(String nodeId, String destintionNodeId, Identity aclIdentity) throws ObjectNotFoundException {
+  public AbstractNode copyDocument(String nodeId, String destintionNodeId, Identity aclIdentity) throws IllegalAccessException,
+                                                                                                ObjectNotFoundException {
     SessionProvider sessionProvider = null;
     try {
       ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
@@ -2206,15 +2215,30 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         throw new ObjectNotFoundException("Source node with id '" + nodeId + "' not found");
       }
       Node destintionNode = getNodeByIdentifier(session, destintionNodeId);
+      if (destintionNode != null && destintionNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)
+          && destintionNode.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)) {
+        // A folder shortcut is the folder it leads to: the check and the copy
+        // both use it, a link holding no child. A shortcut to a file stays the
+        // link, which holds no child and refuses the copy; one whose target is gone,
+        // unreadable or in the trash, which keeps its identifier, leads nowhere
+        Node target = getNodeByIdentifier(session, destintionNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
+        if (target == null || trashStorage.isInTrash(target)) {
+          throw new ObjectNotFoundException("The folder shortcut '" + destintionNodeId + "' leads to no folder the user reads");
+        }
+        if (JCRDocumentsUtil.isFolder(target)) {
+          destintionNode = target;
+        }
+      }
       if (destintionNode == null) {
         throw new ObjectNotFoundException("Destintion node with id '" + nodeId + "' not found");
       }
+      checkCanLeaveSpace(sourceNode, destintionNode, DocumentSharingRefusedException.COPY_ACTION);
       Node newNode = null;
       newNode = duplicateItem(sourceNode, destintionNode, sourceNode.getParent(), "");
       destintionNode.save();
       VersionHistoryUtils.createVersion(newNode);
       return toFileNode(identityManager, aclIdentity, destintionNode, "", spaceService);
-    } catch (ObjectNotFoundException e) {
+    } catch (ObjectNotFoundException | DocumentSharingRefusedException e) {
       throw e;
     } catch (Exception e) {
       throw new RuntimeException(e);
@@ -2224,6 +2248,34 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
     }
 
+  }
+
+  @Override
+  public void checkCanCopyInto(String sourceId,
+                               String destinationFolderId,
+                               Identity aclIdentity,
+                               String action) throws IllegalAccessException, ObjectNotFoundException {
+    SessionProvider sessionProvider = null;
+    try {
+      ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
+      sessionProvider = getUserSessionProvider(repositoryService, aclIdentity);
+      Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
+      Node sourceNode = getNodeByIdentifier(session, sourceId);
+      if (sourceNode == null) {
+        throw new ObjectNotFoundException("Document with id '" + sourceId + "' not found");
+      }
+      // The folder an import files into: a folder shortcut is its target
+      checkCanLeaveSpace(sourceNode, getUploadFolder(session, destinationFolderId), action);
+    } catch (IllegalArgumentException | ObjectNotFoundException | DocumentSharingRefusedException e) {
+      throw e;
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Whether document " + sourceId + " may be copied into folder " + destinationFolderId
+          + " could not be decided", e);
+    } finally {
+      if (sessionProvider != null) {
+        sessionProvider.close();
+      }
+    }
   }
 
   @Override
@@ -2261,6 +2313,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     if (node == null) {
       return;
     }
+    checkCanLeaveSpace(node, getNodeAt(session, destPath), DocumentSharingRefusedException.MOVE_ACTION);
     checkCanMoveInto(session, destPath, aclIdentity);
     if (node.canAddMixin(NodeTypeConstants.EXO_MODIFY)) {
       node.addMixin(NodeTypeConstants.EXO_MODIFY);
@@ -2329,6 +2382,46 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     if (!(destination instanceof Node destinationNode) || !JCRDocumentsUtil.canAdd(destinationNode, aclIdentity)) {
       throw new IllegalAccessException(CANNOT_ADD_TO_FOLDER);
     }
+  }
+
+  /**
+   * Refuses a copy, a move or a shortcut that would take a document out of a
+   * space keeping its documents inside (§4.3 rows #5 to #7), as the space
+   * guard decides it ({@link DocumentSpaceGuard#getLeftKeptInsideSpace}), on
+   * the nodes the write uses: the source as the user's session read it, a
+   * symlink deciding as its target, and the folder it goes to, a folder
+   * shortcut deciding as its target and a trashed folder by its restore path.
+   * Another space, a sub-space, a personal drive, a folder in no space and a
+   * destination that cannot be read are outside it. Nobody is exempt.
+   *
+   * @param source the document copied, moved or linked to, read in the user's
+   *          session: a document the user cannot read never reaches this check
+   * @param destination the folder it goes to, null when it cannot be read
+   * @param action the operation, reported when the refusal is logged
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT},
+   *           naming the document decided, a symlink's target
+   * @throws RepositoryException when the source's space cannot be read: the
+   *           caller writes nothing
+   */
+  private void checkCanLeaveSpace(Node source, Node destination, String action) throws DocumentSharingRefusedException,
+                                                                                    RepositoryException {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Space space = guard.getLeftKeptInsideSpace(source, destination);
+    if (space != null) {
+      throw new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                space.getSpaceId(),
+                                                guard.getDocumentIdentifier(source),
+                                                action);
+    }
+  }
+
+  /**
+   * @return the node at the path, in the given session; null when it holds no
+   *         node the session reads
+   */
+  private Node getNodeAt(Session session, String path) throws RepositoryException {
+    return session.itemExists(path) && session.getItem(path) instanceof Node node ? node : null;
   }
 
   @Override
@@ -3996,6 +4089,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         String sourceNodeId = currentNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
         currentNode = getNodeByIdentifier(session, sourceNodeId);
       }
+      if (currentNode != null) {
+        checkCanLeaveSpace(currentNode, rootNode, DocumentSharingRefusedException.CREATE_SHORTCUT_ACTION);
+      }
       // add referencable mixin to the node if isn't referencable
       if (!currentNode.isNodeType(NodeTypeConstants.MIX_REFERENCEABLE)
           && currentNode.canAddMixin(NodeTypeConstants.MIX_REFERENCEABLE)) {
@@ -4036,6 +4132,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       writeShortcutAccessList(((ExtendedNode) linkNode).getIdentifier(), perMap);
     } catch (ObjectAlreadyExistsException e) {
       throw new ObjectAlreadyExistsException(e);
+    } catch (DocumentSharingRefusedException e) {
+      throw e;
     } catch (IllegalArgumentException e) {
       if (DESTINATION_IS_NOT_A_FOLDER.equals(e.getMessage())) {
         throw e;

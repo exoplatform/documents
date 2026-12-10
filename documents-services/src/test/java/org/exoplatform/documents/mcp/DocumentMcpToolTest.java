@@ -2325,6 +2325,74 @@ public class DocumentMcpToolTest {
     }
   }
 
+  /**
+   * A copy, a move, a shortcut and a duplicate the document's space refuses
+   * (it keeps its documents inside) fail with the rule's code as the tool's
+   * error, each logged once on the MCP channel naming the user; nothing is
+   * resolved after a refused copy or duplicate. Mutants, one per tool: its
+   * refusal catch removed (no log line); the duplicate's fallback branch left
+   * unlogged.
+   */
+  @Test
+  public void aCopyMoveShortcutOrDuplicateOutOfAProtectedSpaceIsRefusedAndLogged() throws Exception {
+    FileNode source = fileNode(DOCUMENT_ID, "application/pdf");
+    source.setParentFolderId(FOLDER_ID);
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(source);
+    when(documentFileService.getDocumentById(FOLDER_ID, USERNAME)).thenReturn(folderNode(FOLDER_ID));
+    when(documentFileService.getRootFolderOwnerId(DOCUMENT_ID)).thenReturn(OWNER_ID);
+    when(documentFileService.getFolderChildNodes(any(), anyInt(), anyInt(), anyLong())).thenReturn(Collections.emptyList());
+    when(documentFileService.copyDocument(DOCUMENT_ID, FOLDER_ID, USER_IDENTITY_ID)).thenThrow(keptInsideRefusal(DocumentSharingRefusedException.COPY_ACTION));
+    when(documentFileService.duplicateDocument(OWNER_ID, DOCUMENT_ID, null, USER_IDENTITY_ID)).thenThrow(keptInsideRefusal(DocumentSharingRefusedException.COPY_ACTION));
+    doThrow(keptInsideRefusal(DocumentSharingRefusedException.MOVE_ACTION)).when(documentFileService)
+                                                                       .moveDocument(OWNER_ID,
+                                                                                     DOCUMENT_ID,
+                                                                                     "/documents/Projects",
+                                                                                     USER_IDENTITY_ID,
+                                                                                     "keepBoth");
+    doThrow(keptInsideRefusal(DocumentSharingRefusedException.CREATE_SHORTCUT_ACTION)).when(documentFileService)
+                                                                                  .createShortcut(DOCUMENT_ID,
+                                                                                                  "/documents/Projects",
+                                                                                                  USERNAME,
+                                                                                                  "keepBoth");
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      assertKeptInsideRefusal(() -> documentMcpTool.copyDocument(DOCUMENT_ID, FOLDER_ID));
+      assertKeptInsideRefusal(() -> documentMcpTool.moveDocument(DOCUMENT_ID, FOLDER_ID, null));
+      assertKeptInsideRefusal(() -> documentMcpTool.createDocumentShortcut(DOCUMENT_ID, FOLDER_ID, null));
+      assertKeptInsideRefusal(() -> documentMcpTool.duplicateDocument(DOCUMENT_ID, null));
+      // a node with no parent the listing resolves: the fallback branch
+      source.setParentFolderId(null);
+      assertKeptInsideRefusal(() -> documentMcpTool.duplicateDocument(DOCUMENT_ID, null));
+
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          DOCUMENT_ID,
+                                                          DocumentSharingRefusedException.COPY_ACTION,
+                                                          USERNAME,
+                                                          DocumentSharingRefusedException.MCP_CHANNEL),
+                   times(3));
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          DOCUMENT_ID,
+                                                          DocumentSharingRefusedException.MOVE_ACTION,
+                                                          USERNAME,
+                                                          DocumentSharingRefusedException.MCP_CHANNEL));
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          DOCUMENT_ID,
+                                                          DocumentSharingRefusedException.CREATE_SHORTCUT_ACTION,
+                                                          USERNAME,
+                                                          DocumentSharingRefusedException.MCP_CHANNEL));
+      audit.verifyNoMoreInteractions();
+    }
+  }
+
+  private static DocumentSharingRefusedException keptInsideRefusal(String action) {
+    return new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT, 7L, DOCUMENT_ID, action);
+  }
+
+  private static void assertKeptInsideRefusal(org.junit.function.ThrowingRunnable call) {
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class, call);
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT, refusal.getMessage());
+  }
+
   @Test
   public void createDocumentShortcutDefaultsConflictToKeepBoth() throws Exception {
     when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));

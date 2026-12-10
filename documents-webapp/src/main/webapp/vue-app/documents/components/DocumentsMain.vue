@@ -148,6 +148,7 @@ export default {
       'documents.space.accessManagementLimited',
       'documents.space.keptInside.share',
       'documents.space.keptInside.publicLink',
+      'documents.space.keptInside.copyMoveShortcut',
     ],
     canAdd: false,
     spaceCanAdd: false,
@@ -886,7 +887,14 @@ export default {
             this.$root.$emit('show-alert', {type: 'success',message: this.$t('documents.alert.success.label.duplicateDocument')});
           }
 
-        }).catch(e => console.error(e));
+        }).catch(e => {
+          if (this.spaceRefusalCodes.includes(e?.message)) {
+            // a shortcut kept outside its target's space is not duplicated there
+            this.$root.$emit('show-alert', {type: 'error', message: this.$t(e.message)});
+          } else {
+            console.error(e);
+          }
+        });
     },
 
     pastDocument(documentId,destFolderId){
@@ -895,8 +903,10 @@ export default {
         .then( () => {
           this.refreshFiles();
           this.$root.$emit('show-alert', {type: 'success',message: this.$t('documents.alert.success.label.pasted')});
-        }).catch(() => {
-          this.$root.$emit('show-alert', {type: 'error',message: this.$t('documents.alert.error.label.pasted')});
+        }).catch(e => {
+          // a refusal of the space's settings shows its rule's label
+          const message = this.spaceRefusalCodes.includes(e?.message) ? this.$t(e.message) : this.$t('documents.alert.error.label.pasted');
+          this.$root.$emit('show-alert', {type: 'error', message});
         });
     },
     addDeleteDocumentStatistics(file, multi) {
@@ -1420,10 +1430,18 @@ export default {
               });
             });
           } else if (e.status === 403) {
-            this.$root.$emit('show-alert', {type: 'warning', message: this.$t('documents.tooltip.cannotAddToFolder')});
+            // the body is the refusal's code: the space keeping the document inside, or the destination's add right
+            e.text().catch(() => null).then(code => {
+              if (this.spaceRefusalCodes.includes(code)) {
+                this.$root.$emit('show-alert', {type: 'error', message: this.$t(code)});
+              } else {
+                this.$root.$emit('show-alert', {type: 'warning', message: this.$t('documents.tooltip.cannotAddToFolder')});
+              }
+            });
           } else {
             this.$root.$emit('show-alert', {type: 'error', message: this.$t('document.alert.move.error')});
           }
+          this.$root.$emit('documents-tree-selector-action-failed');
         })
         .finally(() => this.loading = false);
     },
@@ -1462,9 +1480,16 @@ export default {
                 }
               }],
             });
+          } else if (e.status === 403) {
+            // the body is the refusal's code: the space keeping the document inside
+            e.text().catch(() => null).then(code => {
+              const message = this.spaceRefusalCodes.includes(code) ? this.$t(code) : this.$t('document.shortcut.creationError');
+              this.$root.$emit('show-alert', {type: 'error', message});
+            });
           } else {
             this.$root.$emit('show-alert', {type: 'error', message: this.$t('document.shortcut.creationError')});
           }
+          this.$root.$emit('documents-tree-selector-action-failed');
         })
         .finally(() => this.loading = false);
     },
