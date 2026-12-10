@@ -17,9 +17,12 @@
 
 
 <template>
-  <v-tooltip :disabled="showPast" bottom>
+  <v-tooltip
+    :disabled="showPast"
+    content-class="pasteMenuActionTooltip"
+    bottom>
     <template #activator="{on}">
-      <div v-on="on">
+      <div class="pasteMenuAction" v-on="on">
         <document-action-item
           icon="fas fa-paste"
           :icon-extra-class="!showPast ? 'icon-disabled-color' : null"
@@ -66,6 +69,10 @@ export default {
         const obj = JSON.parse(text);
         if (this.file.folder && this.file.path.includes(obj.path)){
           this.noPastMassage = this.$t('documents.tooltip.paste.notAllowed');
+          this.showPast = false;
+        } else if (obj.keptInsideSpace && obj.spacePrettyName !== (this.file.acl?.spacePrettyName || null)) {
+          // the copied document's space keeps it inside: a folder of another space, or of no space, is outside it
+          this.noPastMassage = this.$t('documents.tooltip.keptInsideSpace.copyMoveShortcut');
           this.showPast = false;
         } else {
           this.showPast = true;

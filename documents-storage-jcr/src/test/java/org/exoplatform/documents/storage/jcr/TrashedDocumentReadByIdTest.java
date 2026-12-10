@@ -61,6 +61,7 @@ import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.bulkactions.ActionThread;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -332,6 +333,9 @@ class TrashedDocumentReadByIdTest {
 
   @Test
   void moveDocumentAnswersATrashedFileToAdministratorsOnly() throws Exception {
+    // no space keeps these documents inside: the moves are decided here on the trash only
+    JCRDocumentFileStorage storage = Mockito.spy(TrashedDocumentReadByIdTest.storage);
+    Mockito.doReturn(Mockito.mock(DocumentSpaceGuard.class)).when(storage).getDocumentSpaceGuard();
     moveToTrash();
     ConversationState.setCurrent(new ConversationState(SHAREE));
     assertDoesNotThrow(() -> storage.moveDocument(0L, fileId, MOVE_DEST, SHAREE, ""),
