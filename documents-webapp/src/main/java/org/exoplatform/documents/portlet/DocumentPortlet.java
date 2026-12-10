@@ -38,6 +38,7 @@ public class DocumentPortlet extends GenericDispatchedViewPortlet {
   protected void doView(RenderRequest request, RenderResponse response) throws PortletException, IOException {
     boolean canModifySettings = canModifySettings();
     request.setAttribute("canEdit", canModifySettings);
+    request.setAttribute("isAdministrator", isAdministrator());
     super.doView(request, response);
   }
 
@@ -77,6 +78,16 @@ public class DocumentPortlet extends GenericDispatchedViewPortlet {
               space.getId(),
               identity);
     }
+  }
+
+  /**
+   * Computed here rather than read from {@code eXo.env.portal.isAdministrator}
+   * on the client: that key is set only by the layout add-on's portlets, so a
+   * page where none of them sets it has none.
+   */
+  private boolean isAdministrator() {
+    Identity identity = getCurrentIdentity();
+    return identity != null && getUserAcl().isAdministrator(identity);
   }
 
 }
