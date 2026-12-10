@@ -682,6 +682,7 @@ public class DocumentFileRest implements ResourceContainer {
   @Operation(summary = "POST DUPLICATE of given document", method = "POST", description = "POST DUPLICATE of given document")
   @ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
+          @ApiResponse(responseCode = "403", description = "The document's space keeps its documents inside and the copy would leave it: the body is the rule's message code"),
           @ApiResponse(responseCode = "404", description = "Not found"),
           @ApiResponse(responseCode = "401", description = "Unauthorized operation"),
           @ApiResponse(responseCode = "500", description = "Internal server error"), })
@@ -722,6 +723,10 @@ public class DocumentFileRest implements ResourceContainer {
               userIdentityId);
       return Response.ok(abstractNodeEntity)
               .build();
+    } catch (DocumentSharingRefusedException e) {
+      // The document's space keeps its documents inside: the body is the rule's code
+      e.audit(RestUtils.getCurrentUser(), DocumentSharingRefusedException.REST_CHANNEL);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessageCode()).build();
     } catch (IllegalAccessException e) {
       return Response.status(Status.UNAUTHORIZED).entity(e.getMessage()).build();
     } catch (ObjectNotFoundException e) {
@@ -740,7 +745,7 @@ public class DocumentFileRest implements ResourceContainer {
              description = "Copies the template document into the destination folder under the given title, in one call, and records one document creation")
   @ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Request fulfilled"),
                           @ApiResponse(responseCode = "400", description = "Invalid query input, the body is its message code"),
-                          @ApiResponse(responseCode = "403", description = "The user has no right to add a document in the destination folder"),
+                          @ApiResponse(responseCode = "403", description = "The user has no right to add a document in the destination folder, or the template's space keeps its documents inside and the destination lies outside it: the body is the refusal's message code"),
                           @ApiResponse(responseCode = "404", description = "Not found"),
                           @ApiResponse(responseCode = "409", description = "A document with the same name already exists in the destination folder"),
                           @ApiResponse(responseCode = "500", description = "Internal server error"), })
@@ -787,6 +792,10 @@ public class DocumentFileRest implements ResourceContainer {
       return Response.ok(abstractNodeEntity).build();
     } catch (IllegalArgumentException e) {
       return Response.status(Status.BAD_REQUEST).entity(e.getMessage()).build();
+    } catch (DocumentSharingRefusedException e) {
+      // The document's space keeps its documents inside: the body is the rule's code
+      e.audit(RestUtils.getCurrentUser(), DocumentSharingRefusedException.REST_CHANNEL);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessageCode()).build();
     } catch (IllegalAccessException e) {
       return Response.status(Status.FORBIDDEN).entity(e.getMessage()).build();
     } catch (ObjectNotFoundException e) {
@@ -806,7 +815,7 @@ public class DocumentFileRest implements ResourceContainer {
   @Operation(summary = "Move documents", method = "POST", description = "This move a giving document.")
   @ApiResponses(value = {@ApiResponse(responseCode = "200", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
-          @ApiResponse(responseCode = "403", description = "Unauthorized operation"),
+          @ApiResponse(responseCode = "403", description = "The destination refuses the add, or the document's space keeps its documents inside and the destination lies outside it: the body is the refusal's message code"),
           @ApiResponse(responseCode = "404", description = "Resource not found")})
   public Response moveDocument (@Parameter(description = "document id") @QueryParam("documentID") String documentID,
                                 @Parameter(description = "ownerId") @QueryParam("ownerId") Long ownerId,
@@ -830,6 +839,10 @@ public class DocumentFileRest implements ResourceContainer {
                                                  .build();
     } catch (ObjectNotFoundException e) {
       return Response.status(HTTPStatus.NOT_FOUND).build();
+    } catch (DocumentSharingRefusedException e) {
+      // The document's space keeps its documents inside: the body is the rule's code
+      e.audit(RestUtils.getCurrentUser(), DocumentSharingRefusedException.REST_CHANNEL);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessageCode()).build();
     } catch (IllegalAccessException e) {
       // The destination refuses the add (D-37): the body is the refusal's message code
       LOG.debug("Document {} cannot be moved to {}", documentID, destPath, e);
@@ -1248,7 +1261,7 @@ public class DocumentFileRest implements ResourceContainer {
   @Operation(summary = "document shortcut", method = "POST", description = "Creates a document shortcut.")
   @ApiResponses(value = {@ApiResponse(responseCode = "200", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
-          @ApiResponse(responseCode = "403", description = "Unauthorized operation"),
+          @ApiResponse(responseCode = "403", description = "The document's space keeps its documents inside and the destination lies outside it: the body is the rule's message code"),
           @ApiResponse(responseCode = "404", description = "Resource not found")})
   public Response createShortcut (@Parameter(description = "document id") @QueryParam("documentID") String documentID,
                                   @Parameter(description = "new path") @QueryParam("destPath") String destPath,
@@ -1266,6 +1279,10 @@ public class DocumentFileRest implements ResourceContainer {
     } catch (ObjectAlreadyExistsException e) {
       LOG.warn("Document with same name already exists", e);
       return Response.status(HTTPStatus.CONFLICT).build();
+    } catch (DocumentSharingRefusedException e) {
+      // The document's space keeps its documents inside: the body is the rule's code
+      e.audit(RestUtils.getCurrentUser(), DocumentSharingRefusedException.REST_CHANNEL);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessageCode()).build();
     } catch (IllegalArgumentException e) {
       // A destination that is not a folder: the body is the refusal's message code
       LOG.debug("Document {} cannot get a shortcut under {}", documentID, destPath, e);

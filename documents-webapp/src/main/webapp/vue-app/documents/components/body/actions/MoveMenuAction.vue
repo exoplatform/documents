@@ -55,7 +55,7 @@ export default {
       return path.substring(0, path.lastIndexOf('/'));
     },
     moveDocument(){
-      this.$root.$emit('open-document-tree-selector-drawer', this.file, 'move', this.isMultiSelection, this.showCurrentLocation);
+      this.$root.$emit('open-document-tree-selector-drawer', this.file, 'move', this.isMultiSelection, this.showCurrentLocation, this.selectedDocuments);
       if (this.isMobile) {
         this.$root.$emit('close-file-action-menu');
       }
