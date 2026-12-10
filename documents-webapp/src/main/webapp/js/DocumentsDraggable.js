@@ -280,7 +280,8 @@
                 const canAdd = rowElem.dataset.canadd !== 'false';
                 // A drop on a folder lands in that folder, a drop on a file in the open folder
                 // (DocumentsMain#handleMoveDroppedDocuments): that folder's rights decide it
-                const allowed = isFolder ? !sourceIds.includes(destinationId) && canEdit && canAdd : canDropOnListFiles();
+                const allowed = isFolder ? !sourceIds.includes(destinationId) && canEdit && canAdd
+                    && !leavesKeptInsideSpace(rowElem.dataset.spaceName) : canDropOnListFiles();
                 if (Math.abs(currStartY - rowStartY) < rowSize.height / 2) {
                     rowElem.classList.add('is-dragover', 'grey', 'lighten-3');
                     dragTooltipElement.style.cursor = allowed ? 'default' : 'not-allowed';
@@ -345,7 +346,16 @@
             && (currentOpenedFolder?.acl?.canEdit || currentOpenedFolder?.accessList?.canEdit)
             && canAdd !== false
             // a move goes to the open folder's path: a folder shortcut's is the link's, which holds no child
-            && !currentOpenedFolder?.symlink;
+            && !currentOpenedFolder?.symlink
+            // a listed folder names its space; a breadcrumb item does not, and the server decides its drop
+            && !(currentOpenedFolder?.acl && leavesKeptInsideSpace(currentOpenedFolder.acl.spacePrettyName));
+    }
+
+    // A dragged document its space keeps inside (its row's data-kept-inside-space) moves only into
+    // that space: a listed folder of another space, or of none, refuses it, as the server does
+    function leavesKeptInsideSpace(destinationSpaceName) {
+        return dragElements.some(element => element.dataset.keptInsideSpace !== undefined
+            && element.dataset.keptInsideSpace !== (destinationSpaceName || ''));
     }
 
     function getBreadCrumbListElement() {

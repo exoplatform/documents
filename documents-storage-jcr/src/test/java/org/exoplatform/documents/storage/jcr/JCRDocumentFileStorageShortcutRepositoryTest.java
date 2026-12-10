@@ -57,6 +57,7 @@ import org.mockito.MockedStatic;
 import org.exoplatform.container.StandaloneContainer;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -185,7 +186,13 @@ class JCRDocumentFileStorageShortcutRepositoryTest {
                                          null,
                                          null,
                                          null,
-                                         org.mockito.Mockito.mock(TrashStorage.class));
+                                         org.mockito.Mockito.mock(TrashStorage.class)) {
+      // no space keeps these documents inside: the shortcuts are decided here on their rights only
+      @Override
+      protected DocumentSpaceGuard getDocumentSpaceGuard() {
+        return org.mockito.Mockito.mock(DocumentSpaceGuard.class);
+      }
+    };
   }
 
   @AfterAll

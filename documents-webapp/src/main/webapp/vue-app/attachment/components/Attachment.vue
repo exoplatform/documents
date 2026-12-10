@@ -242,6 +242,13 @@ export default {
           ).then(() => {
             this.$root.$emit('entity-attachments-updated');
             document.dispatchEvent(new CustomEvent('entity-attachments-updated'));
+          }).catch(e => {
+            // a move its space's settings refuse shows its rule's label: that file stays where it is
+            if (e?.message === 'documents.space.keptInside.copyMoveShortcut') {
+              this.$root.$emit('alert-message', this.$t(e.message), 'error');
+            } else {
+              console.error(e);
+            }
           });
         }
       });

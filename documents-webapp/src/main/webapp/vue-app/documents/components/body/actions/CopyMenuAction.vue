@@ -35,6 +35,9 @@ export default {
       const copyContent = {
         id: this.file.id,
         path: this.file.path,
+        // a document its space keeps inside is pasted only in a folder of that space
+        keptInsideSpace: !!this.file.acl?.keptInsideSpace,
+        spacePrettyName: this.file.acl?.spacePrettyName || null,
       };
       localStorage.setItem('documentCopiedItem', JSON.stringify(copyContent));
       this.$root.$emit('copied-element');

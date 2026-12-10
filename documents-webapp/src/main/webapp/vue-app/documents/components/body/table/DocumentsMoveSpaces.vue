@@ -50,21 +50,34 @@
           </div>
         </template>
         <template #item="{ item }">
+          <!-- a space the moved documents may not go to stays listed, disabled with the reason -->
           <v-list-item
-            class="px-3"
+            :aria-disabled="isOutside(item) ? 'true' : null"
+            class="moveSpaceItem px-3"
             @click="updateSpace(item)">
-            <div class="identitySuggester no-border ma-0 no-border">
-              <v-chip
-                class="identitySuggesterItem d-flex align-center"
-                close>
-                <v-avatar left>
-                  <v-img :src="item.avatarUrl" />
-                </v-avatar>
-                <span class="text-truncate flex-grow-1">
-                  {{ item.displayName }}
-                </span>
-              </v-chip>
-            </div>
+            <v-tooltip
+              :disabled="!isOutside(item)"
+              content-class="keptInsideSpaceTooltip"
+              bottom>
+              <template #activator="{ on }">
+                <div
+                  class="identitySuggester no-border ma-0 no-border"
+                  v-on="on">
+                  <v-chip
+                    :disabled="isOutside(item)"
+                    class="identitySuggesterItem d-flex align-center"
+                    close>
+                    <v-avatar left>
+                      <v-img :src="item.avatarUrl" />
+                    </v-avatar>
+                    <span class="text-truncate flex-grow-1">
+                      {{ item.displayName }}
+                    </span>
+                  </v-chip>
+                </div>
+              </template>
+              <span>{{ $t('documents.tooltip.keptInsideSpace.copyMoveShortcut') }}</span>
+            </v-tooltip>
           </v-list-item>
         </template>
       </v-combobox>
@@ -80,6 +93,11 @@ export default {
       default: () => {
         return {};
       }
+    },
+    // The spaces keeping inside a moved document: no other space is a destination
+    keptInsideSpaces: {
+      type: Array,
+      default: () => []
     }
   },
   data() {
@@ -124,7 +142,13 @@ export default {
     },
     filterSpaces(item, queryText) {
       return  item.displayName.toLocaleLowerCase().indexOf(queryText.toLocaleLowerCase()) >-1;},
+    isOutside(space) {
+      return this.keptInsideSpaces.some(spaceName => spaceName !== space?.prettyName);
+    },
     updateSpace(space) {
+      if (this.isOutside(space)) {
+        return;
+      }
       this.$root.$emit('current-space',space);
       this.spaceModel = space;
     },

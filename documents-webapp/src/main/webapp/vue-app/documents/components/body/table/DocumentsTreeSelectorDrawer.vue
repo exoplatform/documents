@@ -19,6 +19,7 @@
               <div class="flex-grow-1">
                 <documents-move-spaces
                   :space="space"
+                  :kept-inside-spaces="keptInsideSpaces"
                   :is-mobile="isMobile" />
               </div>
             </div>
@@ -101,8 +102,8 @@
           {{ $t('documents.move.drawer.button.cancel') }}
         </v-btn>
         <v-tooltip
-          :disabled="destinationCanAdd"
-          content-class="cannotAddToFolderTooltip"
+          :disabled="destinationCanAdd && !leavesKeptInsideSpace"
+          :content-class="leavesKeptInsideSpace ? 'keptInsideSpaceTooltip' : 'cannotAddToFolderTooltip'"
           top>
           <template #activator="{ on, attrs }">
             <div
@@ -119,7 +120,7 @@
               </v-btn>
             </div>
           </template>
-          <span>{{ $t('documents.tooltip.cannotAddToFolder') }}</span>
+          <span>{{ leavesKeptInsideSpace ? $t('documents.tooltip.keptInsideSpace.copyMoveShortcut') : $t('documents.tooltip.cannotAddToFolder') }}</span>
         </v-tooltip>
       </div>
     </template>
@@ -151,6 +152,7 @@ export default {
     groupId: '',
     space: [],
     file: {},
+    selectedDocuments: [],
     actionType: '',
     isLoading: false,
     isMultiSelection: false,
@@ -161,12 +163,23 @@ export default {
       return this.items && this.items.length && [this.items[0].name] || [];
     },
     disableButton() {
-      return !this.space || !this.destinationCanAdd || this.space.displayName === this.spaceDisplayName && this.destinationFolderPath && this.destinationFolderPath === this.currentFolderPath;
+      return !this.space || !this.destinationCanAdd || this.leavesKeptInsideSpace || this.space.displayName === this.spaceDisplayName && this.destinationFolderPath && this.destinationFolderPath === this.currentFolderPath;
     },
     // The move and the shortcut write in the destination folder: refused where the user may not add
     destinationCanAdd() {
       // a move or a shortcut goes to the destination's path: a folder shortcut's is the link's, which holds no child
       return this.destinationAccessList?.canAdd !== false && !this.destinationIsShortcut;
+    },
+    // The spaces whose "Keep documents inside the space" keeps a moved
+    // document, a shortcut's target's space for a shortcut: the destination
+    // must lie in each of them, so another space or a personal drive is refused
+    keptInsideSpaces() {
+      const documents = this.selectedDocuments.length ? this.selectedDocuments : [this.file];
+      return [...new Set(documents.filter(document => document?.acl?.keptInsideSpace).map(document => document.acl.spacePrettyName))];
+    },
+    leavesKeptInsideSpace() {
+      const destinationSpaceName = this.space?.prettyName || null;
+      return this.keptInsideSpaces.some(spaceName => spaceName !== destinationSpaceName);
     },
     drawerTitle() {
       return this.actionType === 'move' ? this.$t('documents.move.drawer.title', {0: this.file?.name}) : this.$t('documents.shortcut.drawer.title');
@@ -189,9 +202,10 @@ export default {
       this.retrieveDocumentTree(ownerId)
         .then(() => this.readRootAccessList(ownerId));
     });
-    this.$root.$on('open-document-tree-selector-drawer', (file, actionType, isMultiSelection, showCurrentLocation) => {
+    this.$root.$on('open-document-tree-selector-drawer', (file, actionType, isMultiSelection, showCurrentLocation, selectedDocuments) => {
       this.actionType = actionType;
       this.isMultiSelection = isMultiSelection;
+      this.selectedDocuments = isMultiSelection && selectedDocuments?.length ? selectedDocuments.slice() : [];
       this.showCurrentLocation = showCurrentLocation;
       if (file) {
         this.open(file);
@@ -202,6 +216,10 @@ export default {
     });
     this.$root.$on('shortcut-created', () => {
       this.close();
+    });
+    // a refused or failed move or shortcut leaves the drawer open, usable again
+    this.$root.$on('documents-tree-selector-action-failed', () => {
+      this.isLoading = false;
     });
     this.$root.$on('cancel-action', () => {
       this.cancel();
@@ -232,6 +250,8 @@ export default {
       this.destinationIsShortcut = false;
       this.retrieveDocumentTree();
       this.space = {
+        // the drive the drawer opens on: the page's space, or the user's personal drive, in no space
+        prettyName: this.spaceName || null,
         displayName: this.spaceDisplayName ? this.spaceDisplayName : this.userName,
         avatarUrl: this.spaceDisplayName ? `${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/social/spaces/${this.spaceName}/avatar` :
           `${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/social/users/${this.userName}/avatar`,

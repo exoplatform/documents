@@ -21,9 +21,11 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
 import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 /**
- * A change to a document's access the document's space refuses. Its message is
- * the code naming the rule; it carries the space and the document so that the
- * entry point which received the request logs the refusal with its channel.
+ * An operation on a document that the document's space refuses: a change to
+ * its access, or a copy, a move or a shortcut taking it out of the space. Its
+ * message is the code naming the rule; it carries the space and the document
+ * so that the entry point which received the request logs the refusal with its
+ * channel.
  */
 public class DocumentSharingRefusedException extends SpaceSecurityRefusedException {
 
@@ -35,6 +37,24 @@ public class DocumentSharingRefusedException extends SpaceSecurityRefusedExcepti
 
   /** The space keeps its documents inside: no public link is created. */
   public static final String KEPT_INSIDE_PUBLIC_LINK   = "documents.space.keptInside.publicLink";
+
+  /**
+   * The space keeps its documents inside: a copy, a move or a shortcut that
+   * takes a document out of it is refused.
+   */
+  public static final String KEPT_INSIDE_COPY_MOVE_SHORTCUT = "documents.space.keptInside.copyMoveShortcut";
+
+  /** A copy of the document, a duplicate in its own folder included. */
+  public static final String COPY_ACTION               = "copy";
+
+  /** A move of the document to another folder. */
+  public static final String MOVE_ACTION               = "move";
+
+  /** The creation of a shortcut to the document. */
+  public static final String CREATE_SHORTCUT_ACTION    = "createShortcut";
+
+  /** The creation of a new document from the document as its template. */
+  public static final String CREATE_FROM_TEMPLATE_ACTION = "createFromTemplate";
 
   /** A change of the document's access list, a share included. */
   public static final String CHANGE_PERMISSIONS_ACTION = "changePermissions";

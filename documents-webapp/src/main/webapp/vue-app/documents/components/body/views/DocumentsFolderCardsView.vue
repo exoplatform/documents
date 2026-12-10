@@ -72,6 +72,8 @@
             data-isFolder="true"
             :data-canEdit="canEditFile(folder)? 'true': 'false'"
             :data-canAdd="canAddToFile(folder)? 'true': 'false'"
+            :data-kept-inside-space="folder.acl && folder.acl.keptInsideSpace ? folder.acl.spacePrettyName || '' : null"
+            :data-space-name="folder.acl && folder.acl.spacePrettyName || ''"
             class="card-item flex-shrink-0 mb-3 me-3 pa-0"
             role="listitem">
             <documents-folder-card
@@ -97,6 +99,8 @@
             data-isFolder="false"
             :data-canEdit="canEditFile(file)? 'true': 'false'"
             :data-canAdd="canAddToFile(file)? 'true': 'false'"
+            :data-kept-inside-space="file.acl && file.acl.keptInsideSpace ? file.acl.spacePrettyName || '' : null"
+            :data-space-name="file.acl && file.acl.spacePrettyName || ''"
             draggable="true"
             class="card-item flex-shrink-0 mb-3 me-3 pa-0"
             role="listitem">
