@@ -30,6 +30,7 @@ import org.exoplatform.commons.ObjectAlreadyExistsException;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.TranscriptionStatus;
 import org.exoplatform.documents.constant.UploadConflictAction;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.space.model.Space;
@@ -198,6 +199,11 @@ public interface DocumentFileStorage {
    * @return  {@link AbstractNode}
    * @throws IllegalAccessException when the user isn't allowed to access
    *           documents of the designated parentFolderId
+   * @throws DocumentSharingRefusedException when the document's space keeps
+   *           its documents inside and the node's folder lies outside it: a shortcut kept
+   *           outside its target's space
+   *           ({@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT}),
+   *           decided before anything is written
    * @throws ObjectNotFoundException when folderId doesn't exisits
    */
   AbstractNode duplicateDocument(long ownerId, String fileId, String prefixClone, Identity aclIdentity) throws IllegalAccessException, ObjectNotFoundException;
@@ -209,9 +215,43 @@ public interface DocumentFileStorage {
    * @param destintionNodeId Id of the destination folder
    * @param aclIdentity      {@link Identity} of the user acessing files
    * @return {@link AbstractNode}
+   * @throws DocumentSharingRefusedException when the document's space keeps
+   *           its documents inside and the destination lies outside it
+   *           ({@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT}),
+   *           decided before anything is written
    * @throws ObjectNotFoundException when folderId doesn't exisits
    */
-  public AbstractNode copyDocument(String nodeId, String destintionNodeId, Identity aclIdentity) throws ObjectNotFoundException;
+  public AbstractNode copyDocument(String nodeId, String destintionNodeId, Identity aclIdentity) throws IllegalAccessException,
+                                                                                                ObjectNotFoundException;
+
+  /**
+   * Decides, under "Keep documents inside the space", whether a document may
+   * be copied into a folder, with the rule a copy applies, on the folder an
+   * import writes into, without writing anything.
+   * The document and the folder are read in the session of the current
+   * thread's user ({@code getUserSessionProvider}): the identity given must be
+   * the request's user. A folder shortcut is followed there to its folder,
+   * not found when the user cannot read it, and decided even when that folder
+   * is in the trash, where {@link #copyDocument} answers not found. The space
+   * guard then decides each node's space: a shortcut as its target, which it
+   * reads through a system session, even one the user cannot read, and a node
+   * in the trash, read by its id too, by its restore path; whether the write
+   * that follows may go into a trashed folder is that write's own rule.
+   *
+   * @param sourceId identifier of the document copied
+   * @param destinationFolderId identifier of the folder the copy goes to
+   * @param aclIdentity {@link Identity} of the user copying it
+   * @param action the operation, reported when the refusal is logged
+   * @throws DocumentSharingRefusedException when the document's space keeps
+   *           its documents inside and the destination lies outside it
+   *           ({@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT}),
+   *           decided before anything is written
+   * @throws ObjectNotFoundException when the user cannot read the document
+   *           or the folder
+   * @throws IllegalArgumentException when the destination is not a folder
+   */
+  void checkCanCopyInto(String sourceId, String destinationFolderId, Identity aclIdentity, String action) throws IllegalAccessException,
+                                                                                                          ObjectNotFoundException;
 
   /**
    * Creates a document from a template document: copies the template node, or
@@ -229,6 +269,10 @@ public interface DocumentFileStorage {
    * @return the created {@link AbstractNode}, the copy itself
    * @throws IllegalAccessException when the user may not add a document to the
    *           destination folder
+   * @throws DocumentSharingRefusedException when the template's space keeps
+   *           its documents inside and the destination lies outside it
+   *           ({@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT}),
+   *           decided before anything is written
    * @throws ObjectNotFoundException when the template document or the
    *           destination folder doesn't exist
    * @throws ObjectAlreadyExistsException when the destination folder already
@@ -255,6 +299,11 @@ public interface DocumentFileStorage {
    *           do not give the user add_node and set_property and that the user
    *           does not own in their own personal folder, or a node that is not
    *           a folder); nothing is written then
+   * @throws DocumentSharingRefusedException when the document's space keeps
+   *           its documents inside and the destination lies outside it or
+   *           cannot be read
+   *           ({@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT}),
+   *           decided before anything is written
    * @throws ObjectNotFoundException when folderId doesn't exisits
    * @throws ObjectAlreadyExistsException when file with same name already exists
    *           in the target path
@@ -927,6 +976,10 @@ public interface DocumentFileStorage {
    * @param aclIdentity    user identity id
    * @param conflictAction conflict action
    * @throws IllegalAccessException
+   * @throws DocumentSharingRefusedException when the document's space keeps
+   *           its documents inside and the destination folder lies outside it
+   *           ({@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT}),
+   *           decided before anything is written
    * @throws ObjectAlreadyExistsException
    * @throws IllegalArgumentException with the message code
    *           {@code destination_is_not_a_folder} when the destination is

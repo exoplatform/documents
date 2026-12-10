@@ -1877,6 +1877,67 @@ public class DocumentFileRestTest {
     assertEquals("destination_is_not_a_folder", response.getEntity());
   }
 
+  /**
+   * A copy, a duplicate, a move, a shortcut and a template copy that would
+   * take a document out of a space keeping its documents inside answer 403
+   * with the rule's code as their body, and each logs one refusal on the REST
+   * channel, naming the user. Mutants, one per endpoint: its refusal catch
+   * removed (the duplicate answers 401, the shortcut 500, the move and the
+   * template copy 403 with no log line).
+   */
+  @Test
+  public void aCopyMoveOrShortcutOutOfAProtectedSpaceAnswers403WithItsCodeAndIsLogged() throws Exception {
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(2L);
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+    DocumentFileService documentFileService1 = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = new DocumentFileRest(documentFileService1,
+                                                              spaceService,
+                                                              identityManager,
+                                                              metadataService,
+                                                              settingService,
+                                                              publicDocumentAccessService,
+                                                              externalDownloadService,
+                                                              documentWebDavService);
+    when(documentFileService1.copyDocument("123", "dest", 2L)).thenThrow(keptInsideRefusal(DocumentSharingRefusedException.COPY_ACTION));
+    when(documentFileService1.duplicateDocument(1L, "123", "Copy of", 2L)).thenThrow(keptInsideRefusal(DocumentSharingRefusedException.COPY_ACTION));
+    doThrow(keptInsideRefusal(DocumentSharingRefusedException.MOVE_ACTION)).when(documentFileService1)
+                                                                       .moveDocument(1L, "123", "/dest", 2L, "keepBoth");
+    doThrow(keptInsideRefusal(DocumentSharingRefusedException.CREATE_SHORTCUT_ACTION)).when(documentFileService1)
+                                                                                  .createShortcut("123", "/dest", "mary", null);
+    when(documentFileService1.createDocumentFromTemplateDocument(0L, "123", "dest", "copy", 2L))
+                                                                                              .thenThrow(keptInsideRefusal(DocumentSharingRefusedException.CREATE_FROM_TEMPLATE_ACTION));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      assertKeptInsideRefusal(documentFileRest1.duplicateDocument(1L, "123", "dest", null, null));
+      assertKeptInsideRefusal(documentFileRest1.duplicateDocument(1L, "123", null, "Copy of", null));
+      assertKeptInsideRefusal(documentFileRest1.moveDocument("123", 1L, "/dest", "keepBoth"));
+      assertKeptInsideRefusal(documentFileRest1.createShortcut("123", "/dest", null));
+      assertKeptInsideRefusal(documentFileRest1.createDocumentFromTemplateDocument(null, "123", "dest", "copy", null));
+
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "123",
+                                                          DocumentSharingRefusedException.COPY_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL),
+                   times(2));
+      for (String action : List.of(DocumentSharingRefusedException.MOVE_ACTION,
+                                   DocumentSharingRefusedException.CREATE_SHORTCUT_ACTION,
+                                   DocumentSharingRefusedException.CREATE_FROM_TEMPLATE_ACTION)) {
+        audit.verify(() -> SpaceSecurityAudit.actionRefused(7L, "123", action, "mary", DocumentSharingRefusedException.REST_CHANNEL));
+      }
+      audit.verifyNoMoreInteractions();
+    }
+  }
+
+  private static DocumentSharingRefusedException keptInsideRefusal(String action) {
+    return new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT, 7L, "123", action);
+  }
+
+  private static void assertKeptInsideRefusal(Response response) {
+    assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT, response.getEntity());
+  }
+
   private MockedStatic<RestUtils> mockRestUtils() {
     if (REST_UTILS == null) {
       REST_UTILS = mockStatic(RestUtils.class);

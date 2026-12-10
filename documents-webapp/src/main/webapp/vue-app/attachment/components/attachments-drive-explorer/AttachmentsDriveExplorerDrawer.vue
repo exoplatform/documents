@@ -207,8 +207,8 @@
           {{ $t('attachments.drawer.cancel') }}
         </v-btn>
         <v-tooltip
-          :disabled="!cannotAddToDestination"
-          content-class="cannotAddToFolderTooltip"
+          :disabled="!cannotAddToDestination && !leavesKeptInsideSpace"
+          :content-class="leavesKeptInsideSpace ? 'keptInsideSpaceTooltip' : 'cannotAddToFolderTooltip'"
           top>
           <template #activator="{ on, attrs }">
             <div
@@ -223,7 +223,7 @@
               </v-btn>
             </div>
           </template>
-          <span>{{ $t('documents.tooltip.cannotAddToFolder') }}</span>
+          <span>{{ leavesKeptInsideSpace ? $t('documents.tooltip.keptInsideSpace.copyMoveShortcut') : $t('documents.tooltip.cannotAddToFolder') }}</span>
         </v-tooltip>
       </div>
     </template>
@@ -304,6 +304,9 @@ export default {
       modeFolderSelection: true, // destination folder picker
       modeFolderSelectionForFile: false, // destination for a single moved file
       movedFile: {},
+      // The drive a moved file's space keeps it in, as currentDrive names it ('' when that space
+      // cannot be read: every drive is outside); null when no space keeps it inside
+      movedFileKeptInsideDrive: null,
       // Folder CRUD
       renameFolderAction: false,
       newName: '',
@@ -365,7 +368,7 @@ export default {
     },
     selectFromDrivesEnabled() {
       if (this.modeFolderSelection) {
-        return !this.cannotAddToDestination;
+        return !this.cannotAddToDestination && !this.leavesKeptInsideSpace;
       }
       return this.isSelectedFromDrivesFiles || this.isRemovedFromDrivesFiles;
     },
@@ -374,6 +377,12 @@ export default {
     cannotAddToDestination() {
       const openedFolder = this.breadcrumb && this.breadcrumb.length && this.breadcrumb[this.breadcrumb.length - 1];
       return this.modeFolderSelection && openedFolder?.accessList?.canAdd === false;
+    },
+    // A moved file whose space keeps its documents inside goes only to a folder of that space's drive
+    leavesKeptInsideSpace() {
+      return this.modeFolderSelectionForFile
+        && this.movedFileKeptInsideDrive !== null
+        && this.currentDrive?.name !== this.movedFileKeptInsideDrive;
     },
   },
   watch: {
@@ -409,6 +418,7 @@ export default {
       this.modeFolderSelection = true;
       this.modeFolderSelectionForFile = true;
       this.movedFile = file;
+      this.readKeptInsideDrive(file);
       this.openAttachmentsDriveExplorerDrawer();
     });
     // The reused breadcrumb brokers navigation: nav-tree selection ('open-folder')
@@ -495,6 +505,33 @@ export default {
     // Breadcrumb re-emits 'document-open-home' for the personal root (Private).
     handleDocumentOpenHome() {
       this.openMyDocuments();
+    },
+    // Reads whether the moved file's space keeps it inside, and that space's drive: the
+    // picker then disables the other drives. The server decides alone until it is read,
+    // or when it cannot be.
+    readKeptInsideDrive(file) {
+      this.movedFileKeptInsideDrive = null;
+      if (!file?.id) {
+        return;
+      }
+      return this.$documentFileService.getDocumentById(file.id)
+        .then(document => {
+          if (!document?.acl?.keptInsideSpace || file !== this.movedFile) {
+            return;
+          }
+          return this.$spaceService.getSpaceByPrettyName(document.acl.spacePrettyName)
+            .then(space => {
+              if (file === this.movedFile) {
+                this.movedFileKeptInsideDrive = space?.groupId ? this.driveNameFromGroupId(space.groupId) : '';
+              }
+            })
+            .catch(() => {
+              if (file === this.movedFile) {
+                this.movedFileKeptInsideDrive = '';
+              }
+            });
+        })
+        .catch(() => this.movedFileKeptInsideDrive = null);
     },
     // ".spaces.<group>" ECMS drive name from a space groupId (else Personal).
     driveNameFromGroupId(groupId) {
