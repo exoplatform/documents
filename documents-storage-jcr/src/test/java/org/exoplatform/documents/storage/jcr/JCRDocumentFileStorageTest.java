@@ -4002,9 +4002,6 @@ public class JCRDocumentFileStorageTest {
     when(((ExtendedNode) currentNode).getIdentifier()).thenReturn("1");
     when(sharedNode.hasNode("report.pdf")).thenReturn(true);
     when(sharedNode.getNode("report.pdf")).thenReturn(linkNode);
-    Property linkTarget = mock(Property.class);
-    when(linkNode.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(true);
-    when(linkNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(linkTarget);
 
     // the link of that name points to another document of the same name: it stays
     when(linkTarget.getString()).thenReturn("2");
