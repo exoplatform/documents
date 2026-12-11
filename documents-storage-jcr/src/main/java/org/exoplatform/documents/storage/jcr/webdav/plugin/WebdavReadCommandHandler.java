@@ -80,13 +80,16 @@ import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.StreamSupport;
 
 import javax.jcr.Item;
+import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
 import javax.jcr.RepositoryException;
@@ -100,6 +103,7 @@ import org.apache.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 import org.exoplatform.commons.utils.ListAccess;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.storage.jcr.util.ACLProperties;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.documents.storage.jcr.webdav.model.JcrNamespaceContext;
@@ -108,6 +112,8 @@ import org.exoplatform.documents.webdav.model.WebDavFileDownload;
 import org.exoplatform.documents.webdav.model.WebDavItem;
 import org.exoplatform.documents.webdav.model.WebDavItemProperty;
 import org.exoplatform.documents.webdav.model.constant.FileConstants;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.impl.core.NodeImpl;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.model.Profile;
@@ -167,8 +173,12 @@ public class WebdavReadCommandHandler {
       result.addProperty(getIsFolderItemProperty());
       result.addProperty(getReadOnlyACL());
       if (depth > 0) {
-        addWebDavUserItem(session, requestedPropertyNames, requestPropertyNamesOnly, depth - 1, baseUri, username, result);
-        addWebDavSpaceItems(session, requestedPropertyNames, requestPropertyNamesOnly, depth - 1, baseUri, username, result);
+        // the drive list names the drives, never their contents, whatever
+        // the Depth: a numeric Depth above 1, which RFC 4918 does not define,
+        // would otherwise list the documents of a drive whose space keeps them
+        // inside, which every method but GET and HEAD refuses on its own path
+        addWebDavUserItem(session, requestedPropertyNames, requestPropertyNamesOnly, 0, baseUri, username, result);
+        addWebDavSpaceItems(session, requestedPropertyNames, requestPropertyNamesOnly, 0, baseUri, username, result);
       }
       return result;
     } else if (pathCommandHandler.isIdentityRootWebDavPath(webDavPath)) {
@@ -306,6 +316,76 @@ public class WebdavReadCommandHandler {
     Node node = getNode(session, jcrPath, version);
     Calendar lastModifiedDate = getLastModifiedDate(node);
     return lastModifiedDate == null ? 0l : lastModifiedDate.getTimeInMillis();
+  }
+
+  /**
+   * Refuses, under "Keep documents inside the space", a request on a path of a
+   * space that keeps its documents inside, and a COPY or a MOVE taking a
+   * document out of such a space or into one. The path is read with the user's
+   * session, as its method resolves it: its node, or, when it names nothing the
+   * user reads, the nearest of its folders the user reads, walked up to its
+   * drive. Every method is refused when that node lies, by the path the
+   * repository reports for it, in the drive of such a space. A COPY or a MOVE
+   * is refused as well when the folder its Destination lands in, read the same
+   * way from the Destination's own folder, lies in such a drive or is a
+   * shortcut to one of its folders; and when the node it copies or moves is
+   * such a space's document as {@link DocumentSpaceGuard#getDocumentSpace}
+   * reads it, a shortcut decided as its target, one whose target is gone by
+   * its own path, save a MOVE that keeps it in the requesting user's own
+   * personal drive. A path whose node and folders the user reads none of, the
+   * drive list included, gets no decision: its method then answers it as for a
+   * path that does not exist. Each space's setting is read once per check, and
+   * a setting that cannot be read refuses
+   * ({@link DocumentSpaceGuard#isDocumentsKeptInside}).
+   *
+   * @param session the requesting user's session
+   * @param webDavPath the request's path
+   * @param webDavDestinationPath the Destination of a COPY or a MOVE, null
+   *          otherwise
+   * @param action the request's method, lower-cased, reported when the
+   *          refusal is logged: {@link DocumentSharingRefusedException#COPY_ACTION}
+   *          and {@link DocumentSharingRefusedException#MOVE_ACTION} for a COPY
+   *          and a MOVE
+   * @throws DocumentSharingRefusedException when the request is refused,
+   *           carrying the space and the document the path names: the node's
+   *           own identifier when its drive decided, a shortcut's target's
+   *           otherwise, none for a path not written yet
+   * @throws RepositoryException when a node read cannot be decided: the
+   *           caller refuses
+   */
+  public void checkKeptInside(Session session,
+                              String webDavPath,
+                              String webDavDestinationPath,
+                              String action) throws DocumentSharingRefusedException, RepositoryException {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Map<Long, Boolean> keptInside = new HashMap<>();
+    Node node = readNode(session, webDavPath);
+    Space space = getKeptInsideDriveSpace(guard, node == null ? readNearestFolder(session, webDavPath) : node, keptInside);
+    boolean refusedByDrive = space != null;
+    Node destinationFolder = webDavDestinationPath == null ? null : readNearestFolder(session, webDavDestinationPath);
+    if (space == null) {
+      space = getKeptInsideDriveSpace(guard, destinationFolder, keptInside);
+    }
+    if (space == null) {
+      space = getKeptInsideDocumentSpace(guard, destinationFolder, keptInside);
+    }
+    boolean move = DocumentSharingRefusedException.MOVE_ACTION.equals(action);
+    if (space == null && (move || DocumentSharingRefusedException.COPY_ACTION.equals(action))) {
+      space = getKeptInsideDocumentSpace(guard, node, keptInside);
+      if (space != null && move && staysInOwnDocuments(session, webDavPath, node, destinationFolder)) {
+        space = null;
+      }
+    }
+    if (space != null) {
+      String documentId = null;
+      if (node != null) {
+        documentId = refusedByDrive ? ((ExtendedNode) node).getIdentifier() : guard.getDocumentIdentifier(node);
+      }
+      throw new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                space.getSpaceId(),
+                                                documentId,
+                                                action);
+    }
   }
 
   @SneakyThrows
@@ -887,6 +967,113 @@ public class WebdavReadCommandHandler {
 
   private String getParentVisibleNodeName(Node node) throws RepositoryException {
     return pathCommandHandler.getParentVisibleNodeName(node);
+  }
+
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
+  }
+
+  /**
+   * @return the space keeping its documents inside whose drive holds the node,
+   *         by the path the repository reports for it; null for none, or no
+   *         node
+   */
+  private Space getKeptInsideDriveSpace(DocumentSpaceGuard guard,
+                                        Node node,
+                                        Map<Long, Boolean> keptInside) throws RepositoryException {
+    Space space = node == null ? null : guard.getPathSpace(node.getPath());
+    return isKeptInside(guard, space, keptInside) ? space : null;
+  }
+
+  /**
+   * @return the space keeping its documents inside that the node belongs to as
+   *         a document, a shortcut decided as its target, one whose target is
+   *         gone by its own path; null for none, or no node
+   */
+  private Space getKeptInsideDocumentSpace(DocumentSpaceGuard guard,
+                                           Node node,
+                                           Map<Long, Boolean> keptInside) throws RepositoryException {
+    if (node == null) {
+      return null;
+    }
+    Space space;
+    try {
+      space = guard.getDocumentSpace(node);
+    } catch (ItemNotFoundException e) {
+      LOG.debug("WebDAV node {} points to an item that is gone: decided by its own path", node.getPath(), e);
+      space = guard.getPathSpace(node.getPath());
+    }
+    return isKeptInside(guard, space, keptInside) ? space : null;
+  }
+
+  /**
+   * @return whether a MOVE keeps its node in the personal drive it lies in, of
+   *         the requesting user: the path names that user's own drive, and the
+   *         node and the folder the Destination lands in lie in it, by the
+   *         paths the repository reports
+   */
+  private boolean staysInOwnDocuments(Session session,
+                                      String webDavPath,
+                                      Node node,
+                                      Node destinationFolder) throws RepositoryException {
+    Long identityId = pathCommandHandler.getIdentityIdFromWebDavPath(webDavPath);
+    Identity identity = identityId == null || destinationFolder == null ? null : identityManager.getIdentity(identityId);
+    if (identity == null || !identity.isUser() || !StringUtils.equals(identity.getRemoteId(), session.getUserID())) {
+      return false;
+    }
+    String driveRoot = pathCommandHandler.getIdentityBaseJcrPath(identityId);
+    String destinationPath = destinationFolder.getPath();
+    return StringUtils.startsWith(node.getPath(), driveRoot + "/")
+           && (StringUtils.equals(destinationPath, driveRoot) || StringUtils.startsWith(destinationPath, driveRoot + "/"));
+  }
+
+  private boolean isKeptInside(DocumentSpaceGuard guard, Space space, Map<Long, Boolean> keptInside) {
+    return space != null && keptInside.computeIfAbsent(space.getSpaceId(), spaceId -> guard.isDocumentsKeptInside(space));
+  }
+
+  /**
+   * @return the node of the nearest of the path's folders the user reads,
+   *         walked up to its drive; null when the user reads none of them
+   */
+  private Node readNearestFolder(Session session, String webDavPath) {
+    String folderPath = webDavPath;
+    while (!StringUtils.equals(folderPath, "/")) {
+      folderPath = getParentWebDavPath(folderPath);
+      Node folder = readNode(session, folderPath);
+      if (folder != null) {
+        return folder;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * @return the node the path names, read with the session, as the methods
+   *         resolve it: a property's node for a property's path; null for a
+   *         path that names no drive, the drive list included, and for one
+   *         that names nothing the session reads or that cannot be resolved
+   */
+  private Node readNode(Session session, String webDavPath) {
+    try {
+      if (pathCommandHandler.getIdentityIdFromWebDavPath(webDavPath) == null) {
+        return null;
+      }
+      String jcrPath = pathCommandHandler.resolveToJcrPath(session, webDavPath);
+      if (!session.itemExists(jcrPath)) {
+        return null;
+      }
+      Item item = session.getItem(jcrPath);
+      return item.isNode() ? (Node) item : item.getParent();
+    } catch (WebDavException | RepositoryException | IllegalArgumentException e) {
+      LOG.debug("WebDAV path {} not resolved: decided by its folder", webDavPath, e);
+      return null;
+    }
+  }
+
+  private static String getParentWebDavPath(String webDavPath) {
+    String path = StringUtils.removeEnd(StringUtils.defaultIfBlank(webDavPath, "/"), "/");
+    int index = path.lastIndexOf('/');
+    return index <= 0 ? "/" : path.substring(0, index);
   }
 
 }
