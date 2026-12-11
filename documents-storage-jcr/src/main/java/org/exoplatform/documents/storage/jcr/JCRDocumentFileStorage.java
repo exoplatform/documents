@@ -2863,7 +2863,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     try {
       sessionProvider = SessionProvider.createSystemProvider();
       ManageableRepository repository = repositoryService.getCurrentRepository();
-      Session session = sessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(), repository);
+      Session systemSession = sessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(), repository);
+      Session session = systemSession;
       Node currentNode = getNodeByIdentifier(session, documentId);
       // add symlink to destination user
       org.exoplatform.social.core.identity.model.Identity destIdentity = identityManager.getIdentity(String.valueOf(destId));
@@ -2893,6 +2894,17 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       if (shared.hasNode(currentNode.getName())) {
         // link node already exist
         linkNode = shared.getNode(currentNode.getName());
+        if (destIdentity.getProviderId().equals(SPACE_PROVIDER_ID)) {
+          if (!isShortcutOf(linkNode, currentNode)) {
+            LOG.debug("A shortcut of another document holds the name of the shared one in the space's Shared folder, it is left as it is");
+            return;
+          }
+          if (!isDocumentSharedWithSamePermissions(currentNode, linkNode, destIdentity)) {
+            linkNode = alignShortcutAccessList(systemSession, linkNode, currentNode);
+            broadcastShare(documentId, destId, destIdentity, linkNode, notifyMember);
+          }
+          return;
+        }
         // check if the document is already shared with the same permissions
         if (isDocumentSharedWithSamePermissions(currentNode, linkNode, destIdentity)) {
           return;
@@ -2916,15 +2928,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       session.save();
       Map<String, String[]> permissions = new HashMap<>();
       if (destIdentity.getProviderId().equals(SPACE_PROVIDER_ID)) {
-        Space space = spaceService.getSpaceByPrettyName(destIdentity.getRemoteId());
-        String groupId = space.getGroupId();
-        List<AccessControlEntry> acc = ((ExtendedNode) currentNode).getACL().getPermissionEntries();
-        List<String> accessControlEntryPermession = new ArrayList<>();
-        acc.stream().forEach(accessControlEntry -> {
-          accessControlEntryPermession.add(accessControlEntry.getPermission());
-          permissions.put(accessControlEntry.getIdentity(),
-                          accessControlEntryPermession.toArray(new String[accessControlEntryPermession.size()]));
-        });
+        permissions.putAll(permissionsByIdentity(((ExtendedNode) currentNode).getACL().getPermissionEntries()));
       } else {
         List<AccessControlEntry> acc = ((ExtendedNode) currentNode).getACL().getPermissionEntries();
         List<String> accessControlEntryPermession = new ArrayList<>();
@@ -2942,11 +2946,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
       ((ExtendedNode) linkNode).setPermissions(permissions);
       session.save();
-      if (notifyMember) {
-        notifyMember(documentId, destId);
-      } else {
-        Utils.broadcast(listenerService, "share_document_event", destIdentity, linkNode);
-      }
+      broadcastShare(documentId, destId, destIdentity, linkNode, notifyMember);
     } catch (Exception e) {
       throw new IllegalStateException("Error updating sharing of document'" + documentId + " to identity " + destId, e);
     } finally {
@@ -2959,14 +2959,63 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     }
   }
 
+  private void broadcastShare(String documentId,
+                              long destId,
+                              org.exoplatform.social.core.identity.model.Identity destIdentity,
+                              Node linkNode,
+                              boolean notifyMember) {
+    if (notifyMember) {
+      notifyMember(documentId, destId);
+    } else {
+      Utils.broadcast(listenerService, "share_document_event", destIdentity, linkNode);
+    }
+  }
+
+  /**
+   * Aligns the access list of the shortcut a space already holds for a document
+   * with the document's own list. The list is written in the given system
+   * session, after the save of the document's access, which the storage checks
+   * against the user's own rights on the document, has succeeded.
+   *
+   * @param systemSession the system session the share runs in
+   * @param linkNode the shortcut, read in the sharer's session
+   * @param document the shared document
+   * @return the shortcut, in the system session
+   * @throws RepositoryException when the access list cannot be written
+   */
+  private Node alignShortcutAccessList(Session systemSession, Node linkNode, Node document) throws RepositoryException {
+    Node shortcut = getNodeByIdentifier(systemSession, ((ExtendedNode) linkNode).getIdentifier());
+    if (shortcut.canAddMixin(NodeTypeConstants.EXO_PRIVILEGEABLE)) {
+      shortcut.addMixin(NodeTypeConstants.EXO_PRIVILEGEABLE);
+    }
+    ((ExtendedNode) shortcut).setPermissions(permissionsByIdentity(((ExtendedNode) document).getACL().getPermissionEntries()));
+    systemSession.save();
+    return shortcut;
+  }
+
+  /**
+   * Tells whether the shortcut of a shared document holds the rights the
+   * share would give it. The shortcut of a user carries the recipient's
+   * entries of the document, so only those are compared. The shortcut of a
+   * space carries the entries of every identity of the document, so the rights
+   * of each identity are compared, an identity that is on only one side
+   * included.
+   *
+   * @param currentNode the shared document
+   * @param linkNode the shortcut already in the recipient's Shared folder
+   * @param destinationIdentity the recipient, a user or a space
+   * @return true when the shortcut holds what the share would write
+   * @throws RepositoryException when an access list cannot be read
+   */
   public boolean isDocumentSharedWithSamePermissions(Node currentNode,
                                                      Node linkNode,
                                                      org.exoplatform.social.core.identity.model.Identity destinationIdentity) throws RepositoryException {
-    String destinationRemoteId;
     if (destinationIdentity.getProviderId().equals(SPACE_PROVIDER_ID)) {
-      destinationRemoteId = "*:" + spaceService.getSpaceByPrettyName(destinationIdentity.getRemoteId()).getGroupId();
-    } else
-      destinationRemoteId = destinationIdentity.getRemoteId();
+      Map<String, Set<String>> documentRights = rightsByIdentity(((ExtendedNode) currentNode).getACL().getPermissionEntries());
+      Map<String, Set<String>> shortcutRights = rightsByIdentity(((ExtendedNode) linkNode).getACL().getPermissionEntries());
+      return documentRights.equals(shortcutRights);
+    }
+    String destinationRemoteId = destinationIdentity.getRemoteId();
     List<AccessControlEntry> currentNodeAcc = ((ExtendedNode) currentNode).getACL()
                                                                           .getPermissionEntries()
                                                                           .stream()
@@ -2981,6 +3030,34 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                                                                                                     .equals(destinationRemoteId))
                                                                     .toList();
     return currentNodeAcc.equals(linkNodeAcc);
+  }
+
+  /**
+   * Groups the entries of an access list by identity, each identity keeping
+   * its own entries in the order the list gives them.
+   *
+   * @param entries the entries of an access list
+   * @return the permissions of each identity
+   */
+  static Map<String, String[]> permissionsByIdentity(List<AccessControlEntry> entries) {
+    Map<String, String[]> permissions = new HashMap<>();
+    entries.stream()
+           .collect(Collectors.groupingBy(AccessControlEntry::getIdentity,
+                                          Collectors.mapping(AccessControlEntry::getPermission, Collectors.toList())))
+           .forEach((identity, identityPermissions) -> permissions.put(identity, identityPermissions.toArray(new String[0])));
+    return permissions;
+  }
+
+  private static Map<String, Set<String>> rightsByIdentity(List<AccessControlEntry> entries) {
+    return entries.stream()
+                  .collect(Collectors.groupingBy(AccessControlEntry::getIdentity,
+                                                 Collectors.mapping(AccessControlEntry::getPermission, Collectors.toSet())));
+  }
+
+  private static boolean isShortcutOf(Node linkNode, Node document) throws RepositoryException {
+    return linkNode.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)
+           && ((ExtendedNode) document).getIdentifier()
+                                       .equals(linkNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
   }
 
   public void notifyMember(String documentId, long destId) {
@@ -4870,6 +4947,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       if (shared.hasNode(currentNode.getName())
           && shared.getNode(currentNode.getName()).isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
         Node link = shared.getNode(currentNode.getName());
+        if (!isShortcutOf(link, currentNode)) {
+          LOG.debug("A shortcut of another document holds the name of the unshared one in the Shared folder, it is left as it is");
+          return;
+        }
         link.remove();
         systemSession.save();
       }
