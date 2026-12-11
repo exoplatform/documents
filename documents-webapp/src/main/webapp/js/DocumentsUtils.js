@@ -115,8 +115,18 @@ function isInPageDrive(path, ownerId) {
   if (eXo.env.portal.spaceGroup) {
     return path.startsWith(`/Groups/spaces/${eXo.env.portal.spaceGroup}/`);
   }
+  return new RegExp(`${getOwnDocumentsPattern()}/`).test(path);
+}
+
+// Whether a path is the user's own documents or lies under them: the Private folder of the user's home,
+// which the users' tree places under folders whose names end in '___'
+export function isInOwnDocuments(path) {
+  return !!path && new RegExp(`${getOwnDocumentsPattern()}(?:/|$)`).test(path);
+}
+
+function getOwnDocumentsPattern() {
   const userName = eXo.env.portal.userName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`^/Users/(?:[^/]+___/)*${userName}/Private/`).test(path);
+  return `^/Users/(?:[^/]+___/)*${userName}/Private`;
 }
 
 export function getPersonalDriveUrl() {

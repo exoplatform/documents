@@ -23,6 +23,7 @@
     let breadcrumbListId = null;
     let parentDragElement = null;
     let currentOpenedFolder = null;
+    let currentOpenedFolderInOwnDocuments = false;
     let openFolderTimer = null;
     let dragElements = [],
         dragTooltipElement = null,
@@ -50,6 +51,7 @@
 
     function handleFolderOpened(event) {
         currentOpenedFolder = event.detail.folder;
+        currentOpenedFolderInOwnDocuments = event.detail.inOwnDocuments === true;
         setTimeout(() => {
             checkEnableDropOnBreadCrumb();
         }, 500)
@@ -281,7 +283,8 @@
                 // A drop on a folder lands in that folder, a drop on a file in the open folder
                 // (DocumentsMain#handleMoveDroppedDocuments): that folder's rights decide it
                 const allowed = isFolder ? !sourceIds.includes(destinationId) && canEdit && canAdd
-                    && !leavesKeptInsideSpace(rowElem.dataset.spaceName) : canDropOnListFiles();
+                    && !leavesKeptInsideSpace(rowElem.dataset.spaceName, rowElem.dataset.inOwnDocuments === 'true')
+                    : canDropOnListFiles();
                 if (Math.abs(currStartY - rowStartY) < rowSize.height / 2) {
                     rowElem.classList.add('is-dragover', 'grey', 'lighten-3');
                     dragTooltipElement.style.cursor = allowed ? 'default' : 'not-allowed';
@@ -348,14 +351,18 @@
             // a move goes to the open folder's path: a folder shortcut's is the link's, which holds no child
             && !currentOpenedFolder?.symlink
             // a listed folder names its space; a breadcrumb item does not, and the server decides its drop
-            && !(currentOpenedFolder?.acl && leavesKeptInsideSpace(currentOpenedFolder.acl.spacePrettyName));
+            && !(currentOpenedFolder?.acl
+                && leavesKeptInsideSpace(currentOpenedFolder.acl.spacePrettyName, currentOpenedFolderInOwnDocuments));
     }
 
     // A dragged document its space keeps inside (its row's data-kept-inside-space) moves only into
-    // that space: a listed folder of another space, or of none, refuses it, as the server does
-    function leavesKeptInsideSpace(destinationSpaceName) {
+    // that space: a listed folder of another space, or of none, refuses it, as the server does. But a
+    // shortcut lying in the user's own documents (its row's data-in-own-documents: of a space's
+    // documents, only a shortcut lies there) moves to a folder lying there too
+    function leavesKeptInsideSpace(destinationSpaceName, destinationInOwnDocuments) {
         return dragElements.some(element => element.dataset.keptInsideSpace !== undefined
-            && element.dataset.keptInsideSpace !== (destinationSpaceName || ''));
+            && element.dataset.keptInsideSpace !== (destinationSpaceName || '')
+            && !(destinationInOwnDocuments && element.dataset.inOwnDocuments === 'true'));
     }
 
     function getBreadCrumbListElement() {
