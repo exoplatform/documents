@@ -43,6 +43,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import org.exoplatform.common.http.HTTPStatus;
 import org.exoplatform.commons.utils.CommonsUtils;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.webdav.model.WebDavException;
 import org.exoplatform.documents.webdav.model.WebDavItem;
 import org.exoplatform.documents.webdav.model.WebDavItemProperty;
@@ -75,6 +76,12 @@ public abstract class WebDavHttpMethodPlugin {
 
   public static final String      IF_MODIFIED_SINCE_PATTERN      = "EEE, dd MMM yyyy HH:mm:ss z";
 
+  /**
+   * The methods {@link #checkKeptInside} leaves to their handler: what GET and
+   * HEAD may serve from a space keeping its documents inside is their own rule.
+   */
+  public static final Set<String> KEPT_INSIDE_UNCHECKED_METHODS  = Set.of("GET", "HEAD");
+
   public static final String      DEFAULT_XML_ENCODING           = StandardCharsets.UTF_8.name();
 
   protected static final Log      LOG                            = ExoLogger.getLogger(WebDavHttpMethodPlugin.class);
@@ -98,6 +105,31 @@ public abstract class WebDavHttpMethodPlugin {
    * @throws WebDavException when an error happened while handling the operation
    */
   public abstract void handle(HttpServletRequest httpRequest, HttpServletResponse httpResponse) throws WebDavException;
+
+  /**
+   * Refuses, before the handler runs, a request on a path of a space that
+   * keeps its documents inside, every method but GET and HEAD
+   * ({@link #KEPT_INSIDE_UNCHECKED_METHODS}): the paths are read as the
+   * handler reads them, a COPY's or a MOVE's Destination included
+   * ({@link #getKeptInsideDestinationPath}), and decided by
+   * {@link DocumentWebDavService#checkKeptInside}. A request with no user is
+   * not decided: nothing is read in its name.
+   *
+   * @param httpRequest {@link HttpServletRequest}
+   * @throws DocumentSharingRefusedException when the request is refused
+   * @throws WebDavException with status 403 when it cannot be decided
+   */
+  public void checkKeptInside(HttpServletRequest httpRequest) throws DocumentSharingRefusedException, WebDavException {
+    String username = httpRequest.getRemoteUser();
+    String requestMethod = StringUtils.upperCase(httpRequest.getMethod(), Locale.ROOT);
+    if (StringUtils.isBlank(username) || KEPT_INSIDE_UNCHECKED_METHODS.contains(requestMethod)) {
+      return;
+    }
+    documentWebDavService.checkKeptInside(getResourcePath(httpRequest),
+                                          getKeptInsideDestinationPath(httpRequest),
+                                          StringUtils.lowerCase(requestMethod, Locale.ROOT),
+                                          username);
+  }
 
   /**
    * Creates the list of Lock tokens from Lock-Token and If headers.
@@ -221,6 +253,24 @@ public abstract class WebDavHttpMethodPlugin {
                                 .map(WebDavHttpMethodPlugin::decodePathSegment)
                                 .collect(Collectors.joining("/"));
     return StringUtils.isBlank(resourcePath) ? "/" : resourcePath;
+  }
+
+  /**
+   * @param httpRequest {@link HttpServletRequest}
+   * @return the Destination {@link #checkKeptInside} decides as well, as the
+   *         handler reads it: none but for a COPY or a MOVE
+   */
+  protected String getKeptInsideDestinationPath(HttpServletRequest httpRequest) {
+    return null;
+  }
+
+  /**
+   * @param httpRequest {@link HttpServletRequest}
+   * @return the Destination as {@link #getDestinationPath} reads it, null when
+   *         the request sends none: its handler then answers it
+   */
+  protected String getSentDestinationPath(HttpServletRequest httpRequest) {
+    return StringUtils.isBlank(httpRequest.getHeader(ExtHttpHeaders.DESTINATION)) ? null : getDestinationPath(httpRequest);
   }
 
   /**

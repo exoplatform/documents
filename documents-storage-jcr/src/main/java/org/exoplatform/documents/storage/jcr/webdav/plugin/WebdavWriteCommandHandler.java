@@ -107,6 +107,9 @@ public class WebdavWriteCommandHandler {
 
   private static final String     PERMISSIONS_LOCAL_NAME         = "permissions";
 
+  /** The properties of an exo:symlink that name its target. */
+  private static final Set<String> SHORTCUT_TARGET_LOCAL_NAMES   = Set.of("uuid", "workspace", "primaryType");
+
   private static final String     RESOURCE_WITH_PATH_S_NOT_FOUND = "Resource with path '%s' not found";
 
   private static final String     RESOURCE_WITH_PATH_S_CANT_BE_WRITTEN = "Resource with path '%s' can't be written";
@@ -276,7 +279,9 @@ public class WebdavWriteCommandHandler {
     for (int i = 0; i < propertiesToRemove.size(); i++) {
       WebDavItemProperty removeProperty = propertiesToRemove.get(i);
 
-      if (NON_REMOVING_PROPS.contains(removeProperty.getName()) || isAccessList(removeProperty.getName())) {
+      if (NON_REMOVING_PROPS.contains(removeProperty.getName())
+          || isAccessList(removeProperty.getName())
+          || isShortcutTarget(node, removeProperty.getName())) {
         String statname = getStatusDescription(HTTPStatus.CONFLICT);
         Collection<WebDavItemProperty> propSet = result.computeIfAbsent(statname, k -> new HashSet<>());
         propSet.add(new WebDavItemProperty(removeProperty.getName()));
@@ -688,11 +693,33 @@ public class WebdavWriteCommandHandler {
    * whatever the namespace spelling the client uses.
    */
   private static boolean isAccessList(QName name) {
-    return name != null
-           && PERMISSIONS_LOCAL_NAME.equals(name.getLocalPart())
-           && (EXO_PREFIX.equals(name.getPrefix())
-               || EXO_NAMESPACE_URI.equals(name.getNamespaceURI())
-               || (EXO_PREFIX + ":").equals(name.getNamespaceURI()));
+    return name != null && PERMISSIONS_LOCAL_NAME.equals(name.getLocalPart()) && isExoName(name);
+  }
+
+  /**
+   * Whether a property write would repoint a shortcut: the target of an
+   * exo:symlink is named by its exo:uuid, exo:workspace and exo:primaryType,
+   * which its node type leaves writable. A shortcut is pointed at its target
+   * where it is created, which decides whether that document may be linked
+   * there; a property write never repoints it. A node whose type cannot be
+   * read is taken for a shortcut.
+   */
+  private static boolean isShortcutTarget(Node node, QName name) {
+    if (name == null || !SHORTCUT_TARGET_LOCAL_NAMES.contains(name.getLocalPart()) || !isExoName(name)) {
+      return false;
+    }
+    try {
+      return node.isNodeType(EXO_SYMLINK);
+    } catch (RepositoryException e) {
+      LOG.debug("The node type of a WebDAV property write could not be read: the write is refused", e);
+      return true;
+    }
+  }
+
+  private static boolean isExoName(QName name) {
+    return EXO_PREFIX.equals(name.getPrefix())
+           || EXO_NAMESPACE_URI.equals(name.getNamespaceURI())
+           || (EXO_PREFIX + ":").equals(name.getNamespaceURI());
   }
 
   @SneakyThrows
@@ -946,7 +973,9 @@ public class WebdavWriteCommandHandler {
 
   private String setProperty(Node node, WebDavItemProperty property) {
     String propertyName = WebDavNamespaceContext.createName(property.getName());
-    if (READ_ONLY_PROPS.contains(property.getName()) || isAccessList(property.getName())) {
+    if (READ_ONLY_PROPS.contains(property.getName())
+        || isAccessList(property.getName())
+        || isShortcutTarget(node, property.getName())) {
       return getStatusDescription(HTTPStatus.CONFLICT);
     }
 
