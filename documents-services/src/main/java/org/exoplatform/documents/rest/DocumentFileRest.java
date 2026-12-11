@@ -820,7 +820,7 @@ public class DocumentFileRest implements ResourceContainer {
   @Operation(summary = "Move documents", method = "POST", description = "This move a giving document.")
   @ApiResponses(value = {@ApiResponse(responseCode = "200", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
-          @ApiResponse(responseCode = "403", description = "The destination refuses the add, or the document's space keeps its documents inside and the destination lies outside it: the body is the refusal's message code"),
+          @ApiResponse(responseCode = "403", description = "The destination refuses the add, or the document's space keeps its documents inside and the destination lies outside it, but for a shortcut lying in the moving user's own personal drive, moved within it: the body is the refusal's message code"),
           @ApiResponse(responseCode = "404", description = "Resource not found")})
   public Response moveDocument (@Parameter(description = "document id") @QueryParam("documentID") String documentID,
                                 @Parameter(description = "ownerId") @QueryParam("ownerId") Long ownerId,
