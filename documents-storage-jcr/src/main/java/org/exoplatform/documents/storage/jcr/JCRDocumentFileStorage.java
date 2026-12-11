@@ -5593,7 +5593,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
           throw notFound(sourceNodeId);
         }
       }
-      if (shared.hasNode(currentNode.getName()) && isLinkTo(shared.getNode(currentNode.getName()), currentNode)) {
+      if (shared.hasNode(currentNode.getName())
+          && shared.getNode(currentNode.getName()).isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
         Node link = shared.getNode(currentNode.getName());
         if (!isShortcutOf(link, currentNode)) {
           LOG.debug("A shortcut of another document holds the name of the unshared one in the Shared folder, it is left as it is");
@@ -5609,17 +5610,6 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         sessionProvider.close();
       }
     }
-  }
-
-  /**
-   * Whether the node is a link to the target: a symlink whose target
-   * identifier is the target's. A Shared folder holds one link per name, which
-   * may point to another document of that name.
-   */
-  private static boolean isLinkTo(Node link, Node target) throws RepositoryException {
-    return link.isNodeType(NodeTypeConstants.EXO_SYMLINK) && link.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)
-        && StringUtils.equals(link.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString(),
-                              ((ExtendedNode) target).getIdentifier());
   }
 
   @Override
