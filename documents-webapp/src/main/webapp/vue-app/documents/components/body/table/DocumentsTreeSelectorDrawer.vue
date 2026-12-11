@@ -170,16 +170,20 @@ export default {
       // a move or a shortcut goes to the destination's path: a folder shortcut's is the link's, which holds no child
       return this.destinationAccessList?.canAdd !== false && !this.destinationIsShortcut;
     },
+    movedDocuments() {
+      return this.selectedDocuments.length ? this.selectedDocuments : [this.file];
+    },
     // The spaces whose "Keep documents inside the space" keeps a moved
     // document, a shortcut's target's space for a shortcut: the destination
     // must lie in each of them, so another space or a personal drive is refused
     keptInsideSpaces() {
-      const documents = this.selectedDocuments.length ? this.selectedDocuments : [this.file];
-      return [...new Set(documents.filter(document => document?.acl?.keptInsideSpace).map(document => document.acl.spacePrettyName))];
+      return [...new Set(this.movedDocuments.filter(document => document?.acl?.keptInsideSpace).map(document => document.acl.spacePrettyName))];
     },
     leavesKeptInsideSpace() {
       const destinationSpaceName = this.space?.prettyName || null;
-      return this.keptInsideSpaces.some(spaceName => spaceName !== destinationSpaceName);
+      return this.movedDocuments.some(document => document?.acl?.keptInsideSpace
+        && document.acl.spacePrettyName !== destinationSpaceName
+        && !this.movesWithinOwnDocuments(document));
     },
     drawerTitle() {
       return this.actionType === 'move' ? this.$t('documents.move.drawer.title', {0: this.file?.name}) : this.$t('documents.shortcut.drawer.title');
@@ -235,6 +239,15 @@ export default {
     },
   },
   methods: {
+    // A shortcut lying in the user's own documents to a document its space
+    // keeps inside moves within those documents: of a space's documents, only a
+    // shortcut lies there. The server decides it again, by the repository's paths
+    movesWithinOwnDocuments(document) {
+      return this.actionType === 'move'
+        && !this.space?.prettyName
+        && this.$documentsUtils.isInOwnDocuments(document?.path)
+        && this.$documentsUtils.isInOwnDocuments(this.folder?.path);
+    },
     fetchChildren (item) {
       this.$documentFileService
         .getFullTreeData(this.$root.ownerId,item.id).then(data => {
