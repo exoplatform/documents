@@ -332,10 +332,14 @@ public class WebdavReadCommandHandler {
    * such a space's document as {@link DocumentSpaceGuard#getDocumentSpace}
    * reads it, a shortcut decided as its target, one whose target is gone by
    * its own path, save a MOVE that keeps it in the requesting user's own
-   * personal drive. A path whose node and folders the user reads none of, the
+   * personal drive, as the guard decides every move
+   * ({@link DocumentSpaceGuard#getLeftKeptInsideSpaceOnMove}): by the paths
+   * the repository reports, a Destination folder that is a shortcut followed
+   * to its target. A path whose node and folders the user reads none of, the
    * drive list included, gets no decision: its method then answers it as for a
-   * path that does not exist. Each space's setting is read once per check, and
-   * a setting that cannot be read refuses
+   * path that does not exist. Each space's setting is read once per check, but
+   * for that MOVE, whose target's space the guard reads a second time, and a
+   * setting that cannot be read refuses
    * ({@link DocumentSpaceGuard#isDocumentsKeptInside}).
    *
    * @param session the requesting user's session
@@ -372,7 +376,9 @@ public class WebdavReadCommandHandler {
     boolean move = DocumentSharingRefusedException.MOVE_ACTION.equals(action);
     if (space == null && (move || DocumentSharingRefusedException.COPY_ACTION.equals(action))) {
       space = getKeptInsideDocumentSpace(guard, node, keptInside);
-      if (space != null && move && staysInOwnDocuments(session, webDavPath, node, destinationFolder)) {
+      // a shortcut kept in the requesting user's own personal drive, as the
+      // guard decides it for every move: its setting is read a second time
+      if (space != null && move && guard.getLeftKeptInsideSpaceOnMove(node, destinationFolder, session.getUserID()) == null) {
         space = null;
       }
     }
@@ -1004,27 +1010,6 @@ public class WebdavReadCommandHandler {
       space = guard.getPathSpace(node.getPath());
     }
     return isKeptInside(guard, space, keptInside) ? space : null;
-  }
-
-  /**
-   * @return whether a MOVE keeps its node in the personal drive it lies in, of
-   *         the requesting user: the path names that user's own drive, and the
-   *         node and the folder the Destination lands in lie in it, by the
-   *         paths the repository reports
-   */
-  private boolean staysInOwnDocuments(Session session,
-                                      String webDavPath,
-                                      Node node,
-                                      Node destinationFolder) throws RepositoryException {
-    Long identityId = pathCommandHandler.getIdentityIdFromWebDavPath(webDavPath);
-    Identity identity = identityId == null || destinationFolder == null ? null : identityManager.getIdentity(identityId);
-    if (identity == null || !identity.isUser() || !StringUtils.equals(identity.getRemoteId(), session.getUserID())) {
-      return false;
-    }
-    String driveRoot = pathCommandHandler.getIdentityBaseJcrPath(identityId);
-    String destinationPath = destinationFolder.getPath();
-    return StringUtils.startsWith(node.getPath(), driveRoot + "/")
-           && (StringUtils.equals(destinationPath, driveRoot) || StringUtils.startsWith(destinationPath, driveRoot + "/"));
   }
 
   private boolean isKeptInside(DocumentSpaceGuard guard, Space space, Map<Long, Boolean> keptInside) {
