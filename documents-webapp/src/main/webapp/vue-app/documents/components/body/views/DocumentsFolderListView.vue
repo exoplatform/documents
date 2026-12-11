@@ -123,6 +123,7 @@
                     :data-canAdd="canAddToFile(item)? 'true': 'false'"
                     :data-kept-inside-space="item.acl && item.acl.keptInsideSpace ? item.acl.spacePrettyName || '' : null"
                     :data-space-name="item.acl && item.acl.spacePrettyName || ''"
+                    :data-in-own-documents="$documentsUtils.isInOwnDocuments(item.path) ? 'true' : null"
                     :draggable="!editName"
                     @mouseover="showSelectionInput(item)"
                     @mouseleave="hideSelectionInput(item)"
