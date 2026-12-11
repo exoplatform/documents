@@ -26,9 +26,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-import javax.jcr.Node;
-import javax.jcr.Session;
-
 import org.picocontainer.Startable;
 
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
@@ -41,6 +38,7 @@ import org.exoplatform.documents.model.ActionType;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
@@ -69,14 +67,33 @@ public class BulkStorageActionService implements Startable {
 
   private long                          DEFAULT_ZIP_UPLOAD_LIMIT    = 3000;
 
-  public void executeBulkAction(Session session,
+  /**
+   * Starts a bulk action on a thread of its own.
+   *
+   * @param repositoryService the repository service the action's thread opens
+   *          its session with, the session of the action's identity, which the
+   *          thread logs out when the action ends; null for an action that
+   *          reads no session
+   * @param documentFileStorage the storage the action works through
+   * @param jcrDeleteFileStorage the delete storage the action works through
+   * @param listenerService the listener service
+   * @param uploadService the upload service
+   * @param items the items the action is applied to
+   * @param actionData the action
+   * @param parentFolderId the identifier of the folder an import creates its
+   *          documents in, which the thread reads through its own session; null
+   *          for another action
+   * @param params the action's parameters
+   * @param authenticatedUserId the identity id of the user who started the action
+   */
+  public void executeBulkAction(RepositoryService repositoryService,
                                 DocumentFileStorage documentFileStorage,
                                 JCRDeleteFileStorage jcrDeleteFileStorage,
                                 ListenerService listenerService,
                                 UploadService uploadService,
                                 List<AbstractNode> items,
                                 ActionData actionData,
-                                Node parent,
+                                String parentFolderId,
                                 Map<String,Object> params,
                                 long authenticatedUserId) {
     actionData.setStatus(ActionStatus.STARTED.name());
@@ -109,9 +126,9 @@ public class BulkStorageActionService implements Startable {
                                                   listenerService,
                                                   uploadService,
                                                   actionData,
-                                                  parent,
+                                                  parentFolderId,
                                                   params,
-                                                  session,
+                                                  repositoryService,
                                                   items,
                                                   authenticatedUserId));
   }

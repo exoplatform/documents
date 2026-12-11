@@ -135,7 +135,8 @@ public interface DocumentFileService {
   String getDocumentSpaceGroupId(String documentId);
 
   /**
-   * Retrieves a file content by its identifier.
+   * Retrieves a file content by its identifier. The returned content's stream
+   * holds repository resources: read it to its end or close it.
    *
    * @param documentId  Id of the given document
    * @param aclIdentity user identity id

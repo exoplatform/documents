@@ -18,22 +18,40 @@ package org.exoplatform.documents.storage.jcr;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.jcr.Node;
+import javax.jcr.NodeIterator;
+import javax.jcr.PathNotFoundException;
+import javax.jcr.Property;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
+import javax.jcr.Workspace;
+import javax.jcr.query.Query;
+import javax.jcr.query.QueryManager;
+import javax.jcr.query.QueryResult;
 import javax.jcr.version.Version;
 import javax.jcr.version.VersionHistory;
 import javax.jcr.version.VersionIterator;
@@ -47,6 +65,9 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.documents.model.AbstractNode;
+import org.exoplatform.documents.model.BreadCrumbItem;
+import org.exoplatform.documents.model.DocumentFileContent;
+import org.exoplatform.documents.model.DocumentFolderFilter;
 import org.exoplatform.documents.model.FileVersion;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
@@ -57,12 +78,17 @@ import org.exoplatform.services.jcr.config.RepositoryEntry;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
+import org.exoplatform.services.jcr.impl.core.NodeImpl;
+import org.exoplatform.services.jcr.impl.core.query.QueryImpl;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.social.core.manager.ActivityManager;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.upload.UploadResource;
 import org.exoplatform.upload.UploadService;
+
+import io.meeds.portal.thumbnail.model.FileContent;
 
 /**
  * The repository sessions a document operation opens are the ones its own
@@ -127,8 +153,14 @@ public class SessionProviderCloseTest {
 
   private JCRDocumentFileStorage                         storage;
 
+  /** The session of the system provider a path of the public folder is read through. */
+  private Session                                        systemSession;
+
   /** Set once the provider is closed: its sessions are logged out and read nothing. */
   private final AtomicBoolean                            providerClosed = new AtomicBoolean();
+
+  /** Set once the system provider is closed: the nodes of its session can't be read any more. */
+  private final AtomicBoolean                            systemProviderClosed = new AtomicBoolean();
 
   @Before
   public void setUp() throws Exception {
@@ -385,5 +417,360 @@ public class SessionProviderCloseTest {
 
     verify(userProvider).close();
     verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getDocumentContentKeepsTheProviderOpenUntilTheStreamIsClosed() throws Exception {
+    byte[] binary = "the content of a document".getBytes(StandardCharsets.UTF_8);
+    mockContent("doc", binary);
+
+    FileContent content = storage.getDocumentContent("doc", USER);
+
+    assertEquals("The binary's size is not carried", binary.length, ((DocumentFileContent) content).getSize());
+    assertFalse("The provider is closed before the content is read", providerClosed.get());
+    InputStream stream = content.getContent();
+    assertEquals("the ", new String(stream.readNBytes(4), StandardCharsets.UTF_8));
+    assertFalse("The provider is closed while the content is read", providerClosed.get());
+    stream.close();
+    assertTrue("The provider is not closed with the stream", providerClosed.get());
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getDocumentContentStreamReadsTheWholeBinaryAndThenReleasesTheProvider() throws Exception {
+    byte[] binary = "the content of a document".getBytes(StandardCharsets.UTF_8);
+    mockContent("doc", binary);
+
+    FileContent content = storage.getDocumentContent("doc", USER);
+
+    assertEquals("The binary is not read in full", new String(binary, StandardCharsets.UTF_8),
+                 new String(content.getContent().readAllBytes(), StandardCharsets.UTF_8));
+    assertTrue("The provider is not closed once the content is read to its end", providerClosed.get());
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getDocumentContentClosesTheProviderWhenTheDocumentIsMissing() throws Exception {
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "doc")).thenReturn(null);
+
+    assertNull(storage.getDocumentContent("doc", USER));
+
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getDocumentContentClosesTheProviderWhenTheShortcutTargetIsMissing() throws Exception {
+    Node shortcut = mock(Node.class);
+    Property target = mock(Property.class);
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    when(shortcut.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(target);
+    when(target.getString()).thenReturn("gone");
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "doc")).thenReturn(shortcut);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "gone")).thenReturn(null);
+
+    assertNull(storage.getDocumentContent("doc", USER));
+
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getDocumentContentClosesTheProviderWhenTheDocumentHasNoContent() throws Exception {
+    Node node = mock(Node.class);
+    when(node.getNode(NodeTypeConstants.JCR_CONTENT)).thenThrow(new PathNotFoundException("no content"));
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "doc")).thenReturn(node);
+
+    assertThrows(IllegalStateException.class, () -> storage.getDocumentContent("doc", USER));
+
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getDocumentContentClosesTheProviderWhenTheItemIsNotFound() throws Exception {
+    Node node = mock(Node.class);
+    when(node.getNode(NodeTypeConstants.JCR_CONTENT)).thenThrow(new javax.jcr.ItemNotFoundException("gone"));
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "doc")).thenReturn(node);
+
+    assertThrows(org.exoplatform.commons.exception.ObjectNotFoundException.class,
+                 () -> storage.getDocumentContent("doc", USER));
+
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getDocumentContentClosesTheProviderWhenTheBinaryCannotBeOpened() throws Exception {
+    Property data = mockContent("doc", new byte[0]);
+    when(data.getStream()).thenThrow(new RepositoryException("down"));
+
+    assertThrows(IllegalStateException.class, () -> storage.getDocumentContent("doc", USER));
+
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getDocumentContentClosesTheProviderWhenTheSizeCannotBeRead() throws Exception {
+    Property data = mockContent("doc", new byte[0]);
+    when(data.getLength()).thenThrow(new RepositoryException("down"));
+
+    assertThrows(IllegalStateException.class, () -> storage.getDocumentContent("doc", USER));
+
+    verify(sessionProvider).close();
+    verify(data, never()).getStream();
+  }
+
+  @Test
+  public void getBreadcrumbClosesTheSystemProviderOnceTheNodeIsRead() throws Exception {
+    SessionProvider systemProvider = mockSystemProvider();
+    mockPrivateRoot();
+    NodeImpl userNode = publicFolder();
+    NodeImpl publicNode = mockNode("Public", "/Users/u/us/user/Public", "publicId");
+    NodeImpl folder = mockNode("sub", "/Users/u/us/user/Public/sub", "folderId");
+    when(folder.getParent()).thenAnswer(invocation -> {
+      assertFalse("The node is read after its provider closed", systemProviderClosed.get());
+      return publicNode;
+    });
+    when(userNode.hasNode("Public/sub")).thenReturn(true);
+    when(userNode.getNode("Public/sub")).thenReturn(folder);
+    JCRDocumentFileStorage spied = spy(storage);
+    doReturn(Map.of()).when(spied).countNodeAccessList(any(), eq(aclIdentity));
+
+    List<BreadCrumbItem> breadcrumb = spied.getBreadcrumb(7L, "privateId", "Public/sub", aclIdentity);
+
+    assertEquals(2, breadcrumb.size());
+    assertEquals("/Users/u/us/user/Public/sub", breadcrumb.get(0).getPath());
+    assertTrue("The system provider is not closed", systemProviderClosed.get());
+    assertTrue("The user provider is not closed", providerClosed.get());
+    verify(systemProvider).close();
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getBreadcrumbClosesBothProvidersWhenThePathIsNotFound() throws Exception {
+    SessionProvider systemProvider = mockSystemProvider();
+    mockPrivateRoot();
+    NodeImpl publicParent = publicFolder();
+    when(publicParent.hasNode("Public/sub")).thenThrow(new RepositoryException("down"));
+
+    assertThrows(org.exoplatform.commons.exception.ObjectNotFoundException.class,
+                 () -> storage.getBreadcrumb(7L, "privateId", "Public/sub", aclIdentity));
+
+    verify(systemProvider).close();
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getBreadcrumbOpensNoSystemProviderForAPrivatePath() throws Exception {
+    SessionProvider systemProvider = mockSystemProvider();
+    NodeImpl privateRoot = mockPrivateRoot();
+    NodeImpl folder = mockNode("sub", "/Users/u/us/user/Private/sub", "folderId");
+    when(privateRoot.hasNode("sub")).thenReturn(true);
+    when(privateRoot.getNode("sub")).thenReturn(folder);
+    when(folder.getParent()).thenReturn(privateRoot);
+    when(privateRoot.getPath()).thenReturn("/Users/u/us/user/Private");
+    JCRDocumentFileStorage spied = spy(storage);
+    doReturn(Map.of()).when(spied).countNodeAccessList(any(), eq(aclIdentity));
+
+    assertEquals(2, spied.getBreadcrumb(7L, "privateId", "sub", aclIdentity).size());
+
+    sessionProviderStatic.verify(SessionProvider::createSystemProvider, never());
+    verify(systemProvider, never()).close();
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getFolderChildNodesClosesTheSystemProviderOnceTheFolderIsRead() throws Exception {
+    SessionProvider systemProvider = mockSystemProvider();
+    mockPrivateRoot();
+    NodeImpl publicParent = publicFolder();
+    NodeImpl folder = mockNode("sub", "/Users/u/us/user/Public/sub", "folderId");
+    when(publicParent.hasNode("Public/sub")).thenReturn(true);
+    when(publicParent.getNode("Public/sub")).thenReturn(folder);
+    mockEmptyListing();
+    DocumentFolderFilter filter = new DocumentFolderFilter("privateId", "Public/sub", 7L, "");
+
+    assertTrue(storage.getFolderChildNodes(filter, aclIdentity, 0, 10).isEmpty());
+
+    assertTrue("The system provider is not closed", systemProviderClosed.get());
+    assertTrue("The user provider is not closed", providerClosed.get());
+    verify(systemProvider).close();
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getFolderChildNodesClosesBothProvidersWhenThePathIsNotFound() throws Exception {
+    SessionProvider systemProvider = mockSystemProvider();
+    mockPrivateRoot();
+    NodeImpl publicParent = publicFolder();
+    when(publicParent.hasNode("Public/sub")).thenThrow(new RepositoryException("down"));
+    DocumentFolderFilter filter = new DocumentFolderFilter("privateId", "Public/sub", 7L, "");
+
+    assertThrows(org.exoplatform.commons.exception.ObjectNotFoundException.class,
+                 () -> storage.getFolderChildNodes(filter, aclIdentity, 0, 10));
+
+    verify(systemProvider).close();
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void getFolderChildNodesClosesBothProvidersWhenTheListingFails() throws Exception {
+    SessionProvider systemProvider = mockSystemProvider();
+    mockPrivateRoot();
+    NodeImpl publicParent = publicFolder();
+    NodeImpl folder = mockNode("sub", "/Users/u/us/user/Public/sub", "folderId");
+    when(publicParent.hasNode("Public/sub")).thenReturn(true);
+    when(publicParent.getNode("Public/sub")).thenReturn(folder);
+    when(session.getWorkspace()).thenThrow(new IllegalStateException("down"));
+    DocumentFolderFilter filter = new DocumentFolderFilter("privateId", "Public/sub", 7L, "");
+
+    assertThrows(IllegalStateException.class, () -> storage.getFolderChildNodes(filter, aclIdentity, 0, 10));
+
+    verify(systemProvider).close();
+    verify(sessionProvider).close();
+  }
+
+  @Test
+  public void importFilesClosesTheRequestProviderBeforeTheImportStarts() throws Exception {
+    NodeImpl parent = mock(NodeImpl.class);
+    when(parent.getName()).thenReturn("Documents");
+    when(parent.getIdentifier()).thenReturn("parent-id");
+    importIsReadyToStart(parent);
+    doAnswer(invocation -> {
+      assertTrue("The request's provider is still open when the import starts", providerClosed.get());
+      return null;
+    }).when(bulkStorageActionService)
+      .executeBulkAction(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyLong());
+
+    storage.importFiles("import", null, USER, null, null, null, aclIdentity, "5", 1L);
+
+    verify(sessionProvider).close();
+    verify(bulkStorageActionService).executeBulkAction(eq(repositoryService),
+                                                       eq(storage),
+                                                       isNull(),
+                                                       eq(listenerService),
+                                                       eq(uploadService),
+                                                       isNull(),
+                                                       any(),
+                                                       eq("parent-id"),
+                                                       isNull(),
+                                                       eq(1L));
+  }
+
+  @Test
+  public void importFilesClosesTheRequestProviderWhenTheFolderIsNotFound() throws Exception {
+    NodeImpl parent = mock(NodeImpl.class);
+    when(parent.getNode(anyString())).thenThrow(new PathNotFoundException("gone"));
+    importIsReadyToStart(parent);
+
+    assertThrows(PathNotFoundException.class,
+                 () -> storage.importFiles("import", null, USER, null, "folder", null, aclIdentity, "5", 1L));
+
+    verify(sessionProvider).close();
+    verify(bulkStorageActionService, never()).executeBulkAction(any(),
+                                                                any(),
+                                                                any(),
+                                                                any(),
+                                                                any(),
+                                                                any(),
+                                                                any(),
+                                                                any(),
+                                                                any(),
+                                                                anyLong());
+  }
+
+  /** The import's upload is there and the root folder of the user's drive is {@code parent}. */
+  private void importIsReadyToStart(NodeImpl parent) {
+    UploadResource uploadResource = mock(UploadResource.class);
+    when(uploadService.getUploadResource("import")).thenReturn(uploadResource);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getIdentityRootNode(eq(spaceService),
+                                                                     eq(nodeHierarchyCreator),
+                                                                     eq(USER),
+                                                                     any(),
+                                                                     eq(sessionProvider)))
+                    .thenReturn(parent);
+  }
+
+  /** Stubs a document whose binary is {@code binary}, read through the user's session. */
+  private Property mockContent(String documentId, byte[] binary) throws Exception {
+    Node node = mock(Node.class);
+    Node content = mock(Node.class);
+    Property data = mock(Property.class);
+    when(node.getNode(NodeTypeConstants.JCR_CONTENT)).thenReturn(content);
+    when(content.getProperty(NodeTypeConstants.JCR_DATA)).thenReturn(data);
+    when(data.getLength()).thenReturn((long) binary.length);
+    when(data.getStream()).thenAnswer(invocation -> {
+      assertFalse("The binary is read after its provider closed", providerClosed.get());
+      return new ByteArrayInputStream(binary);
+    });
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, documentId)).thenReturn(node);
+    return data;
+  }
+
+  /** The provider a path of the public folder is read through, apart from the user's. */
+  private SessionProvider mockSystemProvider() throws Exception {
+    SessionProvider systemProvider = mock(SessionProvider.class);
+    systemSession = mock(Session.class);
+    sessionProviderStatic.when(SessionProvider::createSystemProvider).thenReturn(systemProvider);
+    when(sessionProvider.getCurrentWorkspace()).thenReturn("collaboration");
+    when(sessionProvider.getCurrentRepository()).thenReturn(repository);
+    when(systemProvider.getSession("collaboration", repository)).thenReturn(systemSession);
+    doAnswer(invocation -> {
+      systemProviderClosed.set(true);
+      return null;
+    }).when(systemProvider).close();
+    return systemProvider;
+  }
+
+  /** The user's private folder, the drive the folder paths start from. */
+  private NodeImpl mockPrivateRoot() throws Exception {
+    NodeImpl privateRoot = mock(NodeImpl.class);
+    when(privateRoot.getName()).thenReturn("Private");
+    when(privateRoot.getPath()).thenReturn("/Users/u/us/user/Private");
+    when(privateRoot.getIdentifier()).thenReturn("privateId");
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "privateId")).thenReturn(privateRoot);
+    return privateRoot;
+  }
+
+  /**
+   * The user's node that holds the private and public folders, as the system
+   * session reads it: the node a path of the public folder is looked up on.
+   */
+  private NodeImpl publicFolder() throws Exception {
+    Node selected = mock(Node.class);
+    NodeImpl userNode = mockNode("user", "/Users/u/us/user", "userId");
+    when(selected.getParent()).thenAnswer(invocation -> {
+      assertFalse("The node is read after its provider closed", systemProviderClosed.get());
+      return userNode;
+    });
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.getNodeByIdentifier(systemSession, "privateId")).thenReturn(selected);
+    return userNode;
+  }
+
+  /** A node of the system session: reading it after the system provider closed is a failure of the test. */
+  private NodeImpl mockNode(String name, String path, String identifier) throws Exception {
+    NodeImpl node = mock(NodeImpl.class);
+    when(node.getName()).thenAnswer(invocation -> {
+      assertFalse("The node is read after its provider closed", systemProviderClosed.get());
+      return name;
+    });
+    when(node.getPath()).thenAnswer(invocation -> {
+      assertFalse("The node is read after its provider closed", systemProviderClosed.get());
+      return path;
+    });
+    when(node.getIdentifier()).thenReturn(identifier);
+    return node;
+  }
+
+  /** The user's session lists no child under the folder. */
+  private void mockEmptyListing() throws Exception {
+    Workspace workspace = mock(Workspace.class);
+    QueryManager queryManager = mock(QueryManager.class);
+    QueryImpl query = mock(QueryImpl.class);
+    QueryResult result = mock(QueryResult.class);
+    NodeIterator nodes = mock(NodeIterator.class);
+    when(session.getWorkspace()).thenReturn(workspace);
+    when(workspace.getQueryManager()).thenReturn(queryManager);
+    when(queryManager.createQuery(anyString(), eq(Query.SQL))).thenReturn(query);
+    when(query.execute()).thenReturn(result);
+    when(result.getNodes()).thenReturn(nodes);
+    when(nodes.hasNext()).thenReturn(false);
   }
 }
