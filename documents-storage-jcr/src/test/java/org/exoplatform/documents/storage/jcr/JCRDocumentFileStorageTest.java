@@ -8335,6 +8335,58 @@ public class JCRDocumentFileStorageTest {
   }
 
   /**
+   * A move is decided by the guard's move rule, given the user of the
+   * operation's identity, which the service builds from the authenticated
+   * user: through the single move and through the entry the bulk move calls
+   * alike, so that a shortcut kept in that user's own documents may move
+   * within them (D-13's reach). Mutants: the copy rule asked for the move;
+   * the user left out.
+   */
+  @Test
+  public void moveDocumentIsDecidedByTheGuardsMoveRuleForItsUser() throws Exception {
+    ExtendedNode destination = folderGranting("user", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    MoveFixture move = moveFixture(destination);
+    when(move.session().itemExists("/dest")).thenReturn(true);
+
+    allowed(() -> jcrDocumentFileStorage.moveDocument(1L, "123", "/dest", move.identity(), null));
+    allowed(() -> jcrDocumentFileStorage.moveDocument(move.session(), 1L, "123", "/dest", move.identity(), "keepBoth"));
+
+    verify(spaceGuard, times(2)).getLeftKeptInsideSpaceOnMove(move.source(), destination, "user");
+    verify(spaceGuard, never()).getLeftKeptInsideSpace(any(), any());
+    verify(move.workspace(), times(2)).move("/src/test.docx", "/dest/test.docx");
+  }
+
+  /**
+   * A move the guard's move rule refuses throws the space's refusal, naming
+   * the space, the document decided and the move, before anything is
+   * written. Mutant: the rule's answer ignored.
+   */
+  @Test
+  public void moveDocumentRefusedByTheGuardsMoveRuleWritesNothing() throws Exception {
+    ExtendedNode destination = folderGranting("user", PermissionType.ADD_NODE, PermissionType.SET_PROPERTY);
+    MoveFixture move = moveFixture(destination);
+    when(move.session().itemExists("/dest")).thenReturn(true);
+    Space space = new Space();
+    space.setId("7");
+    when(spaceGuard.getLeftKeptInsideSpaceOnMove(move.source(), destination, "user")).thenReturn(space);
+    when(spaceGuard.getDocumentIdentifier(move.source())).thenReturn("target-id");
+
+    DocumentSharingRefusedException refusal =
+                                            assertThrows(DocumentSharingRefusedException.class,
+                                                         () -> jcrDocumentFileStorage.moveDocument(1L,
+                                                                                                   "123",
+                                                                                                   "/dest",
+                                                                                                   move.identity(),
+                                                                                                   null));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT, refusal.getMessageCode());
+    assertEquals(7L, refusal.getSpaceId());
+    assertEquals("target-id", refusal.getDocumentId());
+    assertEquals(DocumentSharingRefusedException.MOVE_ACTION, refusal.getAction());
+    assertNothingMoved(move);
+  }
+
+  /**
    * The refusal reaches the caller as the IllegalAccessException it is, for
    * the REST endpoint to answer 403 with its code, never wrapped. Mutant: the
    * five-argument moveDocument without its IllegalAccessException catch.

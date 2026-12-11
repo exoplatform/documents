@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -59,6 +60,7 @@ import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.core.nodetype.ExtendedNodeTypeManager;
+import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.ConversationState;
@@ -181,6 +183,9 @@ class JCRDocumentFileStorageKeptInsideRepositoryTest {
   /** A shortcut in beta to alpha's report. */
   private String                        reportLinkId;
 
+  /** A shortcut to alpha's report lying in the user's own personal drive. */
+  private String                        privateReportLinkId;
+
   @BeforeAll
   static void setUpRepository() throws Exception {
     repository = JcrAclRepository.start();
@@ -240,10 +245,15 @@ class JCRDocumentFileStorageKeptInsideRepositoryTest {
       Node privateFolder = rootNode.addNode("Users", "nt:folder")
                                    .addNode("kept-inside-user", "nt:folder")
                                    .addNode("Private", "nt:folder");
+      privateFolder.addNode("archive", "nt:folder");
+      rootNode.getNode("Users").addNode("other-user", "nt:folder").addNode("Private", "nt:folder");
       system.save();
       Node toBeta = addLink(alpha, "to-beta", beta);
       Node reportLink = addLink(beta, "report-link", report);
+      Node privateReportLink = addLink(privateFolder, "private-report-link", report);
+      addLink(privateFolder, "private-to-beta", beta);
       system.save();
+      privateReportLinkId = id(privateReportLink);
       reportId = id(report);
       memoId = id(memo);
       alphaSubId = id(alphaSub);
@@ -269,6 +279,10 @@ class JCRDocumentFileStorageKeptInsideRepositoryTest {
     when(spaceSecurityService.isDocumentsKeptInside(betaSettings)).thenReturn(false);
     NodeHierarchyCreator nodeHierarchyCreator = mock(NodeHierarchyCreator.class);
     when(nodeHierarchyCreator.getJcrPath(BasePath.CMS_GROUPS_PATH)).thenReturn(root + "/Groups");
+    // the guard reads a user's personal drive as the Private folder of their home
+    Node userHome = mock(Node.class);
+    when(userHome.getPath()).thenReturn(root + "/Users/kept-inside-user");
+    when(nodeHierarchyCreator.getUserNode(any(SessionProvider.class), eq(USER.getUserId()))).thenReturn(userHome);
     LinkManager linkManager = mock(LinkManager.class);
     when(linkManager.isLink(any())).thenAnswer(invocation -> ((Node) invocation.getArgument(0)).isNodeType("exo:symlink"));
     when(linkManager.getTarget(any(), anyBoolean())).thenAnswer(invocation -> {
@@ -420,6 +434,69 @@ class JCRDocumentFileStorageKeptInsideRepositoryTest {
     assertDoesNotThrow(() -> storage.moveDocument(0, reportLinkId, alphaDocuments + "/sub", USER, null));
 
     assertTrue(exists(alphaDocuments + "/sub/report-link"), "into its target's space, the shortcut moves");
+  }
+
+  /**
+   * A shortcut to alpha's report lying in the user's own personal drive moves
+   * within that drive, into a sub-folder and back to its root (D-13's reach,
+   * PO 481098): it gives nobody new access there. Mutant: the move decided by
+   * the copy rule (the own-drive move refused).
+   */
+  @Test
+  void aShortcutInTheUsersOwnDocumentsMovesWithinThem() throws Exception {
+    String privateFolder = root + "/Users/kept-inside-user/Private";
+
+    assertDoesNotThrow(() -> storage.moveDocument(0, privateReportLinkId, privateFolder + "/archive", USER, null));
+    assertTrue(exists(privateFolder + "/archive/private-report-link"), "the shortcut moves into a sub-folder");
+
+    assertDoesNotThrow(() -> storage.moveDocument(0, privateReportLinkId, privateFolder, USER, null));
+    assertTrue(exists(privateFolder + "/private-report-link"), "the shortcut moves back to the drive's root");
+  }
+
+  /**
+   * Out of the user's own documents that shortcut is decided as its target:
+   * refused into beta, into another user's personal drive and into a folder
+   * shortcut of the user's drive leading to beta, naming the report, and it
+   * stays. The guard follows that folder shortcut to its target (ecms pins
+   * it); this pins the storage handing it the node at the destination's path.
+   * Mutant: the move's check removed.
+   */
+  @Test
+  void aShortcutInTheUsersOwnDocumentsLeavesThemOnlyRefused() throws Exception {
+    String privateFolder = root + "/Users/kept-inside-user/Private";
+
+    assertRefused(() -> storage.moveDocument(0, privateReportLinkId, betaDocuments, USER, null),
+                  DocumentSharingRefusedException.MOVE_ACTION,
+                  reportId);
+    assertRefused(() -> storage.moveDocument(0, privateReportLinkId, root + "/Users/other-user/Private", USER, null),
+                  DocumentSharingRefusedException.MOVE_ACTION,
+                  reportId);
+    assertRefused(() -> storage.moveDocument(0, privateReportLinkId, privateFolder + "/private-to-beta", USER, null),
+                  DocumentSharingRefusedException.MOVE_ACTION,
+                  reportId);
+
+    assertTrue(exists(privateFolder + "/private-report-link"), "the shortcut stays");
+  }
+
+  /**
+   * Copying that shortcut stays refused, within the user's own documents
+   * too: only a move keeps it there. Mutant: the copy decided by the move
+   * rule.
+   */
+  @Test
+  void aShortcutInTheUsersOwnDocumentsIsNotCopiedWithinThem() throws Exception {
+    String archive = root + "/Users/kept-inside-user/Private/archive";
+    String archiveId;
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      archiveId = id((Node) system.getItem(archive));
+    } finally {
+      system.logout();
+    }
+
+    assertRefused(() -> storage.copyDocument(privateReportLinkId, archiveId, USER), DocumentSharingRefusedException.COPY_ACTION, reportId);
+
+    assertFalse(exists(archive + "/private-report-link"), "nothing is copied");
   }
 
   /**
