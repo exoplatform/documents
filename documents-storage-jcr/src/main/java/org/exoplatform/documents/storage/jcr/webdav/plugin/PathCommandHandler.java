@@ -41,6 +41,7 @@ import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Component;
 
 import org.exoplatform.documents.storage.jcr.util.ACLProperties;
+import org.exoplatform.documents.storage.jcr.util.NodeNameUtil;
 import org.exoplatform.documents.storage.jcr.util.Utils;
 import org.exoplatform.documents.storage.jcr.webdav.entity.WebDavPathMappingEntity;
 import org.exoplatform.documents.storage.jcr.webdav.listener.WebDavPathMappingUpdaterAction;
@@ -411,8 +412,8 @@ public class PathCommandHandler {
   /**
    * Finds the child a segment names when it has no mapping under its parent,
    * by the node name a WebDAV create gives it ({@link #toTechnicalName}), then
-   * by the name older WebDAV creates gave it, which keeps a ':' and differs only
-   * then.
+   * by the name older WebDAV creates gave it, which differs only for a name
+   * {@link #toTechnicalName} encodes further.
    */
   private String findLegacyChildJcrPath(Session session,
                                         String parentJcrPath,
@@ -457,13 +458,15 @@ public class PathCommandHandler {
    * makes it free. On top of {@link Utils#encodeNodeName}, a ':' is encoded:
    * the repository reads the part of a name before a ':' as a namespace prefix,
    * and refuses the name when no namespace has that prefix. The visible name
-   * itself stays in the node's title and its WebDAV mapping.
+   * itself stays in the node's title and its WebDAV mapping. A name that is
+   * {@code %} alone is stored as {@code %25}, as folder creation does
+   * ({@link NodeNameUtil#appNodeName}).
    *
    * @param visibleName the name the WebDAV client gave
    * @return the node name, with no suffix
    */
   public String toTechnicalName(String visibleName) {
-    return StringUtils.replace(Utils.encodeNodeName(visibleName), ":", "%3A");
+    return NodeNameUtil.appNodeName(StringUtils.replace(Utils.encodeNodeName(visibleName), ":", "%3A"));
   }
 
   @SneakyThrows

@@ -33,9 +33,13 @@ import org.testcontainers.utility.DockerImageName;
  * is started for the whole fork and left to Ryuk to reap, on an engine of the
  * 9.4 line the platform configures. Setting {@code -Des.url} points the suite at
  * an already-running engine instead, and {@code -Des.testcontainer.image} at
- * another image. The suite uses its own index names
+ * another image. The search tests use their own index names
  * ({@code it_documents_*}), so an engine holding the indices of a platform
- * can be used: it never touches them.
+ * can be used: they never touch them. {@code WebDavMappingsMoverElasticsearchIT}
+ * cannot: it uses the platform's {@code webdav_item_path_mappings} index, a
+ * literal in the {@code @Document} of {@code WebDavPathMappingEntity}, so no
+ * distinct name is possible; it deletes that index when it ends and refuses an
+ * engine that already holds it.
  * <p>
  * Same shape as the harnesses of the {@code content}, {@code analytics} and
  * {@code ai-rag} addons, on the Testcontainers version the platform's
