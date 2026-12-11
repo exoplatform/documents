@@ -63,6 +63,7 @@ import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.jcr.impl.core.UserSessions;
 import org.exoplatform.services.security.Identity;
@@ -136,6 +137,7 @@ class WebdavReadCommandHandlerKeptInsideTest {
       file(privateFolder, "shortcut.txt");
       file(privateFolder, "gone.txt");
       file(privateFolder, "teamFolder");
+      file(privateFolder, "otherFolder");
       privateFolder.addNode("archive", "nt:folder");
       ExtendedNode maryFolder = (ExtendedNode) rootNode.getNode("Users").addNode("mary", "nt:folder").addNode("Private", "nt:folder");
       maryFolder.addMixin("exo:privilegeable");
@@ -165,6 +167,7 @@ class WebdavReadCommandHandlerKeptInsideTest {
     webDavPaths.put("/john (5)/shortcut.txt", root + "/Users/john/Private/shortcut.txt");
     webDavPaths.put("/john (5)/gone.txt", root + "/Users/john/Private/gone.txt");
     webDavPaths.put("/john (5)/teamFolder", root + "/Users/john/Private/teamFolder");
+    webDavPaths.put("/john (5)/otherFolder", root + "/Users/john/Private/otherFolder");
     webDavPaths.put("/john (5)/archive", root + "/Users/john/Private/archive");
     webDavPaths.put("/john (5)/../../../Groups/spaces/other/Documents/link.txt",
                     root + "/Users/john/Private/../../../Groups/spaces/other/Documents/link.txt");
@@ -212,6 +215,7 @@ class WebdavReadCommandHandlerKeptInsideTest {
     links.put(root + "/Users/john/Private/shortcut.txt", root + "/Groups/spaces/team/Documents/folder/plan.txt");
     links.put(root + "/Users/john/Private/gone.txt", null);
     links.put(root + "/Users/john/Private/teamFolder", root + "/Groups/spaces/team/Documents/folder");
+    links.put(root + "/Users/john/Private/otherFolder", root + "/Groups/spaces/other/Documents");
     links.put(root + "/Groups/spaces/team/Documents/outside.txt", root + "/Users/john/Private/report.txt");
     links.put(root + "/Groups/spaces/other/Documents/link.txt", root + "/Groups/spaces/team/Documents/folder/plan.txt");
     links.put(root + "/Groups/spaces/team/Documents/outsideFolder", root + "/Users/john/Private/archive");
@@ -240,6 +244,13 @@ class WebdavReadCommandHandlerKeptInsideTest {
     when(spaceSecurityService.getSettings(3L)).thenReturn(keptInside);
     NodeHierarchyCreator nodeHierarchyCreator = mock(NodeHierarchyCreator.class);
     when(nodeHierarchyCreator.getJcrPath(BasePath.CMS_GROUPS_PATH)).thenReturn(root + "/Groups");
+    // the guard reads a user's personal drive as the Private folder of their home
+    Node johnHome = mock(Node.class);
+    when(johnHome.getPath()).thenReturn(root + "/Users/john");
+    when(nodeHierarchyCreator.getUserNode(any(SessionProvider.class), eq("john"))).thenReturn(johnHome);
+    Node maryHome = mock(Node.class);
+    when(maryHome.getPath()).thenReturn(root + "/Users/mary");
+    when(nodeHierarchyCreator.getUserNode(any(SessionProvider.class), eq("mary"))).thenReturn(maryHome);
     DocumentSpaceGuard guard = new DocumentSpaceGuard(spaceService,
                                                       spaceSecurityService,
                                                       nodeHierarchyCreator,
@@ -376,8 +387,8 @@ class WebdavReadCommandHandlerKeptInsideTest {
   /**
    * A MOVE of that shortcut out of its user's drive is refused, logged with
    * the target's identifier: to an unprotected space as to the target's own
-   * space (a WebDAV arrival there being refused). Mutant: the Destination left
-   * out of the own-drive test.
+   * space (a WebDAV arrival there being refused). Mutant: the node's own
+   * folder given to the guard instead of the Destination's.
    */
   @Test
   void aMoveOfAPersonalShortcutOutOfItsDriveIsRefused() throws Exception {
@@ -392,8 +403,8 @@ class WebdavReadCommandHandlerKeptInsideTest {
   /**
    * Only a personal drive keeps the shortcut "in the member's own documents":
    * a move within an unprotected space's drive is refused, even when the
-   * space's pretty name is the user's name. Mutant: the user test on the
-   * drive's identity removed.
+   * space's pretty name is the user's name. Mutant: the guard's answer
+   * ignored, every such MOVE let through.
    */
   @Test
   void aMoveOfAShortcutWithinASpaceDriveIsRefused() throws Exception {
@@ -402,7 +413,8 @@ class WebdavReadCommandHandlerKeptInsideTest {
 
   /**
    * Another user's personal drive is not the requesting user's own, even
-   * when they may write in it. Mutant: the test on the drive's user removed.
+   * when they may write in it. Mutant: the guard given the user of the
+   * path's drive instead of the session's.
    */
   @Test
   void aMoveOfAShortcutInAnotherUsersDriveIsRefused() throws Exception {
@@ -412,8 +424,8 @@ class WebdavReadCommandHandlerKeptInsideTest {
   /**
    * A path spelled through the user's own drive that reaches a shortcut
    * outside it, with '..', does not keep it in that drive: the repository's
-   * path of the node decides. Mutant: the node's own path left out of the
-   * own-drive test.
+   * path of the node decides, as the guard reads it. Mutant: the guard's
+   * answer ignored, every such MOVE let through.
    * A request path cannot carry it today: the WAR's StrictHttpFirewall
    * refuses a path that is not normalized and the encoded forms of '/', '%'
    * and '.'. The pin guards the check against a firewall that lets it through.
@@ -445,7 +457,8 @@ class WebdavReadCommandHandlerKeptInsideTest {
    * A Destination spelled through the user's own drive whose folder, decoded
    * by the resolver, lies in another drive does not keep the shortcut in
    * that drive: the repository's path of the Destination's folder decides.
-   * Mutant: the Destination left out of the own-drive test.
+   * Mutant: the node's own folder given to the guard instead of the
+   * Destination's.
    */
   @Test
   void aMoveToADestinationReachedThroughAnEncodedSlashIsRefused() throws Exception {
@@ -453,6 +466,22 @@ class WebdavReadCommandHandlerKeptInsideTest {
                  refused("/john (5)/shortcut.txt",
                          "/john (5)/archive%2F..%2F..%2F..%2F..%2FGroups%2Fspaces%2Fother%2FDocuments/shortcut.txt",
                          "move").getSpaceId());
+  }
+
+  /**
+   * A Destination folder that is a shortcut lying in the user's own drive is
+   * followed to its target, as the guard decides every move: a shortcut to an
+   * unprotected space's drive does not keep the moved shortcut in the user's
+   * documents. The write handler then refuses a shortcut as the parent of
+   * what it writes; this check answers first, with the space's refusal.
+   * Mutant: the Destination's folder decided by its own path.
+   */
+  @Test
+  void aMoveIntoAFolderShortcutOfTheOwnDriveIsDecidedOnItsTarget() throws Exception {
+    DocumentSharingRefusedException refusal = refused("/john (5)/shortcut.txt", "/john (5)/otherFolder/shortcut.txt", "move");
+
+    assertEquals(1L, refusal.getSpaceId());
+    assertEquals(id(root + "/Groups/spaces/team/Documents/folder/plan.txt"), refusal.getDocumentId());
   }
 
   /**

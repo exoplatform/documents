@@ -303,7 +303,9 @@ public interface DocumentFileStorage {
    *           its documents inside and the destination lies outside it or
    *           cannot be read
    *           ({@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT}),
-   *           decided before anything is written
+   *           decided before anything is written; but for a shortcut lying in
+   *           the moving user's own personal drive, moved to that drive or to
+   *           a folder under it
    * @throws ObjectNotFoundException when folderId doesn't exisits
    * @throws ObjectAlreadyExistsException when file with same name already exists
    *           in the target path

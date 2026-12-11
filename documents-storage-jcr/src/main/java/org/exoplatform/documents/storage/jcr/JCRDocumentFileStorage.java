@@ -2434,7 +2434,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     if (node == null) {
       return;
     }
-    checkCanLeaveSpace(node, getNodeAt(session, destPath), DocumentSharingRefusedException.MOVE_ACTION);
+    checkCanMoveOutOfSpace(node, getNodeAt(session, destPath), username);
     checkCanMoveInto(session, destPath, aclIdentity);
     if (node.canAddMixin(NodeTypeConstants.EXO_MODIFY)) {
       node.addMixin(NodeTypeConstants.EXO_MODIFY);
@@ -2506,16 +2506,17 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   /**
-   * Refuses a copy, a move or a shortcut that would take a document out of a
-   * space keeping its documents inside (§4.3 rows #5 to #7), as the space
+   * Refuses a copy or a shortcut that would take a document out of a space
+   * keeping its documents inside (§4.3 rows #5 and #7), as the space
    * guard decides it ({@link DocumentSpaceGuard#getLeftKeptInsideSpace}), on
    * the nodes the write uses: the source as the user's session read it, a
    * symlink deciding as its target, and the folder it goes to, a folder
    * shortcut deciding as its target and a trashed folder by its restore path.
    * Another space, a sub-space, a personal drive, a folder in no space and a
-   * destination that cannot be read are outside it. Nobody is exempt.
+   * destination that cannot be read are outside it. Nobody is exempt. A move
+   * is decided by {@link #checkCanMoveOutOfSpace}.
    *
-   * @param source the document copied, moved or linked to, read in the user's
+   * @param source the document copied or linked to, read in the user's
    *          session: a document the user cannot read never reaches this check
    * @param destination the folder it goes to, null when it cannot be read
    * @param action the operation, reported when the refusal is logged
@@ -2528,7 +2529,44 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   private void checkCanLeaveSpace(Node source, Node destination, String action) throws DocumentSharingRefusedException,
                                                                                     RepositoryException {
     DocumentSpaceGuard guard = getDocumentSpaceGuard();
-    Space space = guard.getLeftKeptInsideSpace(source, destination);
+    refuseLeavingSpace(guard, guard.getLeftKeptInsideSpace(source, destination), source, action);
+  }
+
+  /**
+   * Refuses a move as {@link #checkCanLeaveSpace} refuses a copy, but for a
+   * shortcut that stays in the personal documents of the user who moves it
+   * (D-13's reach): a shortcut to a protected space's document lying in that
+   * user's personal drive may move to that drive's root or to any folder under
+   * it, since it gives nobody new access there. The space guard decides it
+   * ({@link DocumentSpaceGuard#getLeftKeptInsideSpaceOnMove}) by the paths the
+   * repository reports, a folder shortcut as destination followed to its
+   * target; moving it anywhere else is decided as its target.
+   *
+   * @param source the document moved, read in the user's session
+   * @param destination the folder it goes to, null when it cannot be read
+   * @param username the user who moves it: the user of the operation's
+   *          identity, which the service builds from the authenticated user,
+   *          never a value of the request
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT}
+   *           and {@link DocumentSharingRefusedException#MOVE_ACTION}, naming
+   *           the document decided, a symlink's target
+   * @throws RepositoryException when the source's space cannot be read: the
+   *           caller writes nothing
+   */
+  private void checkCanMoveOutOfSpace(Node source, Node destination, String username) throws DocumentSharingRefusedException,
+                                                                                         RepositoryException {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    refuseLeavingSpace(guard,
+                       guard.getLeftKeptInsideSpaceOnMove(source, destination, username),
+                       source,
+                       DocumentSharingRefusedException.MOVE_ACTION);
+  }
+
+  private static void refuseLeavingSpace(DocumentSpaceGuard guard,
+                                         Space space,
+                                         Node source,
+                                         String action) throws DocumentSharingRefusedException, RepositoryException {
     if (space != null) {
       throw new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
                                                 space.getSpaceId(),
