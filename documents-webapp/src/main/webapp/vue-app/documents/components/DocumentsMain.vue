@@ -1151,7 +1151,10 @@ export default {
           window.history.pushState(parentFolder.name, parentFolder.title, `${window.location.pathname.split('/Public')[0]}/Public${folderPath}?view=folder`);
         }
       }
-      document.dispatchEvent(new CustomEvent('documents-folder-opened', {detail: {folder: parentFolder}}));
+      document.dispatchEvent(new CustomEvent('documents-folder-opened', {detail: {
+        folder: parentFolder,
+        inOwnDocuments: this.$documentsUtils.isInOwnDocuments(parentFolder?.path),
+      }}));
       this.resetSelections();
     },
     loadMore() {
