@@ -27,6 +27,8 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
@@ -245,6 +247,41 @@ public class WebdavReadCommandHandlerTest {
                                     .orElse(null);
     assertNotNull(userItem);
     assertEquals(BASE_URI + "/John%20Doe%20%281%29", userItem.getIdentifier().toString());
+  }
+
+  /**
+   * The drive list names the drives and lists none of their contents, even
+   * for a numeric Depth above 1: a drive whose space keeps its documents
+   * inside is never listed through it. Mutant: the Depth passed on to the
+   * drives.
+   */
+  @Test
+  @SneakyThrows
+  public void testGetRootPathListsNoDrivesContentsWhateverTheDepth() {
+    String spaceBaseJcrPath = "/groups/spaces/rd-ops/Documents"; // NOSONAR
+    Space space = mock(Space.class);
+    Identity spaceIdentity = mock(Identity.class);
+    Profile spaceProfile = mock(Profile.class);
+    when(memberSpacesListAccess.getSize()).thenReturn(1);
+    when(spaceService.getMemberSpacesIds(USERNAME, 0, 1)).thenReturn(List.of("s1"));
+    when(spaceService.getSpaceById("s1")).thenReturn(space);
+    when(space.getPrettyName()).thenReturn("rd-ops");
+    when(space.getDisplayName()).thenReturn("R&D");
+    when(identityManager.getOrCreateSpaceIdentity("rd-ops")).thenReturn(spaceIdentity);
+    when(identityManager.getIdentity(42L)).thenReturn(spaceIdentity);
+    when(spaceIdentity.getProfile()).thenReturn(spaceProfile);
+    when(spaceProfile.getFullName()).thenReturn("R&D");
+    when(spaceIdentity.getIdentityId()).thenReturn(42L);
+    when(spaceIdentity.isSpace()).thenReturn(true);
+    when(spaceIdentity.getRemoteId()).thenReturn("rd-ops");
+    when(pathCommandHandler.getIdentityBaseJcrPath(42L)).thenReturn(spaceBaseJcrPath);
+    when(session.getItem(spaceBaseJcrPath)).thenReturn(node);
+
+    WebDavItem webDavItem = handler.get(session, "/", REQUESTED_PROPERTY_NAMES, false, 2, BASE_URI, USERNAME);
+
+    assertNotNull(webDavItem.getChildren());
+    verify(node, never()).hasNodes();
+    verify(node, never()).getNodes();
   }
 
   /**
