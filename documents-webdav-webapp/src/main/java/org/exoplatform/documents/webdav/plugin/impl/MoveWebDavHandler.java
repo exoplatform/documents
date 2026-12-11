@@ -48,4 +48,9 @@ public class MoveWebDavHandler extends WebDavHttpMethodPlugin {
     httpResponse.setStatus(itemExists ? HttpServletResponse.SC_NO_CONTENT : HttpServletResponse.SC_CREATED);
   }
 
+  @Override
+  protected String getKeptInsideDestinationPath(HttpServletRequest httpRequest) {
+    return getSentDestinationPath(httpRequest);
+  }
+
 }
