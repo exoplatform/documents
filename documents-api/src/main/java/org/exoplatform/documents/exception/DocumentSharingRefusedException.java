@@ -71,6 +71,9 @@ public class DocumentSharingRefusedException extends SpaceSecurityRefusedExcepti
   /** Channel of the documents MCP tools. */
   public static final String MCP_CHANNEL               = "MCP";
 
+  /** Channel of the documents WebDAV, <code>/webdav/drives</code>. */
+  public static final String WEBDAV_CHANNEL            = "WebDAV";
+
   private static final long  serialVersionUID          = 3020473614216712735L;
 
   private final long         spaceId;

@@ -41,6 +41,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.HttpStatus;
 
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.storage.jcr.webdav.model.JcrNamespaceContext;
 import org.exoplatform.documents.storage.jcr.webdav.plugin.WebdavReadCommandHandler;
 import org.exoplatform.documents.storage.jcr.webdav.plugin.WebdavWriteCommandHandler;
@@ -348,6 +349,33 @@ public class JcrWebDavService implements DocumentWebDavService {
       writeCommandHandler.delete(session, webDavPath);
     } finally {
       session.logout();
+    }
+  }
+
+  /**
+   * Decides with the user's own session ({@link WebdavReadCommandHandler#checkKeptInside}).
+   * A node or a setting that cannot be read refuses: the failure is logged, and
+   * answered 403.
+   */
+  @Override
+  public void checkKeptInside(String webDavPath,
+                              String webDavDestinationPath,
+                              String action,
+                              String username) throws DocumentSharingRefusedException, WebDavException {
+    Session session = null;
+    try {
+      session = getSession(username);
+      readCommandHandler.checkKeptInside(session, webDavPath, webDavDestinationPath, action);
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.warn("WebDAV {} refused on {}: whether its space keeps its documents inside could not be read",
+               action,
+               webDavPath,
+               e);
+      throw new WebDavException(HttpStatus.SC_FORBIDDEN, "Whether the space keeps its documents inside could not be read");
+    } finally {
+      if (session != null) {
+        session.logout();
+      }
     }
   }
 

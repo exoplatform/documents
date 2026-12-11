@@ -50,6 +50,7 @@ import javax.jcr.AccessDeniedException;
 import javax.jcr.ItemExistsException;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.PathNotFoundException;
+import javax.jcr.RepositoryException;
 import javax.jcr.lock.LockException;
 import javax.jcr.Session;
 import javax.jcr.Workspace;
@@ -65,6 +66,7 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.storage.jcr.webdav.model.JcrNamespaceContext;
 import org.exoplatform.documents.storage.jcr.webdav.plugin.WebdavReadCommandHandler;
 import org.exoplatform.documents.storage.jcr.webdav.plugin.WebdavWriteCommandHandler;
@@ -410,6 +412,49 @@ public class JcrWebDavServiceTest {
   public void testDeleteChecksLockAndDelegates() {
     service.delete("/a", Collections.emptyList(), "user");
     verify(writeCommandHandler).delete(session, "/a");
+  }
+
+  /**
+   * The decision runs in the user's own session, logged out afterwards, and
+   * its refusal reaches the caller as it is.
+   */
+  @Test
+  @SneakyThrows
+  public void testCheckKeptInsideDecidesInTheUsersSession() {
+    DocumentSharingRefusedException refusal =
+                                            new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                                                1L,
+                                                                                "doc",
+                                                                                "move");
+    Mockito.doThrow(refusal).when(readCommandHandler).checkKeptInside(session, "/a", "/b", "move");
+    try {
+      service.checkKeptInside("/a", "/b", "move", USERNAME);
+      fail("refused");
+    } catch (DocumentSharingRefusedException e) {
+      assertSame(refusal, e);
+    }
+    verify(service).newSession(eq(USERNAME), any(), any());
+    verify(session).logout();
+  }
+
+  /**
+   * A node or a setting that cannot be read refuses with 403, and the session
+   * is logged out. Mutant: the failure not caught, which would answer 500.
+   */
+  @Test
+  @SneakyThrows
+  public void testCheckKeptInsideRefusesWhatItCannotDecide() {
+    Mockito.doThrow(new RepositoryException("down")).when(readCommandHandler).checkKeptInside(session, "/a", null, "put");
+    Mockito.doThrow(new IllegalStateException("down")).when(readCommandHandler).checkKeptInside(session, "/b", null, "put");
+    for (String path : List.of("/a", "/b")) {
+      try {
+        service.checkKeptInside(path, null, "put", USERNAME);
+        fail("refused");
+      } catch (WebDavException e) {
+        assertEquals(403, e.getHttpError());
+      }
+    }
+    verify(session, Mockito.times(2)).logout();
   }
 
   @Test

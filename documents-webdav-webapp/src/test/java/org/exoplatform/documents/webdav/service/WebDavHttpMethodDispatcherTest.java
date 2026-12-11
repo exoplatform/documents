@@ -18,12 +18,19 @@ package org.exoplatform.documents.webdav.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.util.List;
 
@@ -31,10 +38,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
 
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.webdav.model.WebDavException;
 import org.exoplatform.documents.webdav.plugin.WebDavHttpMethodPlugin;
 import org.exoplatform.documents.webdav.plugin.impl.WebDavErrorHandler;
@@ -198,6 +207,72 @@ public class WebDavHttpMethodDispatcherTest {
                         .filter(event -> event.getLevel().isGreaterOrEqual(Level.WARN))
                         .map(ILoggingEvent::getFormattedMessage)
                         .toList();
+  }
+
+  /**
+   * A request its document's space refuses is answered 403 with the code as
+   * its body, logged on the WebDAV channel for the requesting user, and its
+   * handler never runs. Mutants: the check not run; the refusal not logged;
+   * the code not written.
+   */
+  @Test
+  public void testKeptInsideRefusalAnswers403WithItsCodeAndIsLogged() throws Exception {
+    DocumentSharingRefusedException refusal =
+                                            spy(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                                                    1L,
+                                                                                    "doc",
+                                                                                    "move"));
+    doThrow(refusal).when(moveHandler).checkKeptInside(request);
+    when(request.getRemoteUser()).thenReturn("john");
+    StringWriter body = new StringWriter();
+    when(response.getWriter()).thenReturn(new PrintWriter(body));
+
+    dispatcher.handle(request, response);
+
+    verify(refusal).audit("john", DocumentSharingRefusedException.WEBDAV_CHANNEL);
+    verify(response).setStatus(403);
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT, body.toString());
+    verify(moveHandler, never()).handle(request, response);
+    verify(response, never()).sendError(anyInt(), anyString());
+    assertEquals("WebDAV", DocumentSharingRefusedException.WEBDAV_CHANNEL);
+  }
+
+  /** The check runs before the handler. Mutant: the check moved after it. */
+  @Test
+  public void testKeptInsideCheckRunsBeforeTheHandler() throws Exception {
+    dispatcher.handle(request, response);
+
+    InOrder inOrder = inOrder(moveHandler);
+    inOrder.verify(moveHandler).checkKeptInside(request);
+    inOrder.verify(moveHandler).handle(request, response);
+  }
+
+  /**
+   * A request whose check cannot be decided is answered 403 and its handler
+   * never runs.
+   */
+  @Test
+  public void testUndecidedKeptInsideCheckAnswers403() throws Exception {
+    doThrow(new WebDavException(403, "undecided")).when(moveHandler).checkKeptInside(request);
+
+    dispatcher.handle(request, response);
+
+    verify(response).sendError(403, "undecided");
+    verify(moveHandler, never()).handle(request, response);
+  }
+
+  /**
+   * A method no handler serves is answered as such, never decided. Mutant:
+   * the error handler checked.
+   */
+  @Test
+  public void testAMethodNoHandlerServesIsNotChecked() throws Exception {
+    when(request.getMethod()).thenReturn("PATCH");
+
+    dispatcher.handle(request, response);
+
+    verify(errorHandler, never()).checkKeptInside(any());
+    verify(errorHandler).handle(request, response);
   }
 
   private void whenHandlerThrows(Throwable throwable) throws WebDavException {

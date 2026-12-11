@@ -25,6 +25,7 @@ import java.util.Set;
 import javax.xml.namespace.NamespaceContext;
 import javax.xml.namespace.QName;
 
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.webdav.model.WebDavException;
 import org.exoplatform.documents.webdav.model.WebDavFileDownload;
 import org.exoplatform.documents.webdav.model.WebDavItem;
@@ -439,5 +440,35 @@ public interface DocumentWebDavService {
    * @throws WebDavException when not permitted or not found
    */
   String getWebDavPath(String jcrPath, String username) throws WebDavException;
+
+  /**
+   * Refuses a request on a path of a space that keeps its documents inside
+   * ("Keep documents inside the space"), every method: a path whose node lies
+   * in that space's drive, a path not written yet decided by its nearest
+   * existing folder. A COPY or a MOVE is refused as well when the folder its
+   * Destination lands in lies in such a space, and when the document it copies
+   * or moves is such a space's, a shortcut decided as its target, save a MOVE
+   * that keeps that shortcut in the user's own personal drive. Only what the
+   * user's own session reads decides: a path whose node and folders the user
+   * reads none of gets no decision, and its method answers it as for a path
+   * that does not exist.
+   *
+   * @param resourcePath the request's path, as its method reads it
+   * @param destinationPath the Destination of a COPY or a MOVE, as its method
+   *          reads it; null otherwise
+   * @param action the request's method, reported when the refusal is logged
+   * @param username the user making the request
+   * @throws DocumentSharingRefusedException when the path or the destination
+   *           lies in a space keeping its documents inside, carrying
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT},
+   *           the space, the document the path names, a shortcut's target's
+   *           when the target or the Destination decided, null for a path not
+   *           written yet, and the action
+   * @throws WebDavException with status 403 when the decision cannot be made
+   */
+  void checkKeptInside(String resourcePath,
+                       String destinationPath,
+                       String action,
+                       String username) throws DocumentSharingRefusedException, WebDavException;
 
 }

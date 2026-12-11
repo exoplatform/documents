@@ -44,4 +44,9 @@ public class CopyWebDavHandler extends WebDavHttpMethodPlugin {
     httpResponse.setStatus(HttpServletResponse.SC_NO_CONTENT);
   }
 
+  @Override
+  protected String getKeptInsideDestinationPath(HttpServletRequest httpRequest) {
+    return getSentDestinationPath(httpRequest);
+  }
+
 }

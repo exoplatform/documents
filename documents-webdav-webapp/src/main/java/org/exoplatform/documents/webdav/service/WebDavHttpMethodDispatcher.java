@@ -17,6 +17,7 @@
 package org.exoplatform.documents.webdav.service;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -27,6 +28,7 @@ import org.apache.http.HttpStatus;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.webdav.model.WebDavException;
 import org.exoplatform.documents.webdav.plugin.WebDavHttpMethodPlugin;
 import org.exoplatform.documents.webdav.plugin.impl.WebDavErrorHandler;
@@ -70,9 +72,17 @@ public class WebDavHttpMethodDispatcher {
    */
   @SneakyThrows
   public void handle(HttpServletRequest httpRequest, HttpServletResponse httpResponse) {
+    WebDavHttpMethodPlugin handler = handlersByMethod.getOrDefault(httpRequest.getMethod().toUpperCase(), errorHandler);
     try {
-      handlersByMethod.getOrDefault(httpRequest.getMethod().toUpperCase(), errorHandler)
-                      .handle(httpRequest, httpResponse);
+      if (handler != errorHandler) {
+        // decided before any handler runs; a method no handler serves is
+        // answered as such
+        handler.checkKeptInside(httpRequest);
+      }
+      handler.handle(httpRequest, httpResponse);
+    } catch (DocumentSharingRefusedException e) {
+      e.audit(httpRequest.getRemoteUser(), DocumentSharingRefusedException.WEBDAV_CHANNEL);
+      writeRefusal(httpResponse, e.getMessage());
     } catch (WebDavException e) {
       handleWebDavException(httpRequest, httpResponse, e);
     } catch (Exception e) {
@@ -88,6 +98,18 @@ public class WebDavHttpMethodDispatcher {
         handleWebDavException(httpRequest, httpResponse, webDavException);
       }
     }
+  }
+
+  /**
+   * Answers a request its document's space refuses: 403, with the code naming
+   * the rule as its body, which the client shows through its label.
+   */
+  private void writeRefusal(HttpServletResponse httpResponse, String messageCode) throws IOException {
+    httpResponse.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
+    httpResponse.setStatus(HttpServletResponse.SC_FORBIDDEN);
+    httpResponse.setContentType("text/plain");
+    httpResponse.setCharacterEncoding(StandardCharsets.UTF_8.name());
+    httpResponse.getWriter().write(messageCode);
   }
 
   private void handleWebDavException(HttpServletRequest httpRequest,
