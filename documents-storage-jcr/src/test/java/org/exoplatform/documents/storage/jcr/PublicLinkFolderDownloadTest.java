@@ -44,6 +44,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
@@ -328,6 +329,185 @@ class PublicLinkFolderDownloadTest {
       bounded.remove();
       systemSession.save();
     }
+  }
+
+  /**
+   * The archive of a folder past the item limit is refused as the zip is, with
+   * the refusal itself rather than a failed copy, and no copy is left behind
+   * (EXO-93952).
+   */
+  @Test
+  void anArchivePastTheItemLimitIsRefusedAndLeavesNoCopy() throws Exception {
+    Node space1 = systemSession.getRootNode().getNode("space1");
+    Node bounded = space1.addNode("BoundedArchive", "nt:folder");
+    for (int i = 0; i < 4; i++) {
+      Node sub = bounded.addNode("sub" + i, "nt:folder");
+      for (int j = 0; j < 5; j++) {
+        addFile(sub, "file" + j + ".txt", "content " + j);
+      }
+    }
+    systemSession.save();
+    String boundedId = ((ExtendedNode) bounded).getIdentifier();
+    java.util.Set<String> foldersBefore = tempDownloadFolders();
+    try {
+      // 1 + 4 * (1 folder + 5 files) = 25 nodes
+      PropertyManager.setProperty("exo.documents.download.maxItems", "24");
+      DownloadTooLargeException refusal = assertThrows(DownloadTooLargeException.class,
+                                                       () -> storage.getFolderArchive(boundedId, MEMBER),
+                                                       "the refusal reaches the caller unwrapped");
+      assertTrue(refusal.getMessage().contains("24 items"), refusal.getMessage());
+      assertEquals(foldersBefore, tempDownloadFolders(), "no copy is left behind");
+    } finally {
+      PropertyManager.setProperty("exo.documents.download.maxItems", "");
+      bounded.remove();
+      systemSession.save();
+    }
+  }
+
+  /**
+   * The archive written into a stream holds the same entries, with the same
+   * content, as the zip built into a file, for every rights layout; its copy
+   * stays until the archive is closed, and is deleted then.
+   */
+  @Test
+  void theArchiveHoldsTheZipEntriesAndClosingItDeletesItsCopy() throws Exception {
+    Object[][] cases = { { sharedFolderId, MEMBER }, { sharedFolderId, HOST }, { sharedWithMemberId, MEMBER } };
+    for (Object[] link : cases) {
+      String folderId = (String) link[0];
+      Identity creator = (Identity) link[1];
+      java.util.Set<String> tempFoldersBefore = tempDownloadFolders();
+      Map<String, String> archived;
+      try (org.exoplatform.documents.model.FolderArchive archive = storage.getFolderArchive(folderId, creator)) {
+        assertEquals(tempFoldersBefore.size() + 1, tempDownloadFolders().size(), "the copy is there until the archive is closed");
+        java.io.ByteArrayOutputStream zip = new java.io.ByteArrayOutputStream();
+        archive.writeZip(zip);
+        archived = zipContent(zip.toByteArray());
+      }
+      assertEquals(tempFoldersBefore, tempDownloadFolders(), "closing the archive deletes its copy");
+
+      String zipPath = storage.downloadFolder(folderId, creator);
+      Map<String, String> built;
+      try {
+        built = zipContent(Files.readAllBytes(new File(zipPath).toPath()));
+      } finally {
+        Files.deleteIfExists(new File(zipPath).toPath());
+      }
+      assertEquals(built, archived, "the archive holds the zip's entries for " + creator.getUserId());
+    }
+  }
+
+  /** A client that leaves mid-download: the copy is deleted all the same. */
+  @Test
+  void anArchiveWhoseWritingFailsIsDeletedOnClose() throws Exception {
+    java.util.Set<String> tempFoldersBefore = tempDownloadFolders();
+    java.io.OutputStream clientGone = new java.io.OutputStream() {
+      @Override
+      public void write(int b) throws IOException {
+        throw new IOException("client gone");
+      }
+
+      @Override
+      public void write(byte[] bytes, int offset, int length) throws IOException {
+        throw new IOException("client gone");
+      }
+    };
+    try (org.exoplatform.documents.model.FolderArchive archive = storage.getFolderArchive(sharedFolderId, MEMBER)) {
+      assertThrows(IOException.class, () -> archive.writeZip(clientGone));
+    }
+    assertEquals(tempFoldersBefore, tempDownloadFolders(), "no copy is left behind");
+  }
+
+  @Test
+  void aFolderTheCreatorCannotReadHasNoArchiveAndCopiesNothing() throws Exception {
+    java.util.Set<String> tempFoldersBefore = tempDownloadFolders();
+    assertThrows(ObjectNotFoundException.class, () -> storage.getFolderArchive(restrictedFolderId, MEMBER));
+    assertEquals(tempFoldersBefore, tempDownloadFolders(), "nothing is copied");
+  }
+
+  /** A document's content is copied into the stream, which is left open. */
+  @Test
+  void aDocumentContentIsWrittenIntoTheStream() throws Exception {
+    String fileId = ((ExtendedNode) systemSession.getRootNode().getNode("space1/Shared/public.txt")).getIdentifier();
+    java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+    java.io.ByteArrayOutputStream content = new java.io.ByteArrayOutputStream() {
+      @Override
+      public void close() {
+        closed.set(true);
+      }
+    };
+    long length = storage.getDocumentContentLength(fileId);
+    storage.writeDocumentContent(fileId, length, content);
+    assertEquals("visible to every member", content.toString(StandardCharsets.UTF_8));
+    assertFalse(closed.get(), "the caller owns the stream");
+
+    // A content replaced since its size was announced is not written
+    java.io.ByteArrayOutputStream replaced = new java.io.ByteArrayOutputStream();
+    assertThrows(IOException.class, () -> storage.writeDocumentContent(fileId, length + 1, replaced));
+    assertEquals(0, replaced.size(), "nothing is written");
+
+    assertEquals("visible to every member".getBytes(StandardCharsets.UTF_8).length,
+                 storage.getDocumentContentLength(fileId),
+                 "the size is read without the content");
+    assertThrows(ObjectNotFoundException.class, () -> storage.getDocumentContentLength(sharedFolderId), "a folder has no content");
+    assertThrows(ObjectNotFoundException.class,
+                 () -> storage.writeDocumentContent(sharedFolderId, 0, new java.io.ByteArrayOutputStream()),
+                 "a folder has no content");
+    assertThrows(ObjectNotFoundException.class,
+                 () -> storage.writeDocumentContent(UUID.randomUUID().toString(), 0, new java.io.ByteArrayOutputStream()),
+                 "no document has this id");
+  }
+
+  /**
+   * A file that cannot be read while it is zipped: the zip sent so far has no
+   * directory, so that it reads as broken, never as complete with the file
+   * missing. The file is a link to nothing, which no user can open.
+   */
+  @Test
+  void aZipCutShortByAnUnreadableFileHasNoDirectory(@TempDir java.nio.file.Path tempDir) throws Exception {
+    File folder = Files.createDirectory(tempDir.resolve("zip-cut-short")).toFile();
+    Files.writeString(new File(folder, "a.txt").toPath(), "a");
+    Files.createSymbolicLink(new File(folder, "b.txt").toPath(), new File(folder, "missing").toPath());
+    java.io.ByteArrayOutputStream zip = new java.io.ByteArrayOutputStream();
+    assertThrows(IOException.class, () -> org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil.zipFiles(folder, zip));
+    File written = Files.write(tempDir.resolve("cut-short.zip"), zip.toByteArray()).toFile();
+    assertThrows(java.util.zip.ZipException.class, () -> new ZipFile(written).close(), "no zip directory");
+  }
+
+  /**
+   * A sub-folder that cannot be listed while it is zipped: the zip sent so far
+   * has no directory, as for a file that cannot be read, never a complete zip
+   * without that sub-folder. Its read permission is removed, which a root user
+   * ignores, so the test does not run as root.
+   */
+  @Test
+  void aZipCutShortByAnUnlistableFolderHasNoDirectory(@TempDir java.nio.file.Path tempDir) throws Exception {
+    File folder = Files.createDirectory(tempDir.resolve("zip-unlistable")).toFile();
+    Files.writeString(new File(folder, "a.txt").toPath(), "a");
+    java.nio.file.Path subFolder = Files.createDirectory(folder.toPath().resolve("sub"));
+    Files.writeString(subFolder.resolve("b.txt"), "b");
+    java.io.ByteArrayOutputStream zip = new java.io.ByteArrayOutputStream();
+    Files.setPosixFilePermissions(subFolder, java.util.EnumSet.noneOf(java.nio.file.attribute.PosixFilePermission.class));
+    try {
+      org.junit.jupiter.api.Assumptions.assumeTrue(subFolder.toFile().listFiles() == null,
+                                                   "the user can list a folder with no read permission (root)");
+      IOException failure = assertThrows(IOException.class,
+                                         () -> org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil.zipFiles(folder, zip));
+      assertTrue(failure.getMessage().contains(subFolder.toString()), "the failure names the folder");
+    } finally {
+      Files.setPosixFilePermissions(subFolder, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+    }
+    File written = Files.write(tempDir.resolve("unlistable.zip"), zip.toByteArray()).toFile();
+    assertThrows(java.util.zip.ZipException.class, () -> new ZipFile(written).close(), "no zip directory");
+  }
+
+  private static Map<String, String> zipContent(byte[] zip) throws IOException {
+    Map<String, String> content = new java.util.TreeMap<>();
+    try (java.util.zip.ZipInputStream entries = new java.util.zip.ZipInputStream(new ByteArrayInputStream(zip))) {
+      for (ZipEntry entry = entries.getNextEntry(); entry != null; entry = entries.getNextEntry()) {
+        content.put(entry.getName(), new String(entries.readAllBytes(), StandardCharsets.UTF_8));
+      }
+    }
+    return content;
   }
 
   private static org.exoplatform.services.jcr.core.ExtendedSession sessionOf(Identity identity) throws Exception {

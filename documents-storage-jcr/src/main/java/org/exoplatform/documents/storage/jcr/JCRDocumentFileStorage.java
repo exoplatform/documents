@@ -4795,6 +4795,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * {@inheritDoc}
    */
   @Override
+  @Deprecated(since = "7.3.x")
   public DownloadItem getDocumentDownloadItem(String documentId) {
     return getDownloadItem(documentId, true);
   }
@@ -4953,6 +4954,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * {@inheritDoc}
    */
   @Override
+  @Deprecated(since = "7.3.x")
   public String downloadFolder(String folderId, Identity aclIdentity) throws ObjectNotFoundException {
     if (aclIdentity == null) {
       throw new IllegalArgumentException("the identity whose rights apply is mandatory");
@@ -5003,6 +5005,95 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   /**
+   * {@inheritDoc}
+   */
+  @Override
+  public FolderArchive getFolderArchive(String folderId, Identity aclIdentity) throws ObjectNotFoundException, IOException {
+    if (aclIdentity == null) {
+      throw new IllegalArgumentException("the identity whose rights apply is mandatory");
+    }
+    try {
+      // Not a getUserSessionProvider session: the visitor's request carries no
+      // identity of aclIdentity's user
+      Session userSession = JCRDocumentsUtil.openUserSession(repositoryService, aclIdentity);
+      // A JCR 1.0 session is not AutoCloseable
+      try (AutoCloseable logout = userSession::logout) {
+        Node node = getNodeByIdentifier(userSession, folderId);
+        if (node == null) {
+          throw new ObjectNotFoundException("Folder " + folderId + " is not readable by the identity whose rights apply");
+        }
+        return new TempFolderArchive(copyFolder(node));
+      }
+    } catch (ObjectNotFoundException | IOException | DownloadTooLargeException e) {
+      // A refusal of the download limits reaches the caller as it is, which
+      // answers it as a refusal rather than as a failed copy
+      throw e;
+    } catch (Exception e) {
+      throw new IOException("Folder " + folderId + " cannot be copied for its download", e);
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public long getDocumentContentLength(String documentId) throws ObjectNotFoundException {
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    try {
+      long length = getContentData(sessionProvider, documentId).getLength();
+      if (length < 0) {
+        throw new ObjectNotFoundException("The content size of document " + documentId + " cannot be read");
+      }
+      return length;
+    } catch (RepositoryException e) {
+      throw new ObjectNotFoundException("The content of document " + documentId + " cannot be read");
+    } finally {
+      sessionProvider.close();
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public void writeDocumentContent(String documentId,
+                                   long contentLength,
+                                   OutputStream outputStream) throws ObjectNotFoundException, IOException {
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    try {
+      Property contentData = getContentData(sessionProvider, documentId);
+      if (contentData.getLength() != contentLength) {
+        // Replaced since its size was announced: nothing is written, so the
+        // reader gets fewer bytes than announced and sees a failed download
+        throw new IOException("The content of document " + documentId + " changed size since its download started");
+      }
+      try (InputStream inputStream = contentData.getStream()) {
+        inputStream.transferTo(outputStream);
+      }
+    } catch (RepositoryException e) {
+      throw new IOException("Content of document " + documentId + " cannot be read", e);
+    } finally {
+      sessionProvider.close();
+    }
+  }
+
+  /**
+   * @return the {@code jcr:data} property of a document, read with a system
+   *         session of the given provider
+   */
+  private Property getContentData(SessionProvider sessionProvider, String documentId) throws RepositoryException,
+                                                                                          ObjectNotFoundException {
+    ManageableRepository repository = repositoryService.getCurrentRepository();
+    Session systemSession = sessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(), repository);
+    Node node = getNodeByIdentifier(systemSession, documentId);
+    if (node == null || !node.hasNode(NodeTypeConstants.JCR_CONTENT)
+        || !node.getNode(NodeTypeConstants.JCR_CONTENT).hasProperty(NodeTypeConstants.JCR_DATA)) {
+      throw new ObjectNotFoundException("No document content has id " + documentId);
+    }
+    return node.getNode(NodeTypeConstants.JCR_CONTENT).getProperty(NodeTypeConstants.JCR_DATA);
+  }
+
+  /**
    * Copies a folder's tree into a temp folder of its own and zips it into a
    * file of its own, so that two downloads of the same folder at once never
    * share either. The temp folder is deleted whatever happens, and so is the
@@ -5011,9 +5102,31 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * @return the zip's path, for the caller to delete once it is sent
    */
   private String zipFolder(Node node) throws Exception {
-    Path tempFolder = Files.createTempDirectory(TEMP_DOWNLOAD_FOLDER_PREFIX); // NOSONAR
+    Path tempFolder = copyFolder(node);
     Path zip = null;
     boolean built = false;
+    try {
+      zip = Files.createTempFile(ZIP_PREFIX, ZIP_EXTENSION); // NOSONAR
+      zipFiles(zip.toString(), tempFolder.toString());
+      built = true;
+      return zip.toString();
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+      if (!built && zip != null) {
+        Files.deleteIfExists(zip);
+      }
+    }
+  }
+
+  /**
+   * Copies a folder's tree, as the session's user reads it, into a temp folder
+   * of its own, deleted when the copy fails.
+   *
+   * @return the temp folder, for the caller to delete
+   */
+  private Path copyFolder(Node node) throws Exception {
+    Path tempFolder = Files.createTempDirectory(TEMP_DOWNLOAD_FOLDER_PREFIX); // NOSONAR
+    boolean copied = false;
     try {
       String tempFolderPath = tempFolder.toString();
       String parentPath;
@@ -5031,14 +5144,11 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       // A shortcut whose target is in the trash is left out: the archive is
       // only built for a public link, which must not give a trashed document
       JCRDocumentsUtil.createTempFilesAndFolders(node, "", "", walkFolderPath, parentPath, this::isInTrashFailClosed);
-      zip = Files.createTempFile(ZIP_PREFIX, ZIP_EXTENSION); // NOSONAR
-      zipFiles(zip.toString(), tempFolderPath);
-      built = true;
-      return zip.toString();
+      copied = true;
+      return tempFolder;
     } finally {
-      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
-      if (!built && zip != null) {
-        Files.deleteIfExists(zip);
+      if (!copied) {
+        JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
       }
     }
   }

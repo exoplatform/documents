@@ -78,6 +78,7 @@ import org.exoplatform.documents.model.DocumentNodeFilter;
 import org.exoplatform.documents.model.DocumentTimelineFilter;
 import org.exoplatform.documents.model.DownloadItem;
 import org.exoplatform.documents.model.DownloadTooLargeException;
+import org.exoplatform.documents.model.FolderArchive;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.model.PublicDocumentInfo;
 import org.exoplatform.documents.model.TrashElementNode;
@@ -1623,33 +1624,45 @@ public class DocumentFileRest implements ResourceContainer {
       if (!publicDocumentAccessService.isDocumentPublicAccessValid(nodeId, password)) {
         return Response.status(Status.UNAUTHORIZED).entity("access is not valid").cacheControl(NO_STORE_CACHE_CONTROL).build();
       }
-      DownloadItem downloadItem = externalDownloadService.getDocumentDownloadItem(nodeId);
+      DownloadItem downloadItem = externalDownloadService.getDocumentDownloadInfo(nodeId);
       if (downloadItem == null) {
         return Response.status(Status.NOT_FOUND).cacheControl(NO_STORE_CACHE_CONTROL).build();
       }
       if(downloadItem.getMimeType() != null) {
-        return Response.ok(downloadItem.getItemContent().toByteArray())
+        String documentId = downloadItem.getItemId();
+        // Read before the answer starts: a document without content answers
+        // 404, and the browser gets the size it shows and checks
+        long contentLength = externalDownloadService.getDocumentContentLength(documentId);
+        // Copied from the repository as it is read, rather than read whole into
+        // memory, which fails above 2 GiB
+        StreamingOutput documentBody = output -> {
+          try {
+            externalDownloadService.writeDocumentContent(documentId, contentLength, output);
+          } catch (ObjectNotFoundException e) {
+            // The answer has started: the transfer is cut short, never a 404
+            throw new IOException("Document " + documentId + " is gone while it is sent", e);
+          }
+        };
+        return Response.ok(documentBody)
                 .type(downloadItem.getMimeType())
                 .cacheControl(NO_STORE_CACHE_CONTROL)
-                .header("Content-Disposition",
-                        "attachment;filename=\""
-                                + URLEncoder.encode(downloadItem.getItemName(), StandardCharsets.UTF_8)
-                                .replace("+", "%20") + "\"").build();
+                .header("Content-Length", contentLength)
+                .header("Content-Disposition", getAttachmentDisposition(downloadItem.getItemName())).build();
       } else {
-        String contentDisposition = "attachment; filename=\""
-            + URLEncoder.encode(downloadItem.getItemName(), StandardCharsets.UTF_8).replace("+", "%20") + ".zip\"";
-        InputStream zipStream = externalDownloadService.downloadZippedFolder(downloadItem.getItemId());
-        // Streamed from its file, which closing the stream deletes, rather
-        // than read whole into memory
+        // Copied before the answer starts, so that a folder that cannot be
+        // copied answers 404 or 500 rather than a zip reported as complete;
+        // the copy is then zipped while it is sent, with no zip built before
+        // the first byte, and closing the archive deletes it
+        FolderArchive folderArchive = externalDownloadService.getFolderArchive(downloadItem.getItemId());
         StreamingOutput zipBody = output -> {
-          try (InputStream input = zipStream) {
-            input.transferTo(output);
+          try (FolderArchive archive = folderArchive) {
+            archive.writeZip(output);
           }
         };
         return Response.ok(zipBody)
                        .type("application/zip")
                        .cacheControl(NO_STORE_CACHE_CONTROL)
-                       .header("Content-Disposition", contentDisposition)
+                       .header("Content-Disposition", getAttachmentDisposition(downloadItem.getItemName() + ".zip"))
                        .build();
       }
     } catch (ObjectNotFoundException e) {
@@ -1662,6 +1675,16 @@ public class DocumentFileRest implements ResourceContainer {
       LOG.error("Error while downloading document", e);
       return Response.serverError().cacheControl(NO_STORE_CACHE_CONTROL).build();
     }
+  }
+
+  /**
+   * The name in both forms: {@code filename*} gives the browsers that read it
+   * the name with its spaces and accents, {@code filename} the others.
+   */
+  private static String getAttachmentDisposition(String fileName) {
+    // URLEncoder leaves "*" as is, which a filename* value must not hold
+    String encodedName = URLEncoder.encode(fileName, StandardCharsets.UTF_8).replace("+", "%20").replace("*", "%2A");
+    return "attachment; filename=\"" + encodedName + "\"; filename*=UTF-8''" + encodedName;
   }
 
   @POST
