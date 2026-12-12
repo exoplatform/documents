@@ -412,7 +412,7 @@ public class DocumentFileRest implements ResourceContainer {
                                                                                        documents,
                                                                                        expand,
                                                                                        userIdentityId);
-      return Response.ok(documentEntities).build();
+      return Response.ok(documentEntities).cacheControl(NO_STORE_CACHE_CONTROL).build();
     } catch (IllegalAccessException e) {
       LOG.warn("User '{}' attempts to access not authorized documents of owner Id '{}'", RestUtils.getCurrentUser(), ownerId, e);
       return Response.status(Status.UNAUTHORIZED).entity(e.getMessage()).build();
@@ -1393,7 +1393,7 @@ public class DocumentFileRest implements ResourceContainer {
                                                                                        "creator,owner",
                                                                                        Long.parseLong(currentUserIdentity.getId()));
 
-      return Response.ok(documentEntities).build();
+      return Response.ok(documentEntities).cacheControl(NO_STORE_CACHE_CONTROL).build();
     } catch (ObjectNotFoundException e) {
       return Response.status(Status.NOT_FOUND).build();
     } catch (Exception e) {
@@ -1923,7 +1923,7 @@ public class DocumentFileRest implements ResourceContainer {
                                                                                                                    RestUtils.getCurrentUser()),
                                                                                expand,
                                                                                userIdentityId);
-      return Response.ok(abstractNodeEntity).build();
+      return Response.ok(abstractNodeEntity).cacheControl(NO_STORE_CACHE_CONTROL).build();
 
     } catch (IllegalArgumentException e) {
       return Response.status(Status.BAD_REQUEST).entity(e.getMessage()).build();

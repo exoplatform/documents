@@ -6,7 +6,11 @@ import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.exoplatform.documents.model.FileNode;
 import org.exoplatform.documents.model.PermissionEntry;
@@ -26,6 +30,7 @@ import org.exoplatform.documents.rest.model.NodePermissionEntity;
 import org.exoplatform.documents.rest.model.PermissionEntryEntity;
 import org.exoplatform.documents.rest.model.Visibility;
 import org.exoplatform.documents.service.DocumentFileService;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.manager.IdentityManager;
@@ -154,11 +159,22 @@ public class EntityBuilderTest {
         // always full access, so a read-only entry can only come from an explicit choice
         // and must show up in the collaborators list.
         PermissionEntry readEntry = new PermissionEntry(creatorIdentity, "read", PermissionRole.ALL.name());
-        node.setAcl(new NodePermission(true, false, false, false, List.of(readEntry), null, null, null));
+
+        // An editor, whoever they are, gets the row: it is the one the Manage access drawer
+        // shows and posts back.
+        node.setAcl(new NodePermission(true, true, false, false, List.of(readEntry), null, null, null));
         NodePermissionEntity readResult = invokeToNodePermissionEntity(node);
         assertEquals(1, readResult.getCollaborators().size());
         assertEquals("wilhelmine", readResult.getCollaborators().get(0).getIdentity().getRemoteId());
         assertEquals("read", readResult.getCollaborators().get(0).getPermission());
+
+        // The creator, who cannot edit, keeps their own row.
+        node.setAcl(new NodePermission(true, false, false, false, List.of(readEntry), null, null, null));
+        NodePermissionEntity creatorResult = invokeToNodePermissionEntity(node,
+                                                                          new org.exoplatform.services.security.Identity("wilhelmine"));
+        assertEquals(1, creatorResult.getCollaborators().size());
+        assertEquals("wilhelmine", creatorResult.getCollaborators().get(0).getIdentity().getRemoteId());
+        assertEquals("read", creatorResult.getCollaborators().get(0).getPermission());
     }
 
     /**
@@ -211,6 +227,231 @@ public class EntityBuilderTest {
     return userIdentity;
   }
 
+  /**
+   * The collaborators of a node the caller cannot edit are the entries of the caller's
+   * own access: the caller, the spaces and the groups the caller belongs to, whatever
+   * their permission types. Every other identity is left out, the ones holding a
+   * {@code read} entry included.
+   */
+  @Test
+  public void toNodePermissionEntityGivesAReaderOnlyTheEntriesOfTheirOwnAccess() throws Exception {
+    NodePermissionEntity result = invokeToNodePermissionEntity(nodeSharedWithSeveralIdentities(false), readerAclIdentity());
+
+    assertEquals(Map.of("reader", "read",
+                        // the space's entries are read together: its managers hold the edit ones
+                        "myspace", "edit",
+                        "/platform/users", "read"),
+                 collaboratorPermissions(result));
+  }
+
+  @Test
+  public void toNodePermissionEntityGivesAnEditorEveryEntry() throws Exception {
+    NodePermissionEntity result = invokeToNodePermissionEntity(nodeSharedWithSeveralIdentities(true), readerAclIdentity());
+
+    assertEquals(Map.of("reader", "read",
+                        "raul", "edit",
+                        "myspace", "edit",
+                        "otherspace", "edit",
+                        "/platform/users", "read",
+                        "/organization/finance", "edit"),
+                 collaboratorPermissions(result));
+  }
+
+  @Test
+  public void toNodePermissionEntityGivesAReaderMatchedByNoEntryAnEmptyList() throws Exception {
+    NodePermissionEntity stranger = invokeToNodePermissionEntity(nodeSharedWithSeveralIdentities(false),
+                                                                 new org.exoplatform.services.security.Identity("stranger"));
+    assertTrue(stranger.getCollaborators().isEmpty());
+
+    NodePermissionEntity withoutIdentity = invokeToNodePermissionEntity(nodeSharedWithSeveralIdentities(false), null);
+    assertTrue(withoutIdentity.getCollaborators().isEmpty());
+  }
+
+  @Test
+  public void toNodePermissionEntityGivesAReaderTheSpacesAndGroupsOfAnyMembershipType() throws Exception {
+    org.exoplatform.services.security.Identity manager =
+                                                       new org.exoplatform.services.security.Identity("stranger",
+                                                                                                      List.of(new MembershipEntry("/spaces/otherspace",
+                                                                                                                                  "manager"),
+                                                                                                              new MembershipEntry("/organization/finance",
+                                                                                                                                  "validator")));
+
+    NodePermissionEntity result = invokeToNodePermissionEntity(nodeSharedWithSeveralIdentities(false), manager);
+
+    assertEquals(Map.of("otherspace", "edit", "/organization/finance", "edit"), collaboratorPermissions(result));
+  }
+
+  /**
+   * The access flags and the visibility name nobody: a reader and an editor of the same
+   * entries get the same ones, only the collaborators differ.
+   */
+  @Test
+  public void toNodePermissionEntityKeepsTheVisibilityWhateverTheCallerCanEdit() throws Exception {
+    // the space's own entries, read for everyone and edit for everyone
+    assertSameVisibility(false, false, true, true, Visibility.ALL_MEMBERS, true);
+    // the space's own entries, read for everyone and edit for its managers
+    assertSameVisibility(false, false, true, false, Visibility.ALL_MEMBERS, false);
+    assertSameVisibility(false, false, false, false, Visibility.SPECIFIC_COLLABORATOR, false);
+    assertSameVisibility(true, false, false, false, Visibility.ANYONE, false);
+    assertSameVisibility(true, true, false, false, Visibility.COLLABORATORS_AND_PUBLIC_ACCESS, false);
+  }
+
+  private void assertSameVisibility(boolean isPublic,
+                                    boolean hasPublicLink,
+                                    boolean withSpaceEntries,
+                                    boolean spaceEntriesEditForEveryone,
+                                    Visibility expectedVisibility,
+                                    boolean expectedAllMembersCanEdit) throws Exception {
+    NodePermissionEntity editor = invokeToNodePermissionEntity(visibilityNode(true,
+                                                                              isPublic,
+                                                                              hasPublicLink,
+                                                                              withSpaceEntries,
+                                                                              spaceEntriesEditForEveryone),
+                                                               readerAclIdentity());
+    NodePermissionEntity reader = invokeToNodePermissionEntity(visibilityNode(false,
+                                                                              isPublic,
+                                                                              hasPublicLink,
+                                                                              withSpaceEntries,
+                                                                              spaceEntriesEditForEveryone),
+                                                               readerAclIdentity());
+
+    assertEquals(expectedVisibility.name(), editor.getVisibilityChoice());
+    assertEquals(expectedVisibility.name(), reader.getVisibilityChoice());
+    assertEquals(expectedAllMembersCanEdit, editor.isAllMembersCanEdit());
+    assertEquals(expectedAllMembersCanEdit, reader.isAllMembersCanEdit());
+    assertTrue(reader.isCanAccess());
+    assertTrue(editor.isCanEdit());
+    assertFalse(reader.isCanEdit());
+    assertTrue(editor.isCanDelete());
+    assertFalse(reader.isCanDelete());
+    assertEquals(Set.of("raul", "/organization/finance", "reader"),
+                 editor.getCollaborators().stream().map(c -> c.getIdentity().getRemoteId()).collect(Collectors.toSet()));
+    assertEquals(Set.of("reader"),
+                 reader.getCollaborators().stream().map(c -> c.getIdentity().getRemoteId()).collect(Collectors.toSet()));
+  }
+
+  /**
+   * A node of the space {@code testspace}'s drive whose access holds, when asked, the
+   * space's own entries (the ones that set the visibility), one other user, one group
+   * and the reader.
+   */
+  private FileNode visibilityNode(boolean canEdit,
+                                  boolean isPublic,
+                                  boolean hasPublicLink,
+                                  boolean withSpaceEntries,
+                                  boolean spaceEntriesEditForEveryone) {
+    Identity ownerSpaceIdentity = mockOwnerSpace();
+    Identity raul = mockUserIdentity("43", "raul", "Raul Collab");
+    Identity reader = mockUserIdentity("50", "reader", "Reader One");
+    Identity finance = mockGroupIdentity("/organization/finance");
+    List<PermissionEntry> entries = new ArrayList<>();
+    if (withSpaceEntries) {
+      entries.add(new PermissionEntry(ownerSpaceIdentity, "read", PermissionRole.ALL.name()));
+      String editRole = spaceEntriesEditForEveryone ? PermissionRole.ALL.name()
+                                                    : PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name();
+      for (String permissionType : List.of("add_node", "set_property", "remove")) {
+        entries.add(new PermissionEntry(ownerSpaceIdentity, permissionType, editRole));
+      }
+    }
+    addFullGrant(entries, raul);
+    entries.add(new PermissionEntry(finance, "read", PermissionRole.ALL.name()));
+    entries.add(new PermissionEntry(reader, "read", PermissionRole.ALL.name()));
+    FileNode node = new FileNode();
+    node.setId("fileId");
+    node.setPath("/Groups/spaces/testspace");
+    node.setCreatorId(42);
+    when(publicDocumentAccessService.hasDocumentPublicAccess("fileId")).thenReturn(hasPublicLink);
+    node.setAcl(new NodePermission(true, canEdit, canEdit, isPublic, entries, null, null, null));
+    return node;
+  }
+
+  /**
+   * A node of the space {@code testspace}'s drive shared with other users, spaces and
+   * groups, the reader, the space {@code myspace} (read for its members, edit for its
+   * managers) and the group {@code /platform/users} being the reader's own access.
+   */
+  private FileNode nodeSharedWithSeveralIdentities(boolean canEdit) {
+    mockOwnerSpace();
+    Identity raul = mockUserIdentity("43", "raul", "Raul Collab");
+    Identity reader = mockUserIdentity("50", "reader", "Reader One");
+    Identity mySpace = mockSpaceIdentity("60", "myspace", "/spaces/myspace");
+    Identity otherSpace = mockSpaceIdentity("61", "otherspace", "/spaces/otherspace");
+    Identity myGroup = mockGroupIdentity("/platform/users");
+    Identity otherGroup = mockGroupIdentity("/organization/finance");
+
+    List<PermissionEntry> entries = new ArrayList<>();
+    addFullGrant(entries, raul);
+    addFullGrant(entries, otherSpace);
+    addFullGrant(entries, otherGroup);
+    entries.add(new PermissionEntry(reader, "read", PermissionRole.ALL.name()));
+    entries.add(new PermissionEntry(mySpace, "read", PermissionRole.ALL.name()));
+    for (String permissionType : List.of("add_node", "set_property", "remove")) {
+      entries.add(new PermissionEntry(mySpace, permissionType, PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name()));
+    }
+    entries.add(new PermissionEntry(myGroup, "read", PermissionRole.ALL.name()));
+
+    FileNode node = new FileNode();
+    node.setId("fileId");
+    node.setPath("/Groups/spaces/testspace");
+    node.setCreatorId(42);
+    when(publicDocumentAccessService.hasDocumentPublicAccess("fileId")).thenReturn(false);
+    node.setAcl(new NodePermission(true, canEdit, canEdit, false, entries, null, null, null));
+    return node;
+  }
+
+  private Identity mockOwnerSpace() {
+    Identity ownerSpaceIdentity = mockSpaceIdentity("999", "testspace", "/spaces/testspace");
+    Space ownerSpace = spaceService.getSpaceByPrettyName("testspace");
+    when(spaceService.getSpaceByGroupId("/spaces/testspace")).thenReturn(ownerSpace);
+    when(identityManager.getOrCreateSpaceIdentity("testspace")).thenReturn(ownerSpaceIdentity);
+    return ownerSpaceIdentity;
+  }
+
+  private void addFullGrant(List<PermissionEntry> entries, Identity identity) {
+    for (String permissionType : List.of("read", "add_node", "set_property", "remove")) {
+      entries.add(new PermissionEntry(identity, permissionType, PermissionRole.ALL.name()));
+    }
+  }
+
+  private org.exoplatform.services.security.Identity readerAclIdentity() {
+    return new org.exoplatform.services.security.Identity("reader",
+                                                          List.of(new MembershipEntry("/spaces/myspace", "member"),
+                                                                  new MembershipEntry("/platform/users", "member")));
+  }
+
+  private Map<String, String> collaboratorPermissions(NodePermissionEntity entity) {
+    Map<String, String> permissions = new HashMap<>();
+    for (PermissionEntryEntity collaborator : entity.getCollaborators()) {
+      assertNull("One entry per identity", permissions.put(collaborator.getIdentity().getRemoteId(), collaborator.getPermission()));
+    }
+    return permissions;
+  }
+
+  private Identity mockSpaceIdentity(String id, String prettyName, String groupId) {
+    Identity spaceIdentity = mock(Identity.class);
+    when(spaceIdentity.getId()).thenReturn(id);
+    when(spaceIdentity.getRemoteId()).thenReturn(prettyName);
+    when(spaceIdentity.getProviderId()).thenReturn("space");
+    when(spaceIdentity.isSpace()).thenReturn(true);
+    Space space = new Space();
+    space.setPrettyName(prettyName);
+    space.setDisplayName(prettyName);
+    space.setGroupId(groupId);
+    when(spaceService.getSpaceByPrettyName(prettyName)).thenReturn(space);
+    return spaceIdentity;
+  }
+
+  private Identity mockGroupIdentity(String groupId) {
+    Identity groupIdentity = mock(Identity.class);
+    when(groupIdentity.getId()).thenReturn("group:" + groupId);
+    when(groupIdentity.getRemoteId()).thenReturn(groupId);
+    when(groupIdentity.getProviderId()).thenReturn("group");
+    Profile profile = mock(Profile.class);
+    when(profile.getFullName()).thenReturn(groupId);
+    when(groupIdentity.getProfile()).thenReturn(profile);
+    return groupIdentity;
+  }
+
   @Test
   public void encodeNamePreservesPlusSign() throws Exception {
     FileNode node = new FileNode();
@@ -219,13 +460,19 @@ public class EntityBuilderTest {
   }
 
   private NodePermissionEntity invokeToNodePermissionEntity(FileNode node) throws Exception {
+    return invokeToNodePermissionEntity(node, new org.exoplatform.services.security.Identity("caller"));
+  }
+
+  private NodePermissionEntity invokeToNodePermissionEntity(FileNode node,
+                                                            org.exoplatform.services.security.Identity aclIdentity) throws Exception {
     Method method = EntityBuilder.class.getDeclaredMethod("toNodePermissionEntity",
                                                           org.exoplatform.documents.model.AbstractNode.class,
                                                           IdentityManager.class,
                                                           SpaceService.class,
-                                                          PublicDocumentAccessService.class);
+                                                          PublicDocumentAccessService.class,
+                                                          org.exoplatform.services.security.Identity.class);
     method.setAccessible(true);
-    return (NodePermissionEntity) method.invoke(null, node, identityManager, spaceService, publicDocumentAccessService);
+    return (NodePermissionEntity) method.invoke(null, node, identityManager, spaceService, publicDocumentAccessService, aclIdentity);
   }
 
   private String invokeEncodeName(FileNode node) throws Exception {
