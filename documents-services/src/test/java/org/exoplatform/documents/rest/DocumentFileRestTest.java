@@ -69,10 +69,12 @@ import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.Authenticator;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.IdentityRegistry;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.thumbnail.ImageThumbnailService;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
+import org.exoplatform.social.core.identity.provider.SpaceIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
@@ -691,6 +693,199 @@ public class DocumentFileRestTest {
     assertEquals(nodePermissionEntity1.getCollaborators().size(), 1);
     assertEquals(nodePermissionEntity1.getCollaborators().get(0).getPermission(), "edit");
     assertEquals(nodePermissionEntity1.getCollaborators().get(0).getIdentity().getId(), String.valueOf(userId));
+  }
+
+  @Test
+  public void testGetDocumentGivesItsEditorEveryCollaboratorAndItsReaderOnlyTheirOwn() throws Exception {
+    try {
+      prepareCollaboratorsFixture();
+      FileNode asReader = collaboratorsNode("fileAsReader", false);
+      FileNode asEditor = collaboratorsNode("fileAsEditor", true);
+      when(documentFileStorage.getDocumentById("fileAsReader", "reader")).thenReturn(asReader);
+      when(documentFileStorage.getDocumentById("fileAsEditor", "reader")).thenReturn(asEditor);
+
+      Response readerResponse = documentFileRest.getDocument("fileAsReader", null);
+      assertEquals(Response.Status.OK.getStatusCode(), readerResponse.getStatus());
+      assertNoStoreAndPrivate(readerResponse);
+      NodePermissionEntity readerAcl = ((AbstractNodeEntity) readerResponse.getEntity()).getAcl();
+      assertFalse(readerAcl.isCanEdit());
+      assertEquals(Set.of("reader", "myspace"), collaboratorIds(readerAcl));
+      assertEquals(Visibility.SPECIFIC_COLLABORATOR.name(), readerAcl.getVisibilityChoice());
+
+      Response editorResponse = documentFileRest.getDocument("fileAsEditor", null);
+      assertEquals(Response.Status.OK.getStatusCode(), editorResponse.getStatus());
+      assertNoStoreAndPrivate(editorResponse);
+      NodePermissionEntity editorAcl = ((AbstractNodeEntity) editorResponse.getEntity()).getAcl();
+      assertTrue(editorAcl.isCanEdit());
+      assertEquals(Set.of("reader", "userb", "myspace", "otherspace"), collaboratorIds(editorAcl));
+      assertEquals(readerAcl.getVisibilityChoice(), editorAcl.getVisibilityChoice());
+    } finally {
+      ConversationState.setCurrent(null);
+    }
+  }
+
+  @Test
+  public void testGetDocumentItemsGiveTheirEditorEveryCollaboratorAndTheirReaderOnlyTheirOwn() throws Exception {
+    try {
+      prepareCollaboratorsFixture();
+      FileNode asReader = collaboratorsNode("fileAsReader", false);
+      FileNode asEditor = collaboratorsNode("fileAsEditor", true);
+      when(documentFileStorage.getFilesTimeline(any(), any(), anyInt(), anyInt())).thenReturn(List.of(asReader, asEditor));
+
+      Response response = documentFileRest.getDocumentItems(100L,
+                                                            null,
+                                                            null,
+                                                            null,
+                                                            FileListingType.TIMELINE,
+                                                            null,
+                                                            false,
+                                                            null,
+                                                            false,
+                                                            "",
+                                                            null,
+                                                            false,
+                                                            0,
+                                                            0,
+                                                            false,
+                                                            "",
+                                                            null,
+                                                            null,
+                                                            null,
+                                                            null,
+                                                            null,
+                                                            null);
+
+      assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      assertNoStoreAndPrivate(response);
+      List<AbstractNodeEntity> entities = (List<AbstractNodeEntity>) response.getEntity();
+      assertEquals(2, entities.size());
+      assertEquals("fileAsReader", entities.get(0).getId());
+      assertEquals(Set.of("reader", "myspace"), collaboratorIds(entities.get(0).getAcl()));
+      assertEquals("fileAsEditor", entities.get(1).getId());
+      assertEquals(Set.of("reader", "userb", "myspace", "otherspace"), collaboratorIds(entities.get(1).getAcl()));
+    } finally {
+      ConversationState.setCurrent(null);
+    }
+  }
+
+  @Test
+  public void testGetBiggestDocumentsGiveTheirEditorEveryCollaboratorAndTheirReaderOnlyTheirOwn() throws Exception {
+    try {
+      prepareCollaboratorsFixture();
+      FileNode asReader = collaboratorsNode("fileAsReader", false);
+      FileNode asEditor = collaboratorsNode("fileAsEditor", true);
+      when(documentFileStorage.getBiggestDocuments(eq(100L), any(), anyInt(), anyInt())).thenReturn(List.of(asReader, asEditor));
+
+      Response response = documentFileRest.getBiggestDocuments(100L, 0, 10);
+
+      assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      assertNoStoreAndPrivate(response);
+      List<AbstractNodeEntity> entities = (List<AbstractNodeEntity>) response.getEntity();
+      assertEquals(2, entities.size());
+      assertEquals(Set.of("reader", "myspace"), collaboratorIds(entities.get(0).getAcl()));
+      assertEquals(Set.of("reader", "userb", "myspace", "otherspace"), collaboratorIds(entities.get(1).getAcl()));
+    } finally {
+      ConversationState.setCurrent(null);
+    }
+  }
+
+  /**
+   * A list or a document whose collaborators depend on the caller is never kept by a cache.
+   */
+  private void assertNoStoreAndPrivate(Response response) {
+    javax.ws.rs.core.CacheControl cacheControl = (javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control");
+    assertNotNull("The response carries a cache control", cacheControl);
+    assertTrue(cacheControl.isNoStore());
+    assertTrue(cacheControl.isPrivate());
+  }
+
+  /**
+   * Serves the real {@link EntityBuilder} (a test of this class that runs first still holds
+   * the static mock created with the class) and signs in {@code reader}, a member of the
+   * space {@code myspace}, as the REST resolves them.
+   */
+  private void prepareCollaboratorsFixture() throws Exception {
+    if (ENTITY_BUILDER != null) {
+      ENTITY_BUILDER.close();
+      ENTITY_BUILDER = null;
+    }
+    org.exoplatform.services.security.Identity readerAclIdentity =
+                                                                 new org.exoplatform.services.security.Identity("reader",
+                                                                                                                List.of(new MembershipEntry("/spaces/myspace",
+                                                                                                                                            "member")));
+    ConversationState.setCurrent(new ConversationState(readerAclIdentity));
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(2L);
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("reader");
+    when(identityRegistry.getIdentity("reader")).thenReturn(readerAclIdentity);
+
+    Identity reader = collaboratorsUserIdentity("2", "reader");
+    Identity userb = collaboratorsUserIdentity("3", "userb");
+    Identity ownerSpace = collaboratorsSpaceIdentity("100", "spacetest", "/spaces/spacetest");
+    Identity mySpace = collaboratorsSpaceIdentity("101", "myspace", "/spaces/myspace");
+    Identity otherSpace = collaboratorsSpaceIdentity("102", "otherspace", "/spaces/otherspace");
+    Space ownerSpaceEntity = spaceService.getSpaceByPrettyName("spacetest");
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentity(identityManager)).thenReturn(reader);
+    when(identityManager.getIdentity(2L)).thenReturn(reader);
+    when(identityManager.getOrCreateUserIdentity("reader")).thenReturn(reader);
+    when(identityManager.getOrCreateUserIdentity("userb")).thenReturn(userb);
+    when(identityManager.getIdentity(100L)).thenReturn(ownerSpace);
+    when(identityManager.getOrCreateSpaceIdentity("spacetest")).thenReturn(ownerSpace);
+    when(identityManager.getOrCreateSpaceIdentity("myspace")).thenReturn(mySpace);
+    when(identityManager.getOrCreateSpaceIdentity("otherspace")).thenReturn(otherSpace);
+    when(spaceService.getSpaceByGroupId("/spaces/spacetest")).thenReturn(ownerSpaceEntity);
+    when(spaceService.hasAccessPermission(ownerSpaceEntity, "reader")).thenReturn(true);
+  }
+
+  /**
+   * A file of the space {@code spacetest}'s drive shared with {@code userb} and
+   * {@code otherspace} (a full grant each, stored as one entry per permission type),
+   * with {@code reader} and with the space {@code myspace} (read only).
+   */
+  private FileNode collaboratorsNode(String id, boolean canEdit) {
+    List<PermissionEntry> entries = new ArrayList<>();
+    for (String permissionType : List.of("read", "add_node", "set_property", "remove")) {
+      entries.add(new PermissionEntry(identityManager.getOrCreateUserIdentity("userb"), permissionType, PermissionRole.ALL.name()));
+      entries.add(new PermissionEntry(identityManager.getOrCreateSpaceIdentity("otherspace"),
+                                      permissionType,
+                                      PermissionRole.ALL.name()));
+    }
+    entries.add(new PermissionEntry(identityManager.getOrCreateUserIdentity("reader"), "read", PermissionRole.ALL.name()));
+    entries.add(new PermissionEntry(identityManager.getOrCreateSpaceIdentity("myspace"), "read", PermissionRole.ALL.name()));
+    FileNode file = new FileNode();
+    file.setId(id);
+    file.setName(id + ".docx");
+    file.setPath("/Groups/spaces/spacetest/Documents/" + id + ".docx");
+    file.setCreatorId(99);
+    file.setAcl(new NodePermission(true, canEdit, canEdit, false, entries, null, null, null));
+    return file;
+  }
+
+  private Identity collaboratorsUserIdentity(String id, String username) {
+    Identity identity = new Identity(OrganizationIdentityProvider.NAME, username);
+    identity.setId(id);
+    Profile profile = new Profile();
+    profile.setProperty(Profile.FULL_NAME, username);
+    identity.setProfile(profile);
+    return identity;
+  }
+
+  private Identity collaboratorsSpaceIdentity(String id, String prettyName, String groupId) {
+    Identity identity = new Identity(SpaceIdentityProvider.NAME, prettyName);
+    identity.setId(id);
+    Space space = new Space();
+    space.setPrettyName(prettyName);
+    space.setDisplayName(prettyName);
+    space.setGroupId(groupId);
+    when(spaceService.getSpaceByPrettyName(prettyName)).thenReturn(space);
+    return identity;
+  }
+
+  private Set<String> collaboratorIds(NodePermissionEntity acl) {
+    Set<String> ids = new HashSet<>();
+    for (PermissionEntryEntity collaborator : acl.getCollaborators()) {
+      ids.add(collaborator.getIdentity().getRemoteId());
+    }
+    return ids;
   }
 
   @Test
