@@ -39,6 +39,7 @@ import javax.jcr.Node;
 import javax.jcr.Session;
 import javax.jcr.observation.EventListener;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -113,6 +114,9 @@ class DocumentMoveRepositoryTest {
 
   private static ManageableRepository   repository;
 
+  /** Whether this class created the shared trash home, which it then removes */
+  private static boolean                trashHomeCreated;
+
   private String                        root;
 
   private String                        driveRoot;
@@ -139,8 +143,29 @@ class DocumentMoveRepositoryTest {
     repositoryService = JcrAclRepository.repositoryService();
     Session session = repository.getSystemSession(WORKSPACE);
     try {
-      if (!session.itemExists(TRASH_HOME)) {
+      trashHomeCreated = !session.itemExists(TRASH_HOME);
+      if (trashHomeCreated) {
         session.getRootNode().addNode(TRASH_HOME.substring(1), "nt:folder");
+        session.save();
+      }
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Leaves the shared trash home as this class found it: every class of the JVM
+   * shares the repository.
+   */
+  @AfterAll
+  static void tearDownRepository() throws Exception {
+    if (!trashHomeCreated) {
+      return;
+    }
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      if (session.itemExists(TRASH_HOME)) {
+        session.getItem(TRASH_HOME).remove();
         session.save();
       }
     } finally {

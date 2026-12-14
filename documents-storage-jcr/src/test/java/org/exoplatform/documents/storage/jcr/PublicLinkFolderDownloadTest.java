@@ -95,8 +95,11 @@ class PublicLinkFolderDownloadTest {
                                                                          List.of(new MembershipEntry("/spaces/space2",
                                                                                                      "member")));
 
-  /** The trash home the tests move documents to, created and removed by them. */
-  private static final String           TRASH_HOME        = "/Trash";
+  /**
+   * The trash home the tests move documents to, created and removed by them: a
+   * path of this class alone, since every class of the JVM shares the repository
+   */
+  private static final String           TRASH_HOME        = "/public-link-trash";
 
   private static RepositoryService      repositoryService;
 
@@ -372,8 +375,7 @@ class PublicLinkFolderDownloadTest {
   @Test
   void aDocumentIsInTheTrashOnlyWhileItLivesUnderTheTrashHome() throws Exception {
     Node root = systemSession.getRootNode();
-    boolean trashHomeCreated = !root.hasNode("Trash");
-    Node trashHome = trashHomeCreated ? root.addNode("Trash", "nt:folder") : root.getNode("Trash");
+    Node trashHome = root.addNode(TRASH_HOME.substring(1), "nt:folder");
     Node document = addFile(root, "trash-check.txt", "content");
     systemSession.save();
     String documentId = ((ExtendedNode) document).getIdentifier();
@@ -388,10 +390,7 @@ class PublicLinkFolderDownloadTest {
       systemSession.save();
       assertFalse(storage.isDocumentInTrash(documentId));
     } finally {
-      removeIfExists("/trash-check.txt", TRASH_HOME + "/trash-check.txt");
-      if (trashHomeCreated) {
-        removeIfExists(TRASH_HOME);
-      }
+      removeIfExists("/trash-check.txt", TRASH_HOME);
     }
   }
 
@@ -423,8 +422,7 @@ class PublicLinkFolderDownloadTest {
   @Test
   void aShortcutIsLeftOutOfThePublicArchiveWhileItsTargetIsInTheTrash() throws Exception {
     Node root = systemSession.getRootNode();
-    boolean trashHomeCreated = !root.hasNode("Trash");
-    Node trashHome = trashHomeCreated ? root.addNode("Trash", "nt:folder") : root.getNode("Trash");
+    Node trashHome = root.addNode(TRASH_HOME.substring(1), "nt:folder");
     // readable by the members, so that only the trash can leave the target out
     setPermissions(trashHome, Map.of("*:/spaces/space1", PermissionType.ALL));
     Node space1 = root.getNode("space1");
@@ -449,10 +447,7 @@ class PublicLinkFolderDownloadTest {
       assertTrue(zipEntries(storage.downloadFolder(folderId, MEMBER)).contains("WithShortcuts/to-trash-link.txt"),
                  "the restored target is archived again");
     } finally {
-      removeIfExists("/space1/WithShortcuts", "/space1/Elsewhere/to-trash.txt", TRASH_HOME + "/to-trash.txt");
-      if (trashHomeCreated) {
-        removeIfExists(TRASH_HOME);
-      }
+      removeIfExists("/space1/WithShortcuts", "/space1/Elsewhere/to-trash.txt", TRASH_HOME);
     }
   }
 
