@@ -5,7 +5,14 @@
     role="main"
     flat>
     <div class="application-body" @mouseover="hideOverlay">
+      <documents-recycle-bin
+        v-if="recycleBin"
+        :scope="recycleBin.scope"
+        :space-id="recycleBin.spaceId"
+        class="px-4 pt-3 pb-4"
+        @back="closeRecycleBin" />
       <div
+        v-show="!recycleBin"
         @dragover.prevent
         @drop.prevent
         @dragstart.prevent>
@@ -203,6 +210,8 @@ export default {
     drives: [],
     createDocDrive: null,
     createDocFolderPath: '',
+    // The Recycle Bin displayed in place of the documents: {scope, spaceId}
+    recycleBin: null,
   }),
   computed: {
     displayCategoriesFilter() {
@@ -267,6 +276,16 @@ export default {
     },
   },
   created() {
+    // The message key of each bulk delete this page started while showing the
+    // user's own drive, outside a space's page (the user's Recycle Bin), or a
+    // space's drive (the space's Recycle Bin, whose restore is left to the
+    // space's managers and publishers). The message follows the drive the page shows,
+    // as the single delete's message does, not the drive the documents are in. A document
+    // of another drive listed there (through a folder shortcut, as a shared
+    // document found by a search, in another drive's folder the page reaches
+    // without opening that drive) goes to its own drive's bin while the
+    // message names the one shown.
+    this.bulkDeleteMessageKeys = new Map();
     this.viewType = this.$documentsUtils.getViewType(this.$root.appId);
     document.addEventListener('categories-updated', this.refreshDocument);
     document.addEventListener('categories-drawer-closed', this.resetMultiSelection);
@@ -375,6 +394,10 @@ export default {
     this.$root.$on('documents-preview', this.previewDocument);
     this.$root.$on('hide-element', this.hideElement);
     this.$root.$on('add-drives', this.addDrives);
+    this.$root.$on('documents-recycle-bin-open', this.openRecycleBin);
+    this.$root.$on('document-open-folder', this.closeRecycleBin);
+    this.$root.$on('document-open-home', this.closeRecycleBin);
+    this.$root.$on('document-show-drives', this.closeRecycleBin);
     document.addEventListener('move-dropped-documents', this.handleMoveDroppedDocuments);
     document.addEventListener('document-version-restored', this.handleVersionRestoredElsewhere);
     document.addEventListener('document-open-folder-to-drop', this.handleOpenFolderToDrop);
@@ -399,6 +422,16 @@ export default {
     this.$root.$off('add-drives', this.addDrives());
   },
   methods: {
+    // Displays the bin of the drive: the user's own, or the one of the space ({spaceId}).
+    openRecycleBin(bin) {
+      this.recycleBin = {
+        scope: bin?.spaceId && 'SPACE' || 'USER',
+        spaceId: bin?.spaceId && String(bin.spaceId) || null,
+      };
+    },
+    closeRecycleBin() {
+      this.recycleBin = null;
+    },
     copyPublicLinkToClipBoard(text) {
       navigator.clipboard.writeText(text).then(() => {
         this.$root.$emit('show-alert', {
@@ -641,7 +674,21 @@ export default {
         if (actionStatus==='import_limit_not_exceeded'){
           this.$root.$emit('enable-import', true);
         }
+      } else if (actionName === 'restore' || actionName === 'permanently_delete') {
+        // An action of a Recycle Bin, which tells its user itself: what was restored is listed again.
+        if (actionName === 'restore' && ['done_successfully', 'done_with_errors'].includes(actionStatus)) {
+          this.refreshFiles();
+        }
       } else {
+        // A delete's id is released first, by its last message: a cancelled
+        // delete still ends with a done status, and a failed one carries no
+        // treated items, which the line below does not expect.
+        const deleteEnded = actionName === 'delete'
+          && ['done_successfully', 'done_with_errors', 'failed'].includes(actionStatus);
+        const deleteMessageKey = deleteEnded && this.bulkDeleteMessageKeys.get(String(actionData.actionId));
+        if (deleteEnded) {
+          this.bulkDeleteMessageKeys.delete(String(actionData.actionId));
+        }
         const treatedItems = this.selectedDocuments.filter(file => actionData.treatedItemsIds.includes(file.id));
         this.resetSelections();
         if (actionStatus === 'done_with_errors') {
@@ -653,9 +700,17 @@ export default {
         }
         if (actionStatus === 'done_successfully') {
           this.setMultiActionLoading(false);
+          // A delete from the user's own drive or from a space's drive takes
+          // the message recorded when it started; any other delete, or one
+          // this page did not start, the generic doneSuccessfully message. A
+          // delete of one element has a message of its own, in the singular.
+          let messageKey = deleteMessageKey || `documents.bulk.${actionName}.doneSuccessfully`;
+          if (actionName === 'delete' && treatedItems.length === 1) {
+            messageKey = `${messageKey}.one`;
+          }
           this.displayMessage({
             type: 'success',
-            message: this.$t(`documents.bulk.${actionName}.doneSuccessfully`, {0: treatedItems.length})
+            message: this.$t(messageKey, {0: treatedItems.length})
           });
           if (actionName === 'move') {
             this.handleBulkMoveRedirect();
@@ -932,10 +987,20 @@ export default {
       const max = Math.floor(9999);
       const random = crypto.getRandomValues(new Uint32Array(1))[0];
       const actionId =random % max;
+      // A space's drive is shown on its space's pages, and on the user's own
+      // documents page once it is opened there (its $root.spaceId).
+      if (!eXo.env.portal.spaceId && String(this.$root.ownerId) === String(eXo.env.portal.userIdentityId)) {
+        this.bulkDeleteMessageKeys.set(String(actionId), 'documents.bulk.delete.sentToRecycleBin');
+      } else if (eXo.env.portal.spaceId || this.$root.spaceId) {
+        this.bulkDeleteMessageKeys.set(String(actionId), 'documents.bulk.delete.sentToSpaceRecycleBin');
+      }
       this.setMultiActionLoading(true, 'delete');
       return this.$documentFileService
         .bulkDeleteDocuments(actionId,this.selectedDocuments)
-        .catch(e => console.error(e));
+        .catch(e => {
+          this.bulkDeleteMessageKeys.delete(String(actionId));
+          console.error(e);
+        });
     },
     undoDeleteDocument(){
       const deletedDocument = localStorage.getItem('deletedDocument');

@@ -96,7 +96,10 @@ import org.exoplatform.documents.model.NodePermission;
 import org.exoplatform.documents.model.PermissionEntry;
 import org.exoplatform.documents.model.PermissionRole;
 import org.exoplatform.documents.model.PublicDocumentAccess;
+import org.exoplatform.documents.constant.RecycleBinError;
 import org.exoplatform.documents.service.DocumentFileService;
+import org.exoplatform.documents.service.RecycleBinService;
+import org.exoplatform.documents.service.RecycleBinUnavailableException;
 import org.exoplatform.documents.service.PublicDocumentAccessService;
 import org.exoplatform.documents.utils.DeletedUserUtils;
 import org.exoplatform.portal.config.UserACL;
@@ -457,6 +460,8 @@ public class DocumentMcpTool implements McpToolPlugin {
   /** The uploads in pieces in progress on this node. */
   private final ChunkedUploadStore  chunkedUploads;
 
+  private final RecycleBinService   recycleBinService;
+
   public DocumentMcpTool(DocumentFileService documentFileService,
                          AttachmentService attachmentService,
                          org.exoplatform.social.attachment.AttachmentService socialAttachmentService,
@@ -469,7 +474,9 @@ public class DocumentMcpTool implements McpToolPlugin {
                          UserPortalConfigService portalConfigService,
                          UploadService uploadService,
                          PublicDocumentAccessService publicDocumentAccessService,
-                         FavoriteService favoriteService) {
+                         FavoriteService favoriteService,
+                         RecycleBinService recycleBinService) {
+    this.recycleBinService = recycleBinService;
     this.documentFileService = documentFileService;
     this.attachmentService = attachmentService;
     this.socialAttachmentService = socialAttachmentService;
@@ -2165,14 +2172,41 @@ public class DocumentMcpTool implements McpToolPlugin {
    */
   public void undoDeleteDocument(String documentId) {
     checkDocumentIdParameter(documentId);
+    // The Recycle Bin service decides who may bring the document back: the one
+    // who deleted it, or a holder of the bin it is in, where they can add
+    // content. It reads the trash with the rights of the system, which a
+    // session of the user cannot read.
     try {
-      documentFileService.restoreDocumentFromTrash(documentId, getCurrentUserIdentityId());
+      recycleBinService.undoDelete(documentId, getCurrentUserName());
     } catch (ObjectNotFoundException | IllegalAccessException e) {
       // One answer whether the document is in the trash or not, so that a refusal tells nothing of the trash
       LOG.debug("Document {} not restored from the trash", documentId, e);
       throw new IllegalStateException(("Document %s cannot be restored: it is not in the trash, or you may not add "
           + "to the folder it was deleted from.").formatted(documentId));
-    } catch (RepositoryException e) {
+    } catch (RecycleBinUnavailableException e) {
+      // A failure of the server, not a refusal: logged with its cause, answered with the fixed text
+      LOG.warn("Document {} could not be restored from the trash", documentId, e);
+      throw new IllegalStateException("Could not restore document %s from the trash.".formatted(documentId));
+    } catch (IllegalArgumentException | IllegalStateException e) {
+      if (RecycleBinError.RESTORE_LOCATION_MISSING.equals(e.getMessage())) {
+        throw new IllegalStateException(("Document %s cannot be restored: the drive it was deleted from no longer exists.").formatted(documentId));
+      }
+      if (RecycleBinError.RESTORE_FOLDER_MISSING.equals(e.getMessage())) {
+        throw new IllegalStateException(("Document %s cannot be restored: the folder it was deleted from no longer exists.").formatted(documentId));
+      }
+      if (RecycleBinError.RESTORE_LOCATION_UNKNOWN.equals(e.getMessage())) {
+        throw new IllegalStateException(("Document %s cannot be restored: the folder it was deleted from is not known.").formatted(documentId));
+      }
+      if (RecycleBinError.RESTORE_ALREADY_RESTORED.equals(e.getMessage())) {
+        throw new IllegalStateException(("Document %s cannot be restored: it, or a document it holds, has already been restored.").formatted(documentId));
+      }
+      if (RecycleBinError.RESTORE_SHORTCUT_TARGET_IN_BIN.equals(e.getMessage())) {
+        throw new IllegalStateException(("Shortcut %s cannot be restored while the document it points to is in a Recycle Bin: "
+            + "restore that document first.").formatted(documentId));
+      }
+      if (RecycleBinError.RESTORE_SHORTCUT_TARGET_GONE.equals(e.getMessage())) {
+        throw new IllegalStateException("Shortcut %s cannot be restored: the document it points to no longer exists.".formatted(documentId));
+      }
       LOG.debug("Could not restore document {} from the trash", documentId, e);
       throw new IllegalStateException("Could not restore document %s from the trash.".formatted(documentId));
     }

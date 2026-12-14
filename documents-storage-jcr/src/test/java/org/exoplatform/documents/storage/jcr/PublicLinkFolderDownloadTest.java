@@ -21,6 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -35,6 +38,7 @@ import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -49,14 +53,16 @@ import org.mockito.Mockito;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.PropertyManager;
-import org.exoplatform.container.StandaloneContainer;
 import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.storage.TrashStorage;
+import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
+import org.exoplatform.container.StandaloneContainer;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.core.nodetype.ExtendedNodeTypeManager;
+import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
@@ -66,7 +72,8 @@ import org.exoplatform.services.security.MembershipEntry;
  * The public-link folder download against a real JCR repository, whose engine
  * applies the nodes' permissions: the archive holds what the given user may
  * read, and nothing else (EXO-91530). A mocked session cannot show it, since
- * the filtering is the engine's.
+ * the filtering is the engine's. The closure of the folders of the Recycle Bin
+ * to the sessions of users is the engine's too, and is shown here as well.
  */
 class PublicLinkFolderDownloadTest {
 
@@ -79,6 +86,20 @@ class PublicLinkFolderDownloadTest {
       + "<propertyDefinition name=\"exo:uuid\" requiredType=\"String\" autoCreated=\"false\" mandatory=\"true\" "
       + "onParentVersion=\"COPY\" protected=\"false\" multiple=\"false\"><valueConstraints/></propertyDefinition>"
       + "</propertyDefinitions></nodeType></nodeTypes>";
+
+  /** The mixin of a folder of the Recycle Bin, as documents-nodetypes.xml defines it. */
+  private static final String           BIN_FOLDER_NODE_TYPE = "<nodeTypes xmlns:nt=\"http://www.jcp.org/jcr/nt/1.0\" "
+      + "xmlns:mix=\"http://www.jcp.org/jcr/mix/1.0\" xmlns:jcr=\"http://www.jcp.org/jcr/1.0\">"
+      + "<nodeType name=\"exo:recycleBinFolder\" isMixin=\"true\" hasOrderableChildNodes=\"false\" primaryItemName=\"\">"
+      + "</nodeType></nodeTypes>";
+
+  /** The owner of a drive. */
+  private static final Identity         OWNER             = new Identity("john", List.of());
+
+  /** An administrator of the platform. */
+  private static final Identity         ADMINISTRATOR     = new Identity("root",
+                                                                         List.of(new MembershipEntry("/platform/administrators",
+                                                                                                     "*")));
 
   /** A member of space1, neither a host of it nor a member of space2. */
   private static final Identity         MEMBER            = new Identity("mary",
@@ -117,9 +138,13 @@ class PublicLinkFolderDownloadTest {
 
   private static String                 sharedWithMemberId;
 
+  private static String                 withTrashedTargetId;
+
+  private static String                 toTrashId;
+
   @BeforeAll
   static void setUpRepository() throws Exception {
-    repositoryService = JcrAclTestContainer.start().getComponentInstanceOfType(RepositoryService.class);
+    repositoryService = JcrAclContainer.start().getComponentInstanceOfType(RepositoryService.class);
     trashStorage = Mockito.mock(TrashStorage.class);
     Mockito.when(trashStorage.isInTrash(ArgumentMatchers.any(Node.class)))
            .thenAnswer(invocation -> ((Node) invocation.getArgument(0)).getPath().startsWith(TRASH_HOME + "/"));
@@ -162,6 +187,21 @@ class PublicLinkFolderDownloadTest {
     addShortcut(shared, "other-space.txt", unreadableTarget);
     addShortcut(shared, "readable-target.txt", readableTarget);
     systemSession.save();
+    // the trash, holding a document only mary reads, which a live folder of
+    // space1 links to; and a space1 folder the test sends to the trash
+    Node trash = root.addNode("Trash", "nt:folder");
+    Node trashedOfMember = addFile(trash, "trashed-of-mary.txt", "mary only, in the trash");
+    setPermissions(trashedOfMember, Map.of("mary", PermissionType.ALL));
+    Node withTrashedTarget = space1.addNode("WithTrashedTarget", "nt:folder");
+    addFile(withTrashedTarget, "kept.txt", "every space1 member");
+    Node toTrash = space1.addNode("ToTrash", "nt:folder");
+    setPermissions(toTrash, Map.of("*:/spaces/space1", PermissionType.ALL));
+    addFile(toTrash, "inside.txt", "every space1 member");
+    systemSession.save();
+    addShortcut(withTrashedTarget, "trashed-of-mary.txt", trashedOfMember);
+    systemSession.save();
+    withTrashedTargetId = ((ExtendedNode) withTrashedTarget).getIdentifier();
+    toTrashId = ((ExtendedNode) toTrash).getIdentifier();
     sharedFolderId = ((ExtendedNode) shared).getIdentifier();
     restrictedFolderId = ((ExtendedNode) restricted).getIdentifier();
     sharedWithMemberId = ((ExtendedNode) sharedWithMember).getIdentifier();
@@ -271,7 +311,8 @@ class PublicLinkFolderDownloadTest {
     storage.checkFolderReadable(sharedFolderId, MEMBER);
     storage.checkFolderReadable(sharedWithMemberId, MEMBER);
     storage.checkFolderReadable(restrictedFolderId, HOST);
-    assertThrows(ObjectNotFoundException.class, () -> storage.checkFolderReadable(restrictedFolderId, MEMBER));
+    assertEquals("Folder " + restrictedFolderId + " is not readable by the identity whose rights apply",
+                 assertThrows(ObjectNotFoundException.class, () -> storage.checkFolderReadable(restrictedFolderId, MEMBER)).getMessage());
     assertEquals(tempFoldersBefore, tempDownloadFolders(), "the check copies nothing");
   }
 
@@ -327,6 +368,108 @@ class PublicLinkFolderDownloadTest {
       PropertyManager.setProperty("exo.documents.download.maxItems", "");
       bounded.remove();
       systemSession.save();
+    }
+  }
+
+  /**
+   * A linked folder in the trash is not found, by the download as by its
+   * check, though its creator still reads it; restored under the same id, it
+   * is served again.
+   */
+  @Test
+  void aTrashedFolderIsNotFoundAndIsServedAgainOnceRestored() throws Exception {
+    systemSession.move("/space1/ToTrash", "/Trash/ToTrash");
+    systemSession.save();
+    try {
+      assertEquals("Folder " + toTrashId + " is in the trash",
+                   assertThrows(ObjectNotFoundException.class, () -> storage.checkFolderReadable(toTrashId, MEMBER)).getMessage());
+      assertEquals("Folder " + toTrashId + " is in the trash",
+                   assertThrows(ObjectNotFoundException.class, () -> storage.downloadFolder(toTrashId, MEMBER)).getMessage());
+    } finally {
+      systemSession.move("/Trash/ToTrash", "/space1/ToTrash");
+      systemSession.save();
+    }
+
+    storage.checkFolderReadable(toTrashId, MEMBER);
+    List<String> entries = zipEntries(storage.downloadFolder(toTrashId, MEMBER));
+    assertTrue(entries.contains("ToTrash/inside.txt"), "served again once restored: " + entries);
+  }
+
+  /**
+   * A shortcut of a live linked folder whose target is in the trash brings
+   * nothing into the link's archive, though the creator reads that target;
+   * the bulk download's walk, in the same user's session, keeps it.
+   */
+  @Test
+  void aShortcutToATrashedDocumentIsLeftOutOfTheLinkArchiveAndKeptByTheBulkWalk() throws Exception {
+    List<String> entries = zipEntries(storage.downloadFolder(withTrashedTargetId, MEMBER));
+    assertTrue(entries.contains("WithTrashedTarget/kept.txt"), "the live content stays: " + entries);
+    assertFalse(entries.contains("WithTrashedTarget/trashed-of-mary.txt"), "the trashed target is left out: " + entries);
+
+    File tempFolder = Files.createTempDirectory("bulk-walk").toFile();
+    org.exoplatform.services.jcr.core.ExtendedSession memberSession = sessionOf(MEMBER);
+    try {
+      Node folder = memberSession.getNodeByIdentifier(withTrashedTargetId);
+      JCRDocumentsUtil.createTempFilesAndFolders(folder, "", "", tempFolder.getPath(), folder.getParent());
+      assertTrue(new File(tempFolder, "WithTrashedTarget/trashed-of-mary.txt").isFile(), "the bulk walk keeps the target");
+    } finally {
+      memberSession.logout();
+      JCRDocumentsUtil.cleanFiles(tempFolder);
+    }
+  }
+
+  /**
+   * A bin folder made as the Recycle Bin makes it: its first level is read by
+   * the system only and the levels below inherit it, so that no session of a
+   * user reads under it, an administrator's included, but for the owner of
+   * the item read.
+   */
+  @Test
+  void anAdministratorIsRefusedUnderABinFolderByPathAndByIdAndTheOwnerOfAnItemIsNot() throws Exception {
+    ((ExtendedNodeTypeManager) systemSession.getWorkspace().getNodeTypeManager())
+        .registerNodeTypes(new ByteArrayInputStream(BIN_FOLDER_NODE_TYPE.getBytes(StandardCharsets.UTF_8)),
+                           ExtendedNodeTypeManager.IGNORE_IF_EXISTS,
+                           "text/xml");
+    // The drive of john, which the administrators of the platform read.
+    Node home = systemSession.getRootNode().addNode("Users", "nt:folder").addNode("john", "nt:folder");
+    setPermissions(home, Map.of("john", PermissionType.ALL, "*:/platform/administrators", PermissionType.ALL));
+    home.addNode("Documents", "nt:folder");
+    systemSession.save();
+    org.exoplatform.services.jcr.core.ExtendedSession ownerSession = sessionOf(OWNER);
+    org.exoplatform.services.jcr.core.ExtendedSession administratorSession = sessionOf(ADMINISTRATOR);
+    try {
+      Node report = addFile((Node) ownerSession.getItem("/Users/john/Documents"), "report.txt", "john's");
+      report.addMixin("exo:owneable");
+      ownerSession.save();
+      String reportId = ((ExtendedNode) report).getIdentifier();
+      assertNotNull(administratorSession.getNodeByIdentifier(reportId), "read by an administrator in its drive");
+
+      NodeHierarchyCreator nodeHierarchyCreator = mock(NodeHierarchyCreator.class);
+      when(nodeHierarchyCreator.getUserNode(any(), org.mockito.ArgumentMatchers.eq("john"))).thenReturn(home);
+      Node binFolder = JCRDocumentsUtil.getRecycleBinFolder(new org.exoplatform.social.core.identity.model.Identity("organization", "john"),
+                                                            systemSession,
+                                                            "/Trash",
+                                                            nodeHierarchyCreator,
+                                                            null,
+                                                            null,
+                                                            true);
+      String trashedPath = binFolder.getPath() + "/report.txt";
+      systemSession.move("/Users/john/Documents/report.txt", trashedPath);
+      systemSession.save();
+      administratorSession.refresh(false);
+      ownerSession.refresh(false);
+
+      assertThrows(AccessDeniedException.class, () -> administratorSession.getItem(trashedPath));
+      assertThrows(AccessDeniedException.class, () -> administratorSession.getItem(binFolder.getPath()));
+      assertThrows(AccessDeniedException.class, () -> administratorSession.getItem("/Trash/Users"));
+      assertThrows(AccessDeniedException.class, () -> administratorSession.getNodeByIdentifier(reportId));
+      // The owner of the item passes without an entry; a level of the bin is not theirs.
+      assertEquals(trashedPath, ownerSession.getNodeByIdentifier(reportId).getPath());
+      assertEquals(trashedPath, ownerSession.getItem(trashedPath).getPath());
+      assertThrows(AccessDeniedException.class, () -> ownerSession.getItem(binFolder.getPath()));
+    } finally {
+      ownerSession.logout();
+      administratorSession.logout();
     }
   }
 

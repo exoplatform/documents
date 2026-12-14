@@ -86,5 +86,66 @@
   </dependencies>
   <build>
     <finalName>documents-storage-jcr</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <executions>
+          <!-- A test class that starts a container of the kernel runs in a JVM of its own:
+               the kernel accepts one top container per JVM, and a mock-based test class run
+               before it may have started the root container already (loading PortalContainer,
+               or looking up the current container, does). The container test classes each
+               build their own repository, so each runs in a JVM of its own too. A -Dtest
+               selection bypasses this split: the classes it selects run in both executions,
+               so a container test is selected on its own. -->
+          <execution>
+            <id>default-test</id>
+            <configuration>
+              <excludes>
+                <exclude>**/PublicLinkFolderDownloadTest.java</exclude>
+                <exclude>**/JCRRecycleBinStorageQueryTest.java</exclude>
+                <exclude>**/TrashAllUsersAccessTest.java</exclude>
+                <exclude>**/TrashRestoreRightTest.java</exclude>
+                <exclude>**/VersionRestoreAccessListTest.java</exclude>
+                <exclude>**/WebdavUncheckoutAccessListTest.java</exclude>
+                <exclude>**/ShareDocumentShortcutAccessListRepositoryTest.java</exclude>
+                <exclude>**/ShareDocumentToSpaceRepositoryTest.java</exclude>
+                <exclude>**/TrashStorageImplQueryTest.java</exclude>
+                <exclude>**/TrashedDocumentReadByIdTest.java</exclude>
+                <exclude>**/TrashedDocumentWriteByIdTest.java</exclude>
+                <exclude>**/WebdavLockOwnerTest.java</exclude>
+                <exclude>**/ActionThreadSessionTest.java</exclude>
+                <exclude>**/PercentFolderNameUpgradePluginTest.java</exclude>
+              </excludes>
+            </configuration>
+          </execution>
+          <execution>
+            <id>container-tests</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <reuseForks>false</reuseForks>
+              <includes>
+                <include>**/PublicLinkFolderDownloadTest.java</include>
+                <include>**/JCRRecycleBinStorageQueryTest.java</include>
+                <include>**/TrashAllUsersAccessTest.java</include>
+                <include>**/TrashRestoreRightTest.java</include>
+                <include>**/VersionRestoreAccessListTest.java</include>
+                <include>**/WebdavUncheckoutAccessListTest.java</include>
+                <include>**/ShareDocumentShortcutAccessListRepositoryTest.java</include>
+                <include>**/ShareDocumentToSpaceRepositoryTest.java</include>
+                <include>**/TrashStorageImplQueryTest.java</include>
+                <include>**/TrashedDocumentReadByIdTest.java</include>
+                <include>**/TrashedDocumentWriteByIdTest.java</include>
+                <include>**/WebdavLockOwnerTest.java</include>
+                <include>**/ActionThreadSessionTest.java</include>
+                <include>**/PercentFolderNameUpgradePluginTest.java</include>
+              </includes>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
   </build>
 </project>

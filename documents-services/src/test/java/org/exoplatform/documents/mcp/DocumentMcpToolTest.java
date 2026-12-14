@@ -19,6 +19,7 @@ package org.exoplatform.documents.mcp;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -76,6 +77,7 @@ import org.exoplatform.documents.model.PermissionRole;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.service.DocumentFileService;
 import org.exoplatform.documents.service.PublicDocumentAccessService;
+import org.exoplatform.documents.service.RecycleBinUnavailableException;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.portal.config.UserPortalConfigService;
 import org.exoplatform.services.attachments.service.AttachmentService;
@@ -144,6 +146,8 @@ public class DocumentMcpToolTest {
 
   private FavoriteService                favoriteService;
 
+  private org.exoplatform.documents.service.RecycleBinService recycleBinService;
+
   private Identity                       currentIdentity;
 
   private DocumentMcpTool                documentMcpTool;
@@ -167,6 +171,7 @@ public class DocumentMcpToolTest {
     uploadService = Mockito.mock(UploadService.class);
     publicDocumentAccessService = Mockito.mock(PublicDocumentAccessService.class);
     favoriteService = Mockito.mock(FavoriteService.class);
+    recycleBinService = Mockito.mock(org.exoplatform.documents.service.RecycleBinService.class);
     currentIdentity = new Identity(USERNAME);
 
     org.exoplatform.social.core.identity.model.Identity socialIdentity =
@@ -187,7 +192,8 @@ public class DocumentMcpToolTest {
                                           portalConfigService,
                                           uploadService,
                                           publicDocumentAccessService,
-                                          favoriteService) {
+                                          favoriteService,
+                                          recycleBinService) {
       @Override
       public Identity getCurrentUserAclIdentity() {
         return currentIdentity;
@@ -427,7 +433,8 @@ public class DocumentMcpToolTest {
                                                    Mockito.mock(UserPortalConfigService.class),
                                                    Mockito.mock(UploadService.class),
                                                    publicDocumentAccessService,
-                                                   favoriteService);
+                                                   favoriteService,
+                                                   recycleBinService);
     ActingIdentity limited = ActingIdentity.agent("agent-docs", "DOCS", Origin.PROPOSAL, 7L);
     ActingIdentity unlimited = ActingIdentity.person(USERNAME, Origin.CHAT);
     try (MockedStatic<McpToolUtils> mocked = Mockito.mockStatic(McpToolUtils.class)) {
@@ -2035,22 +2042,20 @@ public class DocumentMcpToolTest {
   }
 
   @Test
-  public void undoDeleteDocumentRestoresFromTrashAsTheCurrentUser() throws Exception {
-    // After an immediate delete the node lives in trash but keeps its id; undo must
-    // actually restore it from trash (the delayed-delete cancel path is a no-op),
-    // with the rights of the user who asks.
+  public void undoDeleteDocumentAsksTheRecycleBinForTheCurrentUser() throws Exception {
     documentMcpTool.undoDeleteDocument(DOCUMENT_ID);
 
-    verify(documentFileService).restoreDocumentFromTrash(DOCUMENT_ID, USER_IDENTITY_ID);
+    verify(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
+    // Neither the former restore by path, which names no caller, nor the
+    // cancellation of a delayed delete, which restores nothing.
     verify(documentFileService, never()).restoreDocumentFromTrash(anyString());
     verify(documentFileService, never()).undoDeleteDocument(anyString(), anyLong());
   }
 
   @Test
-  public void undoDeleteDocumentRefusesAUserWhoMayNotWriteTheFolder() throws Exception {
-    doThrow(new IllegalAccessException("User mary may not restore document")).when(documentFileService)
-                                                                              .restoreDocumentFromTrash(DOCUMENT_ID,
-                                                                                                        USER_IDENTITY_ID);
+  public void undoDeleteDocumentRefusesAUserWhoMayNotRestoreIt() throws Exception {
+    doThrow(new IllegalAccessException("recycleBin.restore.targetForbidden")).when(recycleBinService)
+                                                                             .undoDelete(DOCUMENT_ID, USERNAME);
 
     IllegalStateException refused = assertThrows(IllegalStateException.class,
                                                  () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
@@ -2059,8 +2064,7 @@ public class DocumentMcpToolTest {
 
   @Test
   public void undoDeleteDocumentNotInTrashFails() throws Exception {
-    doThrow(new ObjectNotFoundException("not in trash")).when(documentFileService)
-                                                        .restoreDocumentFromTrash(DOCUMENT_ID, USER_IDENTITY_ID);
+    doThrow(new ObjectNotFoundException("recycleBin.item.notFound")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
 
     // Never silently succeed, and answer as a refusal does: the answer tells nothing of the trash
     IllegalStateException notInTrash = assertThrows(IllegalStateException.class,
@@ -2069,13 +2073,57 @@ public class DocumentMcpToolTest {
   }
 
   @Test
-  public void undoDeleteDocumentKeepsTheEngineMessageOutOfItsAnswer() throws Exception {
-    doThrow(new javax.jcr.PathNotFoundException("Property not found exo:restorePath")).when(documentFileService)
-                                                                                    .restoreDocumentFromTrash(DOCUMENT_ID,
-                                                                                                              USER_IDENTITY_ID);
+  public void undoDeleteDocumentTellsWhenTheFolderItWasDeletedFromIsGone() throws Exception {
+    doThrow(new IllegalArgumentException("recycleBin.restore.locationMissing")).when(recycleBinService)
+                                                                               .undoDelete(DOCUMENT_ID, USERNAME);
 
+    IllegalStateException missing = assertThrows(IllegalStateException.class,
+                                                 () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertTrue(missing.getMessage(), missing.getMessage().contains("the drive it was deleted from no longer exists"));
+
+    org.mockito.Mockito.doThrow(new IllegalArgumentException("recycleBin.restore.folderMissing")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
+    IllegalStateException folderMissing = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertTrue(folderMissing.getMessage(), folderMissing.getMessage().contains("the folder it was deleted from no longer exists"));
+
+    org.mockito.Mockito.doThrow(new IllegalArgumentException("recycleBin.restore.locationUnknown")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
+    IllegalStateException unknown = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertTrue(unknown.getMessage(), unknown.getMessage().contains("the folder it was deleted from is not known"));
+
+    org.mockito.Mockito.doThrow(new IllegalArgumentException("recycleBin.restore.alreadyRestored")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
+    IllegalStateException alreadyRestored = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertTrue(alreadyRestored.getMessage(), alreadyRestored.getMessage().contains("has already been restored"));
+
+    org.mockito.Mockito.doThrow(new IllegalArgumentException("recycleBin.restore.shortcutTargetInBin"))
+                       .when(recycleBinService)
+                       .undoDelete(DOCUMENT_ID, USERNAME);
+    IllegalStateException targetInBin = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertTrue(targetInBin.getMessage(), targetInBin.getMessage().contains("restore that document first"));
+
+    org.mockito.Mockito.doThrow(new IllegalArgumentException("recycleBin.restore.shortcutTargetGone"))
+                       .when(recycleBinService)
+                       .undoDelete(DOCUMENT_ID, USERNAME);
+    IllegalStateException targetGone = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertTrue(targetGone.getMessage(), targetGone.getMessage().contains("the document it points to no longer exists"));
+    assertThrows(IllegalArgumentException.class, () -> documentMcpTool.undoDeleteDocument(" "));
+  }
+
+  @Test
+  public void undoDeleteDocumentKeepsTheEngineMessageOutOfItsAnswer() throws Exception {
+    // What the Recycle Bin service throws when the repository fails the restore
+    doThrow(new RecycleBinUnavailableException("The item 42 of the Recycle Bin cannot be restored",
+                                               new javax.jcr.RepositoryException("Property not found exo:restorePath"))).when(recycleBinService)
+                                                                                                                        .undoDelete(DOCUMENT_ID,
+                                                                                                                                    USERNAME);
     IllegalStateException failed = assertThrows(IllegalStateException.class,
                                                 () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertEquals("Could not restore document " + DOCUMENT_ID + " from the trash.", failed.getMessage());
+
+    doThrow(new IllegalArgumentException("another reason")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
+    failed = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertEquals("Could not restore document " + DOCUMENT_ID + " from the trash.", failed.getMessage());
+
+    doThrow(new IllegalStateException("an engine text")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
+    failed = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
     assertEquals("Could not restore document " + DOCUMENT_ID + " from the trash.", failed.getMessage());
   }
 

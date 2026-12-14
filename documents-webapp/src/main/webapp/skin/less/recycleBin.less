@@ -1,0 +1,14 @@
+@import "./variables.less";
+
+// The Recycle Bin's skin, a filtered one: the portlets that render the bin load it through their own skin
+// (gatein-resources.xml), and the space settings section imports it as it opens the bin.
+
+// The Delete of a selection keeps the error colour when hovered, focused or pressed: the platform paints a primary
+// button in those states with a primary colour, !important, from selectors that outrank .error-color-background
+#recycleBinBulkDelete.error-color-background {
+  &:hover,
+  &:focus,
+  &:active {
+    background-color: @errorColor !important;
+  }
+}
