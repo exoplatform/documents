@@ -99,6 +99,7 @@ import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.constant.RecycleBinError;
 import org.exoplatform.documents.service.DocumentFileService;
 import org.exoplatform.documents.service.RecycleBinService;
+import org.exoplatform.documents.service.RecycleBinUnavailableException;
 import org.exoplatform.documents.service.PublicDocumentAccessService;
 import org.exoplatform.documents.utils.DeletedUserUtils;
 import org.exoplatform.portal.config.UserACL;
@@ -2182,6 +2183,10 @@ public class DocumentMcpTool implements McpToolPlugin {
       LOG.debug("Document {} not restored from the trash", documentId, e);
       throw new IllegalStateException(("Document %s cannot be restored: it is not in the trash, or you may not add "
           + "to the folder it was deleted from.").formatted(documentId));
+    } catch (RecycleBinUnavailableException e) {
+      // A failure of the server, not a refusal: logged with its cause, answered with the fixed text
+      LOG.warn("Document {} could not be restored from the trash", documentId, e);
+      throw new IllegalStateException("Could not restore document %s from the trash.".formatted(documentId));
     } catch (IllegalArgumentException | IllegalStateException e) {
       if (RecycleBinError.RESTORE_LOCATION_MISSING.equals(e.getMessage())) {
         throw new IllegalStateException(("Document %s cannot be restored: the drive it was deleted from no longer exists.").formatted(documentId));

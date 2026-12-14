@@ -77,6 +77,7 @@ import org.exoplatform.documents.model.PermissionRole;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.service.DocumentFileService;
 import org.exoplatform.documents.service.PublicDocumentAccessService;
+import org.exoplatform.documents.service.RecycleBinUnavailableException;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.portal.config.UserPortalConfigService;
 import org.exoplatform.services.attachments.service.AttachmentService;
@@ -2108,15 +2109,20 @@ public class DocumentMcpToolTest {
 
   @Test
   public void undoDeleteDocumentKeepsTheEngineMessageOutOfItsAnswer() throws Exception {
-    doThrow(new IllegalStateException("The item 42 of the Recycle Bin cannot be restored",
-                                      new javax.jcr.PathNotFoundException("Property not found exo:restorePath"))).when(recycleBinService)
-                                                                                                                 .undoDelete(DOCUMENT_ID,
-                                                                                                                             USERNAME);
+    // What the Recycle Bin service throws when the repository fails the restore
+    doThrow(new RecycleBinUnavailableException("The item 42 of the Recycle Bin cannot be restored",
+                                               new javax.jcr.RepositoryException("Property not found exo:restorePath"))).when(recycleBinService)
+                                                                                                                        .undoDelete(DOCUMENT_ID,
+                                                                                                                                    USERNAME);
     IllegalStateException failed = assertThrows(IllegalStateException.class,
                                                 () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
     assertEquals("Could not restore document " + DOCUMENT_ID + " from the trash.", failed.getMessage());
 
     doThrow(new IllegalArgumentException("another reason")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
+    failed = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
+    assertEquals("Could not restore document " + DOCUMENT_ID + " from the trash.", failed.getMessage());
+
+    doThrow(new IllegalStateException("an engine text")).when(recycleBinService).undoDelete(DOCUMENT_ID, USERNAME);
     failed = assertThrows(IllegalStateException.class, () -> documentMcpTool.undoDeleteDocument(DOCUMENT_ID));
     assertEquals("Could not restore document " + DOCUMENT_ID + " from the trash.", failed.getMessage());
   }
