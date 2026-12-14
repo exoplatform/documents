@@ -377,7 +377,6 @@ public class EntityBuilder {
     boolean allCanRead = false;
     boolean allCanEdit = false;
     Identity identity = getOwnerIdentityFromNodePath(path, identityManager, spaceService);
-    Map<String, PermissionEntryEntity> map = new HashMap<>();
     List<PermissionEntry> permissions = nodePermission.getPermissions();
     // JCRDocumentFileStorage#updatePermissions writes the owner (exo:owner, the creator) with
     // PermissionType.ALL on every save, which the JCR stores as one entry per permission type
@@ -402,19 +401,11 @@ public class EntityBuilder {
       }
     }
     // The collaborators come from the entries the service gives the caller.
-    for (PermissionEntry permissionEntry : documentFileService.getCollaborators(nodePermission, aclIdentity)) {
-      if (creatorCanEdit && permissionEntry.getIdentity().getId().equals(creatorId)) {
-        continue;
-      }
-      if (identity != null && permissionEntry.getIdentity().getId().equals(identity.getId())) {
-        continue;
-      }
-      PermissionEntryEntity listedEntry = map.get(permissionEntry.getIdentity().getRemoteId());
-      if (listedEntry == null
-          || (isEditPermission(permissionEntry.getPermission()) && !isEditPermission(listedEntry.getPermission()))) {
-        map.put(permissionEntry.getIdentity().getRemoteId(), toPermissionEntryEntity(permissionEntry, spaceService));
-      }
-    }
+    List<PermissionEntry> visibleEntries = documentFileService.getCollaborators(nodePermission, aclIdentity);
+    Map<String, PermissionEntryEntity> map = toCollaboratorEntities(visibleEntries,
+                                                                    creatorCanEdit ? creatorId : null,
+                                                                    identity,
+                                                                    spaceService);
     boolean isPublic = nodePermission.isPublic();
     boolean hasPublicAccessLink = publicDocumentAccessService.hasDocumentPublicAccess(node.getId());
     String visibilityChoice;
@@ -428,6 +419,41 @@ public class EntityBuilder {
       visibilityChoice = Visibility.SPECIFIC_COLLABORATOR.name();
     }
     return new NodePermissionEntity(nodePermission.isCanAccess(),nodePermission.isCanEdit(),nodePermission.isCanDelete(), allCanEdit, visibilityChoice, new ArrayList<>(map.values()));
+  }
+
+  /**
+   * Lists the collaborators of a node from the entries the caller may see, one
+   * per identity. An identity that holds an edit entry is listed as an editor,
+   * else as a reader. The node's creator is left out when the creator holds
+   * an edit entry, and so is the identity of the drive the node's path
+   * belongs to.
+   *
+   * @param entries the entries the documents service gives the caller
+   * @param hiddenCreatorId the identity id of the node's creator when the
+   *          creator holds an edit entry, {@code null} when the creator is
+   *          listed as any other identity
+   * @param ownerIdentity the identity of the drive the node's path belongs to,
+   *          {@code null} when the path belongs to none
+   * @param spaceService the space service
+   * @return the collaborators by remote id of their identity
+   */
+  private static Map<String, PermissionEntryEntity> toCollaboratorEntities(List<PermissionEntry> entries,
+                                                                           String hiddenCreatorId,
+                                                                           Identity ownerIdentity,
+                                                                           SpaceService spaceService) {
+    Map<String, PermissionEntryEntity> collaborators = new HashMap<>();
+    for (PermissionEntry permissionEntry : entries) {
+      String identityId = permissionEntry.getIdentity().getId();
+      boolean hidden = identityId.equals(hiddenCreatorId) || (ownerIdentity != null && identityId.equals(ownerIdentity.getId()));
+      if (!hidden) {
+        PermissionEntryEntity listedEntry = collaborators.get(permissionEntry.getIdentity().getRemoteId());
+        if (listedEntry == null
+            || (isEditPermission(permissionEntry.getPermission()) && !isEditPermission(listedEntry.getPermission()))) {
+          collaborators.put(permissionEntry.getIdentity().getRemoteId(), toPermissionEntryEntity(permissionEntry, spaceService));
+        }
+      }
+    }
+    return collaborators;
   }
 
   private static org.exoplatform.services.security.Identity getCurrentAclIdentity() {

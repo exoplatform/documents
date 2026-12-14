@@ -340,7 +340,7 @@ public class EntityBuilderTest {
     List<PermissionEntry> raulEntries = nodePermission.getPermissions()
                                                       .stream()
                                                       .filter(entry -> "raul".equals(entry.getIdentity().getRemoteId()))
-                                                      .collect(Collectors.toList());
+                                                      .toList();
     assertEquals(4, raulEntries.size());
     when(documentFileService.getCollaborators(nodePermission, aclIdentity)).thenReturn(raulEntries);
 
