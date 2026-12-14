@@ -33,7 +33,8 @@
     </propertyDefinitions>
   </nodeType>
 
-  <!-- The mixin of an item in the trash: where it returns to -->
+  <!-- The mixin of an item in the trash: where it returns to, and its trash id. Its properties
+       are ecms's: the first class of the JVM to register the mixin sets it for every other one -->
   <nodeType name="exo:restoreLocation" isMixin="true" hasOrderableChildNodes="false" primaryItemName="">
     <propertyDefinitions>
       <propertyDefinition name="exo:restorePath" requiredType="String" autoCreated="false" mandatory="false"
@@ -41,6 +42,10 @@
         <valueConstraints/>
       </propertyDefinition>
       <propertyDefinition name="exo:restoreWorkspace" requiredType="String" autoCreated="false" mandatory="false"
+        onParentVersion="COPY" protected="false" multiple="false">
+        <valueConstraints/>
+      </propertyDefinition>
+      <propertyDefinition name="exo:trashId" requiredType="String" autoCreated="false" mandatory="false"
         onParentVersion="COPY" protected="false" multiple="false">
         <valueConstraints/>
       </propertyDefinition>
