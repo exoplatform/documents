@@ -564,10 +564,10 @@ public interface DocumentFileService {
    * Returns the entries of a node's access list that a caller may see: the
    * collaborators the node is shared with, as far as the caller is concerned.
    * The given {@link NodePermission} is the access computed for that caller,
-   * and {@link NodePermission#getPermissions()} keeps holding every entry, for
+   * and {@code NodePermission#getPermissions()} keeps holding every entry, for
    * the readers that need the whole list.
    * <ul>
-   * <li>A caller who can edit the node ({@link NodePermission#isCanEdit()}) is
+   * <li>A caller who can edit the node ({@code NodePermission#isCanEdit()}) is
    * given every entry: it needs the whole list to manage the node's access.</li>
    * <li>Any other caller is given only the entries of their own access: the
    * entries of their own user, of the spaces they are a member of, whatever
