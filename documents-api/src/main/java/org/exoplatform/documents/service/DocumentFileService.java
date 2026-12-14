@@ -559,7 +559,39 @@ public interface DocumentFileService {
   boolean canAccess(String documentID, org.exoplatform.services.security.Identity aclIdentity);
 
   org.exoplatform.services.security.Identity getAclUserIdentity(String userName) throws IllegalAccessException;
-  
+
+  /**
+   * Returns the entries of a node's access list that a caller may see: the
+   * collaborators the node is shared with, as far as the caller is concerned.
+   * The given {@link NodePermission} is the access computed for that caller,
+   * and {@link NodePermission#getPermissions()} keeps holding every entry, for
+   * the readers that need the whole list.
+   * <ul>
+   * <li>A caller who can edit the node ({@link NodePermission#isCanEdit()}) is
+   * given every entry: it needs the whole list to manage the node's access.</li>
+   * <li>Any other caller is given only the entries of their own access: the
+   * entries of their own user, of the spaces they are a member of, whatever
+   * their membership type, and of the groups they are a member of, whatever
+   * their membership type. The entries of any other user, space or group are
+   * left out.</li>
+   * <li>The decision depends on the identity of the entry only, never on its
+   * permission type or role: the entries a grant is stored as (one per
+   * permission type) are all returned or all left out.</li>
+   * <li>A caller who cannot edit the node and whose identity is unknown
+   * ({@code aclIdentity} is {@code null}) is given no entry.</li>
+   * </ul>
+   * The given {@link NodePermission} and its list are left unchanged: the
+   * result is a new list. A {@code null} {@code nodePermission} gives an empty
+   * list.
+   *
+   * @param nodePermission the access of a node, computed for the caller
+   * @param aclIdentity the caller's security identity, {@code null} when there
+   *          is none
+   * @return the {@link List} of {@link PermissionEntry} the caller may see
+   */
+  List<PermissionEntry> getCollaborators(NodePermission nodePermission,
+                                         org.exoplatform.services.security.Identity aclIdentity);
+
   default void updateDocumentDescription(long ownerId,
                                          String documentID,
                                          String description,

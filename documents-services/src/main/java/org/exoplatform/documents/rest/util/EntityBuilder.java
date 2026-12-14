@@ -267,7 +267,8 @@ public class EntityBuilder {
       nodeEntity.setName(encodeName(node));
       nodeEntity.setDatasource(node.getDatasource());
       nodeEntity.setDescription(node.getDescription());
-      nodeEntity.setAcl(toNodePermissionEntity(node,
+      nodeEntity.setAcl(toNodePermissionEntity(documentFileService,
+                                               node,
                                                identityManager,
                                                spaceService,
                                                publicDocumentAccessService,
@@ -347,25 +348,25 @@ public class EntityBuilder {
   }
 
   /**
-   * Builds the access entity of a node for the caller. The {@code collaborators}
-   * list names, for a caller who can edit the node, every identity the node is
-   * shared with. For any other caller it only keeps the entries of the caller's
-   * own access (the caller, the spaces and the groups the caller belongs to), so
-   * that the list never names someone else. The decision depends on the entry's
-   * identity alone, so all the entries of an identity are kept or left out
-   * together. The access flags and the visibility are computed from the whole
-   * list in both cases.
+   * Builds the access entity of a node for the caller. Its {@code collaborators}
+   * list is built from the entries
+   * {@link DocumentFileService#getCollaborators(NodePermission, org.exoplatform.services.security.Identity)}
+   * returns for the caller, the service deciding which entries of the node's
+   * access the caller may see. The access flags and the visibility are computed
+   * from the whole list of entries, whatever the caller sees of it.
    *
+   * @param documentFileService the documents service
    * @param node the node whose access is built, holding the access computed for
    *          the caller
    * @param identityManager the identity manager
    * @param spaceService the space service
    * @param publicDocumentAccessService the public access service
    * @param aclIdentity the caller's security identity, {@code null} when there is
-   *          none: the list then holds no entry unless the caller can edit
+   *          none
    * @return the node's access entity, {@code null} when the node holds none
    */
-  private static NodePermissionEntity toNodePermissionEntity(AbstractNode node,
+  private static NodePermissionEntity toNodePermissionEntity(DocumentFileService documentFileService,
+                                                             AbstractNode node,
                                                              IdentityManager identityManager,
                                                              SpaceService spaceService,
                                                              PublicDocumentAccessService publicDocumentAccessService,
@@ -373,7 +374,6 @@ public class EntityBuilder {
     String path = node.getPath();
     NodePermission nodePermission = node.getAcl();
     if(nodePermission == null) return null;
-    boolean listsEveryCollaborator = nodePermission.isCanEdit();
     boolean allCanRead = false;
     boolean allCanEdit = false;
     Identity identity = getOwnerIdentityFromNodePath(path, identityManager, spaceService);
@@ -387,6 +387,7 @@ public class EntityBuilder {
     boolean creatorCanEdit = permissions.stream()
                                         .anyMatch(permissionEntry -> permissionEntry.getIdentity().getId().equals(creatorId)
                                             && isEditPermission(permissionEntry.getPermission()));
+    // The access flags come from the whole list of entries, whatever the caller sees of it.
     for(PermissionEntry permissionEntry : permissions){
       if (creatorCanEdit && permissionEntry.getIdentity().getId().equals(creatorId)) {
         continue;
@@ -398,16 +399,20 @@ public class EntityBuilder {
         if (permissionEntry.getRole().equals(PermissionRole.ALL.name()) && isEditPermission(permissionEntry.getPermission()) && identity.isSpace()) {
           allCanEdit = true;
         }
-      } else if (listsEveryCollaborator || isCallerAccess(permissionEntry.getIdentity(), aclIdentity, spaceService)) {
-        PermissionEntryEntity permissionEntry_ = map.get(permissionEntry.getIdentity().getRemoteId());
-        if(permissionEntry_ == null){
-          map.put(permissionEntry.getIdentity().getRemoteId(),toPermissionEntryEntity(permissionEntry, spaceService));
-        } else{
-          if(isEditPermission(permissionEntry.getPermission()) && !isEditPermission(permissionEntry_.getPermission()) ){
-            map.put(permissionEntry.getIdentity().getRemoteId(),toPermissionEntryEntity(permissionEntry, spaceService));
-          }
-        }
-
+      }
+    }
+    // The collaborators come from the entries the service gives the caller.
+    for (PermissionEntry permissionEntry : documentFileService.getCollaborators(nodePermission, aclIdentity)) {
+      if (creatorCanEdit && permissionEntry.getIdentity().getId().equals(creatorId)) {
+        continue;
+      }
+      if (identity != null && permissionEntry.getIdentity().getId().equals(identity.getId())) {
+        continue;
+      }
+      PermissionEntryEntity listedEntry = map.get(permissionEntry.getIdentity().getRemoteId());
+      if (listedEntry == null
+          || (isEditPermission(permissionEntry.getPermission()) && !isEditPermission(listedEntry.getPermission()))) {
+        map.put(permissionEntry.getIdentity().getRemoteId(), toPermissionEntryEntity(permissionEntry, spaceService));
       }
     }
     boolean isPublic = nodePermission.isPublic();
@@ -423,34 +428,6 @@ public class EntityBuilder {
       visibilityChoice = Visibility.SPECIFIC_COLLABORATOR.name();
     }
     return new NodePermissionEntity(nodePermission.isCanAccess(),nodePermission.isCanEdit(),nodePermission.isCanDelete(), allCanEdit, visibilityChoice, new ArrayList<>(map.values()));
-  }
-
-  /**
-   * Whether an access entry names the caller's own access: the caller, a space
-   * the caller is a member of or a group the caller is a member of. Only the
-   * identity decides, never the entry's permission type, so every entry of an
-   * identity gets the same answer.
-   *
-   * @param identity the identity of the access entry
-   * @param aclIdentity the caller's security identity
-   * @param spaceService the space service
-   * @return true when the identity is the caller or one the caller belongs to
-   */
-  private static boolean isCallerAccess(Identity identity,
-                                        org.exoplatform.services.security.Identity aclIdentity,
-                                        SpaceService spaceService) {
-    if (identity == null || aclIdentity == null) {
-      return false;
-    }
-    if (identity.isUser()) {
-      return StringUtils.equals(identity.getRemoteId(), aclIdentity.getUserId());
-    } else if (identity.isSpace()) {
-      Space space = spaceService.getSpaceByPrettyName(identity.getRemoteId());
-      return space != null && StringUtils.isNotBlank(space.getGroupId()) && aclIdentity.isMemberOf(space.getGroupId());
-    } else if (GROUP_PROVIDER_ID.equals(identity.getProviderId())) {
-      return StringUtils.isNotBlank(identity.getRemoteId()) && aclIdentity.isMemberOf(identity.getRemoteId());
-    }
-    return false;
   }
 
   private static org.exoplatform.services.security.Identity getCurrentAclIdentity() {

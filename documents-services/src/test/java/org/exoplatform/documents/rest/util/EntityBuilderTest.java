@@ -1,7 +1,9 @@
 package org.exoplatform.documents.rest.util;
 
 import static org.junit.Assert.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
@@ -30,12 +32,24 @@ import org.exoplatform.documents.rest.model.NodePermissionEntity;
 import org.exoplatform.documents.rest.model.PermissionEntryEntity;
 import org.exoplatform.documents.rest.model.Visibility;
 import org.exoplatform.documents.service.DocumentFileService;
+import org.exoplatform.documents.service.DocumentFileServiceImpl;
+import org.exoplatform.documents.storage.DocumentFileStorage;
+import org.exoplatform.documents.storage.JCRDeleteFileStorage;
+import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.ext.app.SessionProviderService;
+import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
+import org.exoplatform.services.listener.ListenerService;
+import org.exoplatform.services.security.Authenticator;
+import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.security.MembershipEntry;
+import org.exoplatform.services.thumbnail.ImageThumbnailService;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+
+import io.meeds.analytics.api.service.AnalyticsService;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class EntityBuilderTest {
@@ -54,6 +68,22 @@ public class EntityBuilderTest {
 
     @Before
     public void setUp() throws Exception {
+        // The service decides which collaborators a caller sees: the mock gives this test's
+        // space service to the real implementation, so the entity is built from its answers.
+        DocumentFileServiceImpl collaboratorsService = new DocumentFileServiceImpl(mock(DocumentFileStorage.class),
+                                                                                  mock(JCRDeleteFileStorage.class),
+                                                                                  mock(Authenticator.class),
+                                                                                  spaceService,
+                                                                                  identityManager,
+                                                                                  mock(IdentityRegistry.class),
+                                                                                  mock(ListenerService.class),
+                                                                                  mock(AnalyticsService.class),
+                                                                                  mock(ImageThumbnailService.class),
+                                                                                  mock(RepositoryService.class),
+                                                                                  mock(NodeHierarchyCreator.class),
+                                                                                  mock(SessionProviderService.class));
+        when(documentFileService.getCollaborators(any(), any())).thenAnswer(invocation -> collaboratorsService.getCollaborators(invocation.getArgument(0),
+                                                                                                                              invocation.getArgument(1)));
     }
 
     @Test
@@ -296,6 +326,32 @@ public class EntityBuilderTest {
     assertSameVisibility(true, true, false, false, Visibility.COLLABORATORS_AND_PUBLIC_ACCESS, false);
   }
 
+  /**
+   * The collaborators are the entries the service gives the caller, whatever the node's
+   * access holds: an entry the service leaves out is not listed, while the visibility is
+   * still read from the whole list, the space's own entries the service does not give
+   * included.
+   */
+  @Test
+  public void toNodePermissionEntityBuildsTheCollaboratorsFromTheEntriesTheServiceGives() throws Exception {
+    FileNode node = visibilityNode(false, false, false, true, true);
+    NodePermission nodePermission = node.getAcl();
+    org.exoplatform.services.security.Identity aclIdentity = readerAclIdentity();
+    List<PermissionEntry> raulEntries = nodePermission.getPermissions()
+                                                      .stream()
+                                                      .filter(entry -> "raul".equals(entry.getIdentity().getRemoteId()))
+                                                      .collect(Collectors.toList());
+    assertEquals(4, raulEntries.size());
+    when(documentFileService.getCollaborators(nodePermission, aclIdentity)).thenReturn(raulEntries);
+
+    NodePermissionEntity result = invokeToNodePermissionEntity(node, aclIdentity);
+
+    verify(documentFileService).getCollaborators(nodePermission, aclIdentity);
+    assertEquals(Map.of("raul", "edit"), collaboratorPermissions(result));
+    assertEquals(Visibility.ALL_MEMBERS.name(), result.getVisibilityChoice());
+    assertTrue(result.isAllMembersCanEdit());
+  }
+
   private void assertSameVisibility(boolean isPublic,
                                     boolean hasPublicLink,
                                     boolean withSpaceEntries,
@@ -466,13 +522,20 @@ public class EntityBuilderTest {
   private NodePermissionEntity invokeToNodePermissionEntity(FileNode node,
                                                             org.exoplatform.services.security.Identity aclIdentity) throws Exception {
     Method method = EntityBuilder.class.getDeclaredMethod("toNodePermissionEntity",
+                                                          DocumentFileService.class,
                                                           org.exoplatform.documents.model.AbstractNode.class,
                                                           IdentityManager.class,
                                                           SpaceService.class,
                                                           PublicDocumentAccessService.class,
                                                           org.exoplatform.services.security.Identity.class);
     method.setAccessible(true);
-    return (NodePermissionEntity) method.invoke(null, node, identityManager, spaceService, publicDocumentAccessService, aclIdentity);
+    return (NodePermissionEntity) method.invoke(null,
+                                                documentFileService,
+                                                node,
+                                                identityManager,
+                                                spaceService,
+                                                publicDocumentAccessService,
+                                                aclIdentity);
   }
 
   private String invokeEncodeName(FileNode node) throws Exception {
