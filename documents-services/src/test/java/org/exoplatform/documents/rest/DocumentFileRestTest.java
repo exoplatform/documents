@@ -803,7 +803,7 @@ public class DocumentFileRestTest {
    * the static mock created with the class) and signs in {@code reader}, a member of the
    * space {@code myspace}, as the REST resolves them.
    */
-  private void prepareCollaboratorsFixture() throws Exception {
+  private void prepareCollaboratorsFixture() {
     if (ENTITY_BUILDER != null) {
       ENTITY_BUILDER.close();
       ENTITY_BUILDER = null;
