@@ -252,6 +252,9 @@ export default {
     }
   },
   watch: {
+    selectedView() {
+      this.$root.selectedView = this.selectedView;
+    },
     recentViewSelected() {
       if (this.recentViewSelected) {
         this.$root.selectedPath = '/';
@@ -1674,6 +1677,11 @@ export default {
           this.selectedView = 'folder';
         } else {
           this.folderPath = '';
+          // a space page's node uri is not always in its URL: a folder segment,
+          // the drive root's empty one included, still selects the folder view
+          if (eXo.env.portal.spaceName && !queryParams.has('view') && this.$documentsUtils.isSpaceFolderUrl(path)) {
+            this.selectedView = 'folder';
+          }
         }
         if (queryParams.has('view')) {
           const view = queryParams.get('view');
