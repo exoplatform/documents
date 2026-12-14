@@ -82,7 +82,11 @@ import io.meeds.portal.thumbnail.model.FileContent;
  */
 class TrashedDocumentReadByIdTest {
 
-  private static final String           TRASH_HOME   = "/Trash";
+  /**
+   * The trash of this class alone: every class of the JVM shares the repository,
+   * so a trash another class creates or changes is never the one read here
+   */
+  private static final String           TRASH_HOME   = "/trashed-read-trash";
 
   private static final String           MOVE_DEST    = "/trashed-read-dest";
 
@@ -154,6 +158,8 @@ class TrashedDocumentReadByIdTest {
     }
 
     Node root = systemSession.getRootNode();
+    // only the administrators read the trash: a node moved under it keeps its own list
+    setPermissions(root.addNode(TRASH_HOME.substring(1), "nt:folder"), Map.of("*:/platform/administrators", PermissionType.ALL));
     Node moveDest = root.addNode(MOVE_DEST.substring(1), "nt:folder");
     setPermissions(moveDest, Map.of("owner", PermissionType.ALL, "*:/platform/administrators", PermissionType.ALL));
     Node target = root.addNode(TARGET.substring(1), "nt:folder");
@@ -624,11 +630,6 @@ class TrashedDocumentReadByIdTest {
   }
 
   private static void moveToTrash() throws Exception {
-    Node root = systemSession.getRootNode();
-    if (!root.hasNode(TRASH_HOME.substring(1))) {
-      setPermissions(root.addNode(TRASH_HOME.substring(1), "nt:folder"),
-                     Map.of("*:/platform/administrators", PermissionType.ALL));
-    }
     systemSession.move(FILE, TRASH_HOME + "/shared.txt");
     systemSession.save();
   }

@@ -163,8 +163,8 @@ class CreatorAccessUpgradeRepositoryTest {
   }
 
   /**
-   * Leaves the shared trash home as this class found it: a later class that
-   * finds it there changes its list and leaves it changed.
+   * Leaves the shared trash home as this class found it: every class of the JVM
+   * shares the repository.
    */
   @AfterAll
   static void tearDownRepository() throws Exception {

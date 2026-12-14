@@ -46,6 +46,7 @@ import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.jcr.query.Query;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -91,6 +92,9 @@ class PercentFolderNameUpgradePluginTest {
 
   private static ManageableRepository    repository;
 
+  /** Whether this class created the shared trash home, which it then removes */
+  private static boolean                 trashHomeCreated;
+
   private Session                        session;
 
   private Node                           users;
@@ -123,12 +127,33 @@ class PercentFolderNameUpgradePluginTest {
     if (!groupsRoot.hasNode("spaces")) {
       groupsRoot.addNode("spaces", "nt:unstructured");
     }
-    if (!root.hasNode("Trash")) {
+    trashHomeCreated = !root.hasNode("Trash");
+    if (trashHomeCreated) {
       root.addNode("Trash", "nt:unstructured");
     }
     assertTrue(usersRoot.isNodeType("nt:unstructured"));
     setup.save();
     setup.logout();
+  }
+
+  /**
+   * Leaves the shared trash home as this class found it: every class of the JVM
+   * shares the repository.
+   */
+  @AfterAll
+  static void removeTheTrashHome() throws Exception {
+    if (!trashHomeCreated) {
+      return;
+    }
+    Session teardown = repository.getSystemSession(workspace());
+    try {
+      if (teardown.itemExists("/Trash")) {
+        teardown.getItem("/Trash").remove();
+        teardown.save();
+      }
+    } finally {
+      teardown.logout();
+    }
   }
 
   @BeforeEach
