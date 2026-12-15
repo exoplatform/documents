@@ -290,6 +290,11 @@ export default {
       // Modes
       modeFolderSelection: true, // destination folder picker
       modeFolderSelectionForFile: false, // destination for a single moved file
+      // A host that asks for one file of some types sets these before it opens the
+      // "select existing files" mode: only one file is then picked, among the files
+      // of these MIME types. The attachments app leaves both unset.
+      singleFileSelection: false,
+      selectableFileTypes: null,
       movedFile: {},
       // Folder CRUD
       renameFolderAction: false,
@@ -322,7 +327,7 @@ export default {
     },
     // All items reported by the server that are plain files.
     fileItems() {
-      return this.browseItems.filter(item => !item.folder && !item.drive);
+      return this.browseItems.filter(item => !item.folder && !item.drive && this.isSelectableFile(item));
     },
     // Rows rendered: folders (for navigation) plus, in "select existing files"
     // mode, the files. These are the raw browse items (already name-decoded).
@@ -738,6 +743,10 @@ export default {
       }
       const alreadyAttached = this.attachedFiles.some(f => f.id === cardFile.id);
       if (!alreadyAttached && !this.selectedFiles.some(f => f.id === cardFile.id)) {
+        if (this.singleFileSelection) {
+          // the newly picked file replaces the one picked before
+          this.selectedFiles = [];
+        }
         this.selectedFiles.push(this.buildSelectedFile(original));
       }
       const removedIndex = this.removedFiles.findIndex(f => f.id === cardFile.id);
@@ -760,6 +769,14 @@ export default {
     // ---------------------------------------------------------------------
     // Custom row rendering + interactions
     // ---------------------------------------------------------------------
+    // True when the host listed no file types, or when the file is of one of them.
+    isSelectableFile(item) {
+      if (!this.selectableFileTypes || !this.selectableFileTypes.length) {
+        return true;
+      }
+      const mimetype = String(item.mimetype || '').split(';')[0].trim().toLowerCase();
+      return this.selectableFileTypes.includes(mimetype);
+    },
     // True when the file is already attached or currently picked.
     isRowSelected(item) {
       return this.attachedFiles.some(f => f.id === item.id) || this.selectedFiles.some(f => f.id === item.id);

@@ -159,6 +159,22 @@
     </depends>
   </module>
 
+  <!-- The documents as a source of the page builder's Video application. It joins the
+       load-group of that application's settings drawer (content's blockVideoSettings), so
+       it is served with the drawer, which runs the modules of the page whose name holds
+       ContentBlockVideoSourceExtension. It opens the picker app above in its one-file mode. -->
+  <module>
+    <name>DocumentsContentBlockVideoSourceExtension</name>
+    <load-group>blockVideoSettingsGRP</load-group>
+    <script>
+      <minify>false</minify>
+      <path>/js/contentBlockVideoSource.bundle.js</path>
+    </script>
+    <depends>
+      <module>extensionRegistry</module>
+    </depends>
+  </module>
+
   <module>
     <name>DocumentsLeftHeaderExtension</name>
     <load-group>documentLeftHeaderGRP</load-group>
