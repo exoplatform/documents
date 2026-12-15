@@ -49,6 +49,7 @@ module.exports = {
     attachmentIntegration: './src/main/webapp/vue-app/attachment-integration/main.js',
     documentsFolderPicker: './src/main/webapp/vue-app/documents-folder-picker/main.js',
     documentsFolderPickerApp: './src/main/webapp/vue-app/documents-folder-picker-app/main.js',
+    contentBlockVideoSource: './src/main/webapp/vue-app/content-block-video-source/main.js',
     documentsInfoDrawer: './src/main/webapp/vue-app/document-info-drawer/main.js',
     documentsTranscriptDrawer: './src/main/webapp/vue-app/document-transcript-drawer/main.js',
     documentsOffline: './src/main/webapp/vue-app/documents-offline/main.js',
