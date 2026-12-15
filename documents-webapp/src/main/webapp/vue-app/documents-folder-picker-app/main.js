@@ -47,7 +47,12 @@ let i18nPromise = null;
  * 'open-documents-folder-picker' event. Mounts the picker root on first use, then
  * opens the explorer drawer at the requested drive/folder.
  *
- * @param {Object} detail the open request: {defaultDrive?, defaultFolder?, spaceId?}
+ * With {mode: 'file', fileTypes?} the same explorer opens in its "select existing
+ * files" mode for ONE file, among the files of the given MIME types when the
+ * request lists some; the outcome is then 'documents-file-picker-selected'
+ * (detail: {id, name, mimetype, size}) or 'documents-file-picker-cancelled'.
+ *
+ * @param {Object} detail the open request: {defaultDrive?, defaultFolder?, spaceId?, mode?, fileTypes?}
  * @returns {void}
  */
 export function open(detail) {
@@ -85,6 +90,8 @@ function createPickerApp(i18n) {
       // Whether the current open ended with a confirmed selection (drives the
       // selected-vs-cancelled outcome when the drawer closes).
       picked: false,
+      // Whether this round picks a file ('file' mode) rather than a folder
+      fileMode: false,
       // --- $root shim replicated from vue-app/attachment/main.js: state the
       // reused explorer / DocumentsBreadcrumb / FolderTreeViewDrawer / TreeView
       // read and write on their $root.
@@ -103,6 +110,8 @@ function createPickerApp(i18n) {
     mounted() {
       // The explorer confirms a destination by emitting on its $root — this root.
       this.$on('select-destination-path-for-all', this.onDestinationSelected);
+      // In its "select existing files" mode it confirms the picked files the same way.
+      this.$on('attachments-changed-from-drives', this.onFilesSelected);
       // The inner exo-drawer emits 'closed' whenever the drawer closes (confirm,
       // cancel button, back arrow or overlay click) — the cancel signal.
       const drawer = this.$refs.explorer && this.$refs.explorer.$refs.driveExplorerDrawer;
@@ -122,12 +131,23 @@ function createPickerApp(i18n) {
         this.defaultDrive = detail.defaultDrive || null;
         this.defaultFolder = detail.defaultFolder || '';
         this.spaceId = detail.spaceId || '';
+        this.fileMode = detail.mode === 'file';
+        const fileTypes = this.fileMode && Array.isArray(detail.fileTypes)
+          ? detail.fileTypes.filter(type => typeof type === 'string').map(type => type.toLowerCase())
+          : null;
         this.$nextTick(() => {
           const explorer = this.$refs.explorer;
           if (!explorer) {
             return;
           }
-          if (this.defaultFolder && !this.spaceId) {
+          // Set at each round: the one explorer of this root serves both modes.
+          explorer.singleFileSelection = this.fileMode;
+          explorer.selectableFileTypes = fileTypes;
+          if (this.fileMode) {
+            // The component's own bootstrap of its "select existing files" mode
+            // (handles spaceId, defaultDrive and the My-Documents fallback).
+            this.$emit('open-select-from-drives-drawer');
+          } else if (this.defaultFolder && !this.spaceId) {
             // Open the requested drive directly AT the requested folder in a
             // single navigation (the component's own open event always starts at
             // the drive root; navigating again afterwards would race it).
@@ -200,6 +220,29 @@ function createPickerApp(i18n) {
         }));
       },
       /**
+       * A file was confirmed in 'file' mode: publishes it as the public DOM event.
+       * A confirmation with no file picked leaves the round to end as cancelled.
+       *
+       * @param {Array} selectedFiles the files the explorer picked (one, in this mode)
+       * @returns {void}
+       */
+      onFilesSelected(selectedFiles) {
+        const file = this.fileMode && selectedFiles && selectedFiles[0];
+        if (!file || !file.id) {
+          return;
+        }
+        this.picked = true;
+        document.dispatchEvent(new CustomEvent('documents-file-picker-selected', {
+          detail: {
+            // /v1/documents id of the picked file
+            id: file.id,
+            name: file.name || null,
+            mimetype: file.mimetype || null,
+            size: file.size || null,
+          },
+        }));
+      },
+      /**
        * The drawer closed: when no selection was confirmed in this round, tell the
        * caller the pick was abandoned.
        *
@@ -210,7 +253,8 @@ function createPickerApp(i18n) {
           this.picked = false;
           return;
         }
-        document.dispatchEvent(new CustomEvent('documents-folder-picker-cancelled', {detail: {}}));
+        const cancelled = this.fileMode ? 'documents-file-picker-cancelled' : 'documents-folder-picker-cancelled';
+        document.dispatchEvent(new CustomEvent(cancelled, {detail: {}}));
       },
     },
     // Same VuetifyApp/v-application wrapper markup the platform's portlet mount
