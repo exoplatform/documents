@@ -46,6 +46,7 @@ import org.exoplatform.services.security.Authenticator;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.security.IdentityRegistry;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.thumbnail.ImageThumbnailService;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.model.Profile;
@@ -1121,6 +1122,327 @@ public class DocumentFileServiceTest {
                                                            anyString(),
                                                            anyInt(),
                                                            intThat(height -> height != 250));
+  }
+
+  /**
+   * An editor needs the whole access list to manage the node: every entry, in
+   * its order, whoever the editor is and even with no security identity.
+   */
+  @Test
+  public void testGetCollaboratorsGivesAnEditorEveryEntry() {
+    NodePermission nodePermission = nodeSharedWithSeveralIdentities(true);
+
+    List<PermissionEntry> forReader = documentFileService.getCollaborators(nodePermission, readerAclIdentity());
+    List<PermissionEntry> forStranger =
+                                      documentFileService.getCollaborators(nodePermission,
+                                                                           new org.exoplatform.services.security.Identity("stranger"));
+    List<PermissionEntry> withoutIdentity = documentFileService.getCollaborators(nodePermission, null);
+
+    assertEquals(nodePermission.getPermissions(), forReader);
+    assertEquals(nodePermission.getPermissions(), forStranger);
+    assertEquals(nodePermission.getPermissions(), withoutIdentity);
+  }
+
+  /**
+   * A caller who cannot edit gets the entries of their own access: their own
+   * user, the space they are a member of and the group they are a member of.
+   * Every other user, space and group is left out, a user who holds the same
+   * grant as the caller included.
+   */
+  @Test
+  public void testGetCollaboratorsGivesAReaderTheEntriesOfTheirOwnAccess() {
+    NodePermission nodePermission = nodeSharedWithSeveralIdentities(false);
+
+    List<PermissionEntry> result = documentFileService.getCollaborators(nodePermission, readerAclIdentity());
+
+    assertEquals(Set.of("reader", "myspace", "/platform/users"), remoteIds(result));
+    assertEquals(entriesOf(nodePermission, "reader", "myspace", "/platform/users"), result);
+  }
+
+  /**
+   * The membership type does not matter: a manager of a space, or the holder of
+   * any role in a group, belongs to it.
+   */
+  @Test
+  public void testGetCollaboratorsGivesAReaderTheSpacesAndGroupsOfAnyMembershipType() {
+    NodePermission nodePermission = nodeSharedWithSeveralIdentities(false);
+    org.exoplatform.services.security.Identity caller =
+                                                      new org.exoplatform.services.security.Identity("stranger",
+                                                                                                     List.of(new MembershipEntry("/spaces/otherspace",
+                                                                                                                                 "manager"),
+                                                                                                             new MembershipEntry("/organization/finance",
+                                                                                                                                 "validator")));
+
+    List<PermissionEntry> result = documentFileService.getCollaborators(nodePermission, caller);
+
+    assertEquals(Set.of("otherspace", "/organization/finance"), remoteIds(result));
+    assertEquals(entriesOf(nodePermission, "otherspace", "/organization/finance"), result);
+  }
+
+  @Test
+  public void testGetCollaboratorsGivesNoEntryToACallerOfNoEntryOfTheList() {
+    NodePermission nodePermission = nodeSharedWithSeveralIdentities(false);
+
+    assertTrue(documentFileService.getCollaborators(nodePermission, new org.exoplatform.services.security.Identity("stranger"))
+                                  .isEmpty());
+    // a member of a space or a group the node is not shared with
+    assertTrue(documentFileService.getCollaborators(nodePermission,
+                                                    new org.exoplatform.services.security.Identity("stranger",
+                                                                                                   List.of(new MembershipEntry("/spaces/unrelated",
+                                                                                                                               "member"),
+                                                                                                           new MembershipEntry("/platform/administrators",
+                                                                                                                               "*"))))
+                                  .isEmpty());
+  }
+
+  /**
+   * A caller whose security identity holds no user id is nobody: it matches no
+   * user entry, not even one whose remote id is as blank as its own.
+   */
+  @Test
+  public void testGetCollaboratorsGivesNoEntryToACallerWithABlankUserId() {
+    for (String blank : new String[] { "", " ", null }) {
+      NodePermission nodePermission =
+                                    new NodePermission(true,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       List.of(new PermissionEntry(new Identity(OrganizationIdentityProvider.NAME,
+                                                                                                blank),
+                                                                                   "read",
+                                                                                   PermissionRole.ALL.name()),
+                                                               new PermissionEntry(userIdentity("50", "reader"),
+                                                                                   "read",
+                                                                                   PermissionRole.ALL.name())),
+                                                       null,
+                                                       null,
+                                                       null);
+
+      List<PermissionEntry> result = documentFileService.getCollaborators(nodePermission,
+                                                                          new org.exoplatform.services.security.Identity(blank));
+
+      assertEquals("A caller whose user id is '" + blank + "' matched a user entry", 0, result.size());
+    }
+  }
+
+  @Test
+  public void testGetCollaboratorsGivesNoEntryWhenTheCallerCannotEditAndHasNoIdentity() {
+    assertTrue(documentFileService.getCollaborators(nodeSharedWithSeveralIdentities(false), null).isEmpty());
+  }
+
+  @Test
+  public void testGetCollaboratorsGivesNoEntryWithoutAccess() {
+    assertTrue(documentFileService.getCollaborators(null, readerAclIdentity()).isEmpty());
+    assertTrue(documentFileService.getCollaborators(null, null).isEmpty());
+    NodePermission withoutList = new NodePermission(true, true, true, false, null, null, null, null);
+    assertTrue(documentFileService.getCollaborators(withoutList, readerAclIdentity()).isEmpty());
+  }
+
+  /**
+   * A grant is stored as one entry per permission type: the entries of an
+   * identity are all returned or all left out, whatever their types and roles.
+   */
+  @Test
+  public void testGetCollaboratorsKeepsTheEntriesOfAnIdentityTogether() {
+    NodePermission nodePermission = nodeSharedWithSeveralIdentities(false);
+    Set<String> fullGrant = Set.of("read", "add_node", "set_property", "remove");
+
+    List<PermissionEntry> forMember = documentFileService.getCollaborators(nodePermission, readerAclIdentity());
+    List<PermissionEntry> forOtherSpaceMember =
+                                              documentFileService.getCollaborators(nodePermission,
+                                                                                   new org.exoplatform.services.security.Identity("stranger",
+                                                                                                                                  List.of(new MembershipEntry("/spaces/otherspace",
+                                                                                                                                                              "member"))));
+
+    // myspace: read for everyone, and the three edit permissions for its managers
+    assertEquals(fullGrant, permissionTypesOf(forMember, "myspace"));
+    assertEquals(4, forMember.stream().filter(entry -> "myspace".equals(entry.getIdentity().getRemoteId())).count());
+    // /platform/users: read for everyone, and one edit permission for its managers
+    assertEquals(Set.of("read", "add_node"), permissionTypesOf(forMember, "/platform/users"));
+    // otherspace: the four entries of a full grant, all left out of the member of another space, all kept for its own
+    assertTrue(permissionTypesOf(forMember, "otherspace").isEmpty());
+    assertEquals(fullGrant, permissionTypesOf(forOtherSpaceMember, "otherspace"));
+    assertEquals(4, forOtherSpaceMember.size());
+  }
+
+  /**
+   * The space is a member of the caller's own access through its group: a
+   * space unknown to the space service, or with no group, is none.
+   */
+  @Test
+  public void testGetCollaboratorsLeavesOutASpaceThatHasNoGroup() {
+    Identity ghostSpace = new Identity(SpaceIdentityProvider.NAME, "ghost");
+    Identity groupLessSpace = new Identity(SpaceIdentityProvider.NAME, "groupless");
+    Space groupLess = new Space();
+    groupLess.setPrettyName("groupless");
+    when(spaceService.getSpaceByPrettyName("groupless")).thenReturn(groupLess);
+    NodePermission nodePermission = new NodePermission(true,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       List.of(new PermissionEntry(ghostSpace, "read", PermissionRole.ALL.name()),
+                                                               new PermissionEntry(groupLessSpace, "read", PermissionRole.ALL.name())),
+                                                       null,
+                                                       null,
+                                                       null);
+    org.exoplatform.services.security.Identity caller =
+                                                      new org.exoplatform.services.security.Identity("reader",
+                                                                                                     List.of(new MembershipEntry("/spaces/ghost",
+                                                                                                                                 "member"),
+                                                                                                             new MembershipEntry("/spaces/groupless",
+                                                                                                                                 "member")));
+
+    assertTrue(documentFileService.getCollaborators(nodePermission, caller).isEmpty());
+  }
+
+  /**
+   * Only a user, a space and a group can be the caller's own access: an
+   * identity of any other provider is left out, even when its remote id is the
+   * caller's user id.
+   */
+  @Test
+  public void testGetCollaboratorsLeavesOutAnIdentityOfAnotherProvider() {
+    PermissionEntry ownEntry = new PermissionEntry(userIdentity("50", "reader"), "read", PermissionRole.ALL.name());
+    PermissionEntry unknownProviderEntry =
+                                         new PermissionEntry(new Identity("unknown", "reader"), "read", PermissionRole.ALL.name());
+    NodePermission nodePermission = new NodePermission(true,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       List.of(unknownProviderEntry, ownEntry),
+                                                       null,
+                                                       null,
+                                                       null);
+
+    List<PermissionEntry> result = documentFileService.getCollaborators(nodePermission, readerAclIdentity());
+
+    assertEquals(List.of(ownEntry), result);
+  }
+
+  /**
+   * An entry with no identity names nobody: it is left out, with no failure,
+   * and does not hide the entries of the caller's own access.
+   */
+  @Test
+  public void testGetCollaboratorsLeavesOutAnEntryWithoutIdentity() {
+    PermissionEntry ownEntry = new PermissionEntry(userIdentity("50", "reader"), "read", PermissionRole.ALL.name());
+    PermissionEntry withoutIdentity = new PermissionEntry(null, "read", PermissionRole.ALL.name());
+    NodePermission nodePermission = new NodePermission(true,
+                                                       false,
+                                                       false,
+                                                       false,
+                                                       List.of(withoutIdentity, ownEntry),
+                                                       null,
+                                                       null,
+                                                       null);
+
+    List<PermissionEntry> result = documentFileService.getCollaborators(nodePermission, readerAclIdentity());
+
+    assertEquals(List.of(ownEntry), result);
+  }
+
+  /**
+   * The node's access is the caller's own: it still holds every entry once the
+   * view is read, and the view is a list of its own.
+   */
+  @Test
+  public void testGetCollaboratorsLeavesTheNodePermissionUnchanged() {
+    for (boolean canEdit : new boolean[] { true, false }) {
+      NodePermission nodePermission = nodeSharedWithSeveralIdentities(canEdit);
+      List<PermissionEntry> permissions = nodePermission.getPermissions();
+      List<PermissionEntry> before = new ArrayList<>(permissions);
+
+      List<PermissionEntry> result = documentFileService.getCollaborators(nodePermission, readerAclIdentity());
+      result.clear();
+
+      assertSame(permissions, nodePermission.getPermissions());
+      assertEquals(before, permissions);
+      assertEquals(canEdit, nodePermission.isCanEdit());
+    }
+  }
+
+  /**
+   * A node of a space's drive shared with other users, spaces and groups, the
+   * reader, the space {@code myspace} (read for its members, edit for its
+   * managers) and the group {@code /platform/users} being the reader's own
+   * access.
+   */
+  private NodePermission nodeSharedWithSeveralIdentities(boolean canEdit) {
+    Identity raul = userIdentity("43", "raul");
+    Identity reader = userIdentity("50", "reader");
+    Identity mySpace = spaceIdentity("60", "myspace", "/spaces/myspace");
+    Identity otherSpace = spaceIdentity("61", "otherspace", "/spaces/otherspace");
+    Identity myGroup = groupIdentity("/platform/users");
+    Identity otherGroup = groupIdentity("/organization/finance");
+
+    List<PermissionEntry> entries = new ArrayList<>();
+    addFullGrant(entries, raul);
+    addFullGrant(entries, otherSpace);
+    addFullGrant(entries, otherGroup);
+    entries.add(new PermissionEntry(reader, "read", PermissionRole.ALL.name()));
+    entries.add(new PermissionEntry(mySpace, "read", PermissionRole.ALL.name()));
+    for (String permissionType : List.of("add_node", "set_property", "remove")) {
+      entries.add(new PermissionEntry(mySpace, permissionType, PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name()));
+    }
+    entries.add(new PermissionEntry(myGroup, "read", PermissionRole.ALL.name()));
+    entries.add(new PermissionEntry(myGroup, "add_node", PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name()));
+    return new NodePermission(true, canEdit, canEdit, false, entries, null, null, null);
+  }
+
+  private void addFullGrant(List<PermissionEntry> entries, Identity identity) {
+    for (String permissionType : List.of("read", "add_node", "set_property", "remove")) {
+      entries.add(new PermissionEntry(identity, permissionType, PermissionRole.ALL.name()));
+    }
+  }
+
+  private org.exoplatform.services.security.Identity readerAclIdentity() {
+    return new org.exoplatform.services.security.Identity("reader",
+                                                          List.of(new MembershipEntry("/spaces/myspace", "member"),
+                                                                  new MembershipEntry("/platform/users", "member")));
+  }
+
+  private Identity userIdentity(String id, String userName) {
+    Identity identity = new Identity(OrganizationIdentityProvider.NAME, userName);
+    identity.setId(id);
+    return identity;
+  }
+
+  private Identity spaceIdentity(String id, String prettyName, String groupId) {
+    Identity identity = new Identity(SpaceIdentityProvider.NAME, prettyName);
+    identity.setId(id);
+    Space space = new Space();
+    space.setPrettyName(prettyName);
+    space.setGroupId(groupId);
+    when(spaceService.getSpaceByPrettyName(prettyName)).thenReturn(space);
+    return identity;
+  }
+
+  private Identity groupIdentity(String groupId) {
+    Identity identity = new Identity("group", groupId);
+    identity.setId("group:" + groupId);
+    return identity;
+  }
+
+  private Set<String> remoteIds(List<PermissionEntry> entries) {
+    Set<String> remoteIds = new HashSet<>();
+    entries.forEach(entry -> remoteIds.add(entry.getIdentity().getRemoteId()));
+    return remoteIds;
+  }
+
+  private Set<String> permissionTypesOf(List<PermissionEntry> entries, String remoteId) {
+    Set<String> permissionTypes = new HashSet<>();
+    entries.stream()
+           .filter(entry -> remoteId.equals(entry.getIdentity().getRemoteId()))
+           .forEach(entry -> permissionTypes.add(entry.getPermission()));
+    return permissionTypes;
+  }
+
+  private List<PermissionEntry> entriesOf(NodePermission nodePermission, String... remoteIds) {
+    Set<String> wanted = Set.of(remoteIds);
+    return nodePermission.getPermissions()
+                         .stream()
+                         .filter(entry -> wanted.contains(entry.getIdentity().getRemoteId()))
+                         .toList();
   }
 
 }

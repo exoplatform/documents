@@ -25,6 +25,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
@@ -89,6 +90,9 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   private static final String   RENAME_FILE_EVENT = "rename_file_event";
 
   private static final String   VIDEO_THUMBNAIL_TYPE = "videoThumbnail";
+
+  /** The provider id of the identities of a group of the organization. */
+  private static final String   GROUP_PROVIDER_ID    = "group";
 
   /** The one preview size the documents clients display, width and height. */
   private static final int      PREVIEW_SIZE         = 250;
@@ -594,6 +598,22 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     return documentFileStorage.canAccess(documentID, aclIdentity);
   }
 
+  @Override
+  public List<PermissionEntry> getCollaborators(NodePermission nodePermission,
+                                                org.exoplatform.services.security.Identity aclIdentity) {
+    if (nodePermission == null || nodePermission.getPermissions() == null) {
+      return new ArrayList<>();
+    } else if (nodePermission.isCanEdit()) {
+      return new ArrayList<>(nodePermission.getPermissions());
+    } else if (aclIdentity == null) {
+      return new ArrayList<>();
+    }
+    return nodePermission.getPermissions()
+                         .stream()
+                         .filter(permissionEntry -> isCallerAccess(permissionEntry.getIdentity(), aclIdentity))
+                         .collect(Collectors.toCollection(ArrayList::new));
+  }
+
   private org.exoplatform.services.security.Identity getAclUserIdentity(long userIdentityId) throws IllegalAccessException{
     Identity userIdentity = identityManager.getIdentity(userIdentityId);
     if (userIdentity == null) {
@@ -629,6 +649,30 @@ public class DocumentFileServiceImpl implements DocumentFileService {
       return new org.exoplatform.services.security.Identity(IdentityConstants.ANONIM);
     }
     return getAclUserIdentity(username);
+  }
+
+  /**
+   * Whether an access entry names the caller's own access: the caller, a space
+   * the caller is a member of or a group the caller is a member of, whatever
+   * the membership type. Only the identity decides, never the entry's
+   * permission type, so every entry of an identity gets the same answer.
+   *
+   * @param identity the identity of the access entry
+   * @param aclIdentity the caller's security identity
+   * @return true when the identity is the caller or one the caller belongs to
+   */
+  private boolean isCallerAccess(Identity identity, org.exoplatform.services.security.Identity aclIdentity) {
+    if (identity == null) {
+      return false;
+    } else if (identity.isUser()) {
+      return StringUtils.isNotBlank(aclIdentity.getUserId()) && StringUtils.equals(identity.getRemoteId(), aclIdentity.getUserId());
+    } else if (identity.isSpace()) {
+      Space space = spaceService.getSpaceByPrettyName(identity.getRemoteId());
+      return space != null && StringUtils.isNotBlank(space.getGroupId()) && aclIdentity.isMemberOf(space.getGroupId());
+    } else if (GROUP_PROVIDER_ID.equals(identity.getProviderId())) {
+      return StringUtils.isNotBlank(identity.getRemoteId()) && aclIdentity.isMemberOf(identity.getRemoteId());
+    }
+    return false;
   }
 
   @Override

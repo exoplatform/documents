@@ -34,6 +34,11 @@ public class NodePermission {
 
   private boolean isPublic;
 
+  /**
+   * Every entry of the node's access, for the service's own readers. What a
+   * caller may be shown of it is
+   * {@link org.exoplatform.documents.service.DocumentFileService#getCollaborators(NodePermission, org.exoplatform.services.security.Identity)}.
+   */
   private List<PermissionEntry> permissions;
 
   private Map<Long,String> toShare;

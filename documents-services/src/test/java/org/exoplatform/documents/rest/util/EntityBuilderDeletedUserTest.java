@@ -219,6 +219,8 @@ public class EntityBuilderDeletedUserTest {
                                    null,
                                    null,
                                    null));
+    // the caller can edit the document: the service gives them every entry
+    when(documentFileService.getCollaborators(any(), any())).thenAnswer(invocation -> ((NodePermission) invocation.getArgument(0)).getPermissions());
 
     AbstractNodeEntity entity = toEntity(file);
 
