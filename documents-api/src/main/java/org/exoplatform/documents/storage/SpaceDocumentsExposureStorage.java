@@ -52,7 +52,8 @@ public interface SpaceDocumentsExposureStorage {
    * Lists the documents and folders of the space, in its drive or trashed or
    * quarantined from it, whose own access list holds at least one entry
    * outside the space, or, in the trash, which keep such an access for their
-   * restore. A folder's children that inherit its access list are
+   * restore, or such an entry they inherited, which they take as their own
+   * list when restored to the root of their drive. A folder's children that inherit its access list are
    * not listed; shortcuts are not listed. An entry's place is decided by
    * {@link org.exoplatform.documents.util.SpaceAccessClassifier}, with the
    * identities of the access list of the space's drive root.
@@ -62,7 +63,8 @@ public interface SpaceDocumentsExposureStorage {
    *          source the caller's decision reads
    * @param everyoneIgnored identifiers of documents whose own everyone entry
    *          is not counted, the others of their access list still being:
-   *          those the caller is about to take it off
+   *          those the caller is about to take it off, with the everyone entry
+   *          the documents of the trash deleted from below them inherited
    * @return the documents shared outside the space, in no particular order
    * @throws IllegalStateException when the documents cannot be read
    */
@@ -71,9 +73,10 @@ public interface SpaceDocumentsExposureStorage {
   /**
    * Reads a document again through a fresh system session before its public
    * link is removed and, when asked, takes the everyone entry off its own
-   * access list through its permission API, and off the access a trashed
-   * document keeps for its restore; a document with neither has none to take
-   * off.
+   * access list through its permission API, off the access a trashed document
+   * keeps for its restore, and off the entries the items of the trash deleted
+   * from below it inherited and keep for a restore to the root of their drive;
+   * a document with none of them has none to take off.
    *
    * @param space the space the document must still belong to
    * @param documentId the document's identifier

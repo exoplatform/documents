@@ -74,12 +74,14 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
                                                               "SELECT * FROM nt:base WHERE jcr:path LIKE '%s/%%' AND jcr:mixinTypes = 'exo:privilegeable'";
 
   /**
-   * The nodes under the trash home that carry their own access list or keep
-   * access for their restore, formatted with the trash home's path
+   * The nodes under the trash home that carry their own access list, keep
+   * access for their restore, or keep the entries they inherited for a restore
+   * to the root of their drive, formatted with the trash home's path
    */
   public static final String         TRASH_ACCESS_QUERY        =
                                                               "SELECT * FROM nt:base WHERE jcr:path LIKE '%s/%%' AND (jcr:mixinTypes = 'exo:privilegeable' OR jcr:mixinTypes = '"
-                                                                  + TrashService.EXO_RESTORE_ACCESS + "')";
+                                                                  + TrashService.EXO_RESTORE_ACCESS + "' OR " + NodeTypeConstants.RECYCLE_BIN_PERMISSIONS
+                                                                  + " IS NOT NULL)";
 
   /** The root of the documents the DLP quarantines */
   public static final String         QUARANTINE_ROOT           = TrashStorage.QUARANTINE_ROOT;
@@ -139,12 +141,14 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
       }
       SpaceAccessClassifier classifier = new SpaceAccessClassifier(space.getGroupId(), isMember, driveRootIdentities);
 
+      Set<String> linkedPaths = getStoredPaths(session, space, everyoneIgnored);
       List<ExposedDocument> documents = new ArrayList<>();
       addSharedOutsideDocuments(session,
                                 String.format(ACCESS_LISTS_QUERY, driveRootPath),
                                 null,
                                 classifier,
                                 everyoneIgnored,
+                                linkedPaths,
                                 documents);
       Node trashHome = trashStorage.getTrashHomeNode();
       if (trashHome != null) {
@@ -153,6 +157,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
                                   space,
                                   classifier,
                                   everyoneIgnored,
+                                  linkedPaths,
                                   documents);
       }
       addSharedOutsideDocuments(session,
@@ -160,6 +165,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
                                 space,
                                 classifier,
                                 everyoneIgnored,
+                                linkedPaths,
                                 documents);
       return documents;
     } catch (RepositoryException e) {
@@ -180,6 +186,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
       }
       if (removeEveryone) {
         removeEveryoneAccess(node);
+        removeEveryoneFromEntriesKeptBelow(session, space, getStoredPath(node));
       }
       return toExposedDocument(node, documentId);
     } catch (RepositoryException e) {
@@ -204,12 +211,16 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
    *          space's documents
    * @param everyoneIgnored the documents whose own everyone entry is not
    *          counted
+   * @param linkedPaths the paths those documents are stored at, below which
+   *          the everyone entry a document of the trash inherited is not
+   *          counted
    */
   private void addSharedOutsideDocuments(Session session,
                                          String statement,
                                          Space belongingSpace,
                                          SpaceAccessClassifier classifier,
                                          Set<String> everyoneIgnored,
+                                         Set<String> linkedPaths,
                                          List<ExposedDocument> documents) throws RepositoryException {
     Query query = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL);
     NodeIterator nodes = query.execute().getNodes();
@@ -228,10 +239,127 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
       if (everyoneIgnored.contains(documentId)) {
         identities = identities.stream().filter(identity -> !IdentityConstants.ANY.equals(identity)).toList();
       }
+      if (trashStorage.isInTrash(node)) {
+        // What it inherited is its own list once restored to its drive's root
+        Set<String> inherited = getEntriesKeptForRestore(node).keySet();
+        if (isBelowAny(getRestoreFolder(node), linkedPaths)) {
+          inherited.remove(IdentityConstants.ANY);
+        }
+        identities = new HashSet<>(identities);
+        identities.addAll(inherited);
+      }
       if (classifier.hasOutsideEntry(identities)) {
         documents.add(toExposedDocument(node, documentId));
       }
     }
+  }
+
+  /**
+   * Takes the everyone entry off the entries the items of the trash taken from
+   * below a path keep for a restore to the root of their drive: what they
+   * inherited from the folders they were deleted from, which a document whose
+   * public link is removed loses with its own entry. Each item is written in a
+   * save of its own.
+   *
+   * @param storedPath the path a document is stored at, in its drive or, in
+   *          the trash, where it is restored to
+   */
+  private void removeEveryoneFromEntriesKeptBelow(Session session, Space space, String storedPath) throws RepositoryException {
+    Node trashHome = trashStorage.getTrashHomeNode();
+    if (trashHome == null || storedPath == null) {
+      return;
+    }
+    String statement = TrashStorageImpl.getRestorePathStatement(trashHome.getPath(), storedPath + "/");
+    NodeIterator nodes = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL).execute().getNodes();
+    List<Node> items = new ArrayList<>();
+    while (nodes.hasNext()) {
+      items.add(nodes.nextNode());
+    }
+    for (Node item : items) {
+      if (!item.hasProperty(NodeTypeConstants.RECYCLE_BIN_PERMISSIONS) || !isBelowAny(getRestoreFolder(item), Set.of(storedPath))
+          || !belongsToSpace(item, space)) {
+        continue;
+      }
+      List<String> entries = readValues(item, NodeTypeConstants.RECYCLE_BIN_PERMISSIONS);
+      List<String> kept = entries.stream().filter(entry -> !IdentityConstants.ANY.equals(getEntryIdentity(entry))).toList();
+      if (kept.size() < entries.size()) {
+        item.setProperty(NodeTypeConstants.RECYCLE_BIN_PERMISSIONS, kept.toArray(new String[0]));
+        item.save();
+      }
+    }
+  }
+
+  /**
+   * @return the entries a node of the trash keeps for a restore to the root of
+   *         its drive, by identity
+   */
+  private static Map<String, List<String>> getEntriesKeptForRestore(Node node) throws RepositoryException {
+    Map<String, List<String>> entries = new java.util.LinkedHashMap<>();
+    for (String entry : readValues(node, NodeTypeConstants.RECYCLE_BIN_PERMISSIONS)) {
+      String identity = getEntryIdentity(entry);
+      if (identity != null) {
+        entries.computeIfAbsent(identity, key -> new ArrayList<>()).add(entry.substring(identity.length() + 1));
+      }
+    }
+    return entries;
+  }
+
+  /** The identity of an entry the trash keeps, written "identity permission". */
+  private static String getEntryIdentity(String entry) {
+    int separator = entry.lastIndexOf(' ');
+    return separator > 0 ? entry.substring(0, separator) : null;
+  }
+
+  /** The folder a node of the trash was deleted from, null when it records none. */
+  private static String getRestoreFolder(Node node) throws RepositoryException {
+    if (!node.hasProperty(NodeTypeConstants.RESTORE_PATH)) {
+      return null;
+    }
+    String restorePath = node.getProperty(NodeTypeConstants.RESTORE_PATH).getString();
+    int slash = restorePath.lastIndexOf('/');
+    return slash <= 0 ? null : restorePath.substring(0, slash);
+  }
+
+  private static boolean isBelowAny(String path, Set<String> roots) {
+    return path != null && roots.stream().anyMatch(root -> path.equals(root) || path.startsWith(root + "/"));
+  }
+
+  /**
+   * @return the paths the documents of the space are stored at, those that
+   *         still exist
+   */
+  private Set<String> getStoredPaths(Session session, Space space, Set<String> documentIds) throws RepositoryException {
+    Set<String> paths = new HashSet<>();
+    for (String documentId : documentIds) {
+      Node node = getNode(session, documentId);
+      if (node != null && belongsToSpace(node, space)) {
+        paths.add(getStoredPath(node));
+      }
+    }
+    return paths;
+  }
+
+  /**
+   * The path a document is stored at: its own, or, in the trash, the path the
+   * item it was deleted with is restored to followed by its own path below
+   * that item. Null for a node of the trash that leads to none.
+   */
+  private String getStoredPath(Node node) throws RepositoryException {
+    String path = node.getPath();
+    if (!trashStorage.isInTrash(node)) {
+      return path;
+    }
+    String trashHome = trashStorage.getTrashHomePath();
+    Session session = node.getSession();
+    String storedPath = null;
+    for (String itemPath = path; itemPath.startsWith(trashHome + "/"); itemPath = itemPath.substring(0, itemPath.lastIndexOf('/'))) {
+      Node item = (Node) session.getItem(itemPath);
+      if (item.isNodeType(NodeTypeConstants.EXO_RESTORE_LOCATION) && !item.isNodeType(NodeTypeConstants.EXO_RECYCLE_BIN_FOLDER)
+          && item.hasProperty(NodeTypeConstants.RESTORE_PATH)) {
+        storedPath = item.getProperty(NodeTypeConstants.RESTORE_PATH).getString() + path.substring(itemPath.length());
+      }
+    }
+    return storedPath;
   }
 
   /**

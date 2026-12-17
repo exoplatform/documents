@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
@@ -341,6 +342,36 @@ class JCRSpaceDocumentsExposureStorageTest {
     assertEquals(List.of("everyone", "otherSpaceShare", "withoutList"), documents.stream().map(ExposedDocument::id).toList());
   }
 
+  /**
+   * A document of the trash with no list of its own keeps the entries it
+   * inherited, its own list once restored to its drive's root: they count, but
+   * the everyone entry it took from a document whose link the caller is about
+   * to remove, which loses it with its own. Mutants: the inherited entries not
+   * read; the everyone entry ignored below every path, or below none.
+   */
+  @Test
+  void sharedOutsideCountsTheEntriesATrashedDocumentInherited() throws Exception {
+    driveRoot("*:/spaces/team");
+    ExtendedNode linked = node("linked", DRIVE_ROOT + "/linked", "nt:folder", "owner");
+    when(guard.getDocumentSpace(linked)).thenReturn(space);
+    accessList(linked, "manager:/spaces/team");
+    trashHome();
+    ExtendedNode belowTheLink = trashed("belowTheLink");
+    inherited(belowTheLink, DRIVE_ROOT + "/linked/sub/a.pdf", "any read", "*:/spaces/team read");
+    ExtendedNode elsewhere = trashed("elsewhere");
+    inherited(elsewhere, DRIVE_ROOT + "/linked2/b.pdf", "any read");
+    ExtendedNode otherSpace = trashed("otherSpace");
+    inherited(otherSpace, DRIVE_ROOT + "/linked/c.pdf", "*:/spaces/other read");
+    ExtendedNode inside = trashed("inside");
+    inherited(inside, DRIVE_ROOT + "/d.pdf", "*:/spaces/team read");
+    queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.TRASH_ACCESS_QUERY, TRASH_HOME),
+                     List.of(belowTheLink, elsewhere, otherSpace, inside));
+
+    List<ExposedDocument> documents = storage.getSharedOutsideDocuments(space, Set.of("mary", "owner")::contains, Set.of("linked"));
+
+    assertEquals(List.of("elsewhere", "otherSpace"), documents.stream().map(ExposedDocument::id).toList());
+  }
+
   @Test
   void sharedOutsideFailsWhenTheDocumentsCannotBeRead() throws Exception {
     driveRoot("*:/spaces/team");
@@ -466,6 +497,36 @@ class JCRSpaceDocumentsExposureStorageTest {
     verify(document, never()).removePermission(anyString());
   }
 
+  /**
+   * The items of the trash deleted from below a document whose link is
+   * removed lose the everyone entry they inherited, which a restore to their
+   * drive's root would give them as their own; an item of a sibling folder
+   * sharing the name's start, one of another space, and the other entries are
+   * left. Mutants: no item read; the restore folder not compared again.
+   */
+  @Test
+  void linkRemovalTakesEveryoneOffTheEntriesTheItemsDeletedFromBelowTheDocumentInherited() throws Exception {
+    ExtendedNode document = node("doc", DRIVE_ROOT + "/linked", "nt:folder", "owner");
+    when(guard.getDocumentSpace(document)).thenReturn(space);
+    accessList(document, "owner", "any");
+    trashHome();
+    ExtendedNode below = trashed("below");
+    inherited(below, DRIVE_ROOT + "/linked/sub/a.pdf", "any read", "*:/spaces/team read");
+    ExtendedNode sibling = trashed("sibling");
+    inherited(sibling, DRIVE_ROOT + "/linked2/b.pdf", "any read");
+    ExtendedNode ofAnotherSpace = trashed("ofAnotherSpace");
+    inherited(ofAnotherSpace, DRIVE_ROOT + "/linked/c.pdf", "any read");
+    when(guard.getDocumentSpace(ofAnotherSpace)).thenReturn(otherSpace);
+    queryResults.put(TrashStorageImpl.getRestorePathStatement(TRASH_HOME, DRIVE_ROOT + "/linked/"), List.of(below, sibling, ofAnotherSpace));
+
+    assertNotNull(storage.prepareLinkRemoval(space, "doc", true));
+
+    verify(below).setProperty("exo:recycleBinPermissions", new String[] { "*:/spaces/team read" });
+    verify(below).save();
+    verify(sibling, never()).setProperty(eq("exo:recycleBinPermissions"), any(String[].class));
+    verify(ofAnotherSpace, never()).setProperty(eq("exo:recycleBinPermissions"), any(String[].class));
+  }
+
   @Test
   void linkRemovalWritesNothingOnATrashedDocumentThatKeepsNoEveryoneAccess() throws Exception {
     ExtendedNode document = trashed("doc");
@@ -559,6 +620,15 @@ class JCRSpaceDocumentsExposureStorageTest {
     when(guard.getDocumentSpace(document)).thenReturn(space);
     when(trashStorage.isInTrash(document)).thenReturn(true);
     return document;
+  }
+
+  /** The entries a trashed document inherited, and the path it is restored to */
+  private void inherited(Node node, String restorePath, String... entries) throws Exception {
+    values(node, "exo:recycleBinPermissions", List.of(entries));
+    Property path = mock(Property.class);
+    when(path.getString()).thenReturn(restorePath);
+    when(node.hasProperty("exo:restorePath")).thenReturn(true);
+    when(node.getProperty("exo:restorePath")).thenReturn(path);
   }
 
   private void keptForRestore(Node node, List<String> readers, List<String> spaceGroupIds) throws Exception {
