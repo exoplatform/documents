@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage.jcr;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,7 @@ import javax.jcr.NodeIterator;
 import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
+import javax.jcr.Value;
 import javax.jcr.query.Query;
 
 import org.apache.commons.lang3.StringUtils;
@@ -42,6 +44,7 @@ import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.util.SpaceAccessClassifier;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -70,6 +73,14 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
   public static final String         ACCESS_LISTS_QUERY        =
                                                               "SELECT * FROM nt:base WHERE jcr:path LIKE '%s/%%' AND jcr:mixinTypes = 'exo:privilegeable'";
 
+  /**
+   * The nodes under the trash home that carry their own access list or keep
+   * access for their restore, formatted with the trash home's path
+   */
+  public static final String         TRASH_ACCESS_QUERY        =
+                                                              "SELECT * FROM nt:base WHERE jcr:path LIKE '%s/%%' AND (jcr:mixinTypes = 'exo:privilegeable' OR jcr:mixinTypes = '"
+                                                                  + TrashService.EXO_RESTORE_ACCESS + "')";
+
   /** The root of the documents the DLP quarantines */
   public static final String         QUARANTINE_ROOT           = TrashStorage.QUARANTINE_ROOT;
 
@@ -81,12 +92,16 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
 
   private final TrashStorage         trashStorage;
 
+  private final TrashService         trashService;
+
   public JCRSpaceDocumentsExposureStorage(RepositoryService repositoryService,
                                           NodeHierarchyCreator nodeHierarchyCreator,
-                                          TrashStorage trashStorage) {
+                                          TrashStorage trashStorage,
+                                          TrashService trashService) {
     this.repositoryService = repositoryService;
     this.nodeHierarchyCreator = nodeHierarchyCreator;
     this.trashStorage = trashStorage;
+    this.trashService = trashService;
   }
 
   @Override
@@ -134,7 +149,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
       Node trashHome = trashStorage.getTrashHomeNode();
       if (trashHome != null) {
         addSharedOutsideDocuments(session,
-                                  String.format(ACCESS_LISTS_QUERY, trashHome.getPath()),
+                                  String.format(TRASH_ACCESS_QUERY, trashHome.getPath()),
                                   space,
                                   classifier,
                                   everyoneIgnored,
@@ -205,11 +220,11 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
         continue;
       }
       Map<String, List<String>> accessList = getDocumentSpaceGuard().getAccessList(node);
-      if (accessList == null) {
-        continue;
+      Collection<String> identities = new HashSet<>(accessList == null ? Set.of() : accessList.keySet());
+      if (trashStorage.isInTrash(node)) {
+        identities.addAll(getAccessKeptForRestore(node));
       }
       String documentId = ((ExtendedNode) node).getIdentifier();
-      Collection<String> identities = accessList.keySet();
       if (everyoneIgnored.contains(documentId)) {
         identities = identities.stream().filter(identity -> !IdentityConstants.ANY.equals(identity)).toList();
       }
@@ -220,19 +235,51 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
   }
 
   /**
+   * @return the identities a node of the trash gives read access to once it is
+   *         restored: the readers it keeps, and the members of the spaces it
+   *         keeps a share with
+   */
+  private static Set<String> getAccessKeptForRestore(Node node) throws RepositoryException {
+    if (!node.isNodeType(TrashService.EXO_RESTORE_ACCESS)) {
+      return Collections.emptySet();
+    }
+    Set<String> identities = new HashSet<>(readValues(node, TrashService.RESTORE_READERS));
+    readValues(node, TrashService.RESTORE_SPACES).forEach(groupId -> identities.add("*:" + groupId));
+    return identities;
+  }
+
+  private static List<String> readValues(Node node, String property) throws RepositoryException {
+    List<String> values = new ArrayList<>();
+    if (node.hasProperty(property)) {
+      for (Value value : node.getProperty(property).getValues()) {
+        values.add(value.getString());
+      }
+    }
+    return values;
+  }
+
+  /**
    * Takes the everyone access off the node's own access list, through its
-   * permission API; a node with no access list of its own has none to take
-   * off
+   * permission API, and off the access it keeps for its restore, which the
+   * restore would give back; a node with neither is left unwritten
    */
   private void removeEveryoneAccess(Node node) throws RepositoryException {
     Map<String, List<String>> accessList = getDocumentSpaceGuard().getAccessList(node);
-    if (accessList == null || !accessList.containsKey(IdentityConstants.ANY)) {
+    boolean listed = accessList != null && accessList.containsKey(IdentityConstants.ANY);
+    boolean kept = node.isNodeType(TrashService.EXO_RESTORE_ACCESS)
+        && readValues(node, TrashService.RESTORE_READERS).contains(IdentityConstants.ANY);
+    if (!listed && !kept) {
       return;
     }
     if (!node.isCheckedOut()) {
       node.checkout();
     }
-    ((ExtendedNode) node).removePermission(IdentityConstants.ANY);
+    if (listed) {
+      ((ExtendedNode) node).removePermission(IdentityConstants.ANY);
+    }
+    if (kept) {
+      trashService.dropReadAccess(node, IdentityConstants.ANY);
+    }
     node.save();
   }
 
