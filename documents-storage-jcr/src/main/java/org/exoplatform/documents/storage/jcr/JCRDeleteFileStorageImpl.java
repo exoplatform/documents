@@ -313,7 +313,7 @@ public class JCRDeleteFileStorageImpl implements JCRDeleteFileStorage, Startable
       if (!restoreWorkspace.equals(userSession.getWorkspace().getName())) {
         throw new IllegalAccessException("Document " + trashNodeId + " returns to another workspace: " + restoreWorkspace);
       }
-      userSession.checkPermission(restoreFolderPath, PermissionType.ADD_NODE);
+      userSession.checkPermission(restoreFolderPath, JCRDocumentsUtil.ADD_PERMISSIONS);
     } catch (AccessControlException e) {
       throw new IllegalAccessException("User " + aclIdentity.getUserId() + " may not restore document " + trashNodeId
           + " to its folder");

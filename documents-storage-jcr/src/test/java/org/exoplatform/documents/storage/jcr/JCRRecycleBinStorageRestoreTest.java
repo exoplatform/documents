@@ -211,7 +211,7 @@ class JCRRecycleBinStorageRestoreTest {
     assertEquals(7L, restored.getOwnerId());
     assertEquals(5, restored.getSize());
     // The folder was asked to the caller's own session, logged out afterwards.
-    assertEquals(List.of("mary " + JOHN_FOLDER + " add_node"), jcr.getPermissionChecks());
+    assertEquals(List.of("mary " + JOHN_FOLDER + " add_node,set_property"), jcr.getPermissionChecks());
     assertEquals(1, jcr.getLogouts());
     verify(systemProvider).close();
   }
@@ -360,7 +360,7 @@ class JCRRecycleBinStorageRestoreTest {
     assertNotNull(restored);
     assertEquals(Set.of("exo:privilegeable"), restored.getMixins());
     assertEquals(List.of("*:/spaces/sales read", "manager:/spaces/sales read", "manager:/spaces/sales add_node"), permissions(restored));
-    assertEquals(List.of("mary " + SALES_ROOT + "/Reports add_node", "mary " + SALES_ROOT + " add_node"), jcr.getPermissionChecks());
+    assertEquals(List.of("mary " + SALES_ROOT + "/Reports add_node,set_property", "mary " + SALES_ROOT + " add_node,set_property"), jcr.getPermissionChecks());
     assertEquals(2, jcr.getLogouts());
     assertEquals(1, jcr.getSaves());
   }
@@ -389,7 +389,7 @@ class JCRRecycleBinStorageRestoreTest {
     assertTargetForbidden(ID_1, MARY);
 
     assertNotNull(jcr.at(SALES_BIN + "/a.txt"));
-    assertEquals(List.of("mary " + SALES_ROOT + "/Reports add_node"), jcr.getPermissionChecks());
+    assertEquals(List.of("mary " + SALES_ROOT + "/Reports add_node,set_property"), jcr.getPermissionChecks());
     // The same item whose folder is gone goes to the root: nothing refused it.
     jcr.at(SALES_ROOT).getChildren().clear();
     jcr.commit();
@@ -580,7 +580,7 @@ class JCRRecycleBinStorageRestoreTest {
     assertSame(jcr.find(ofAnother.getId()), jcr.at(SALES_BIN + "/other"));
     assertSame(jcr.find(ofAnotherWorkspace.getId()), jcr.at(SALES_BIN + "/elsewhere"));
     assertEquals(1, jcr.getSaves());
-    assertEquals(List.of("mary " + JOHN_FOLDER + " add_node"), jcr.getPermissionChecks());
+    assertEquals(List.of("mary " + JOHN_FOLDER + " add_node,set_property"), jcr.getPermissionChecks());
   }
 
   @Test
@@ -704,7 +704,7 @@ class JCRRecycleBinStorageRestoreTest {
     assertEquals(Set.of("mix:referenceable"), archive.at("/Library/a.txt").getMixins());
     assertEquals("B(1).txt", archive.at("/Library/b(1).txt").get("exo:title"));
     assertNotNull(jcr.at("/Trash/c.txt"));
-    assertEquals(List.of("mary /Library add_node", "mary /Library add_node"), archive.getPermissionChecks());
+    assertEquals(List.of("mary /Library add_node,set_property", "mary /Library add_node,set_property"), archive.getPermissionChecks());
     assertTrue(jcr.getPermissionChecks().isEmpty());
 
     binItem("/Trash/d.txt", ID_1, null, "/Library/d.txt", null).set("exo:restoreWorkspace", "archive");
