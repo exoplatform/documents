@@ -63,8 +63,10 @@ public interface SpaceDocumentsExposureStorage {
    *          source the caller's decision reads
    * @param everyoneIgnored identifiers of documents whose own everyone entry
    *          is not counted, the others of their access list still being:
-   *          those the caller is about to take it off, with the everyone entry
-   *          the documents of the trash deleted from below them inherited
+   *          those the caller is about to take it off. Nor is the everyone
+   *          entry a document of the trash inherited from one of them that
+   *          holds it on its own list or keeps it for its restore, as
+   *          {@link #prepareLinkRemoval} takes it off
    * @return the documents shared outside the space, in no particular order
    * @throws IllegalStateException when the documents cannot be read
    */
@@ -73,10 +75,19 @@ public interface SpaceDocumentsExposureStorage {
   /**
    * Reads a document again through a fresh system session before its public
    * link is removed and, when asked, takes the everyone entry off its own
-   * access list through its permission API, off the access a trashed document
-   * keeps for its restore, and off the entries the items of the trash deleted
-   * from below it inherited and keep for a restore to the root of their drive;
-   * a document with none of them has none to take off.
+   * access list through its permission API, and off the access a trashed
+   * document keeps for its restore; a document with neither has none to take
+   * off. When the link of a folder is removed, the folder loses its own
+   * everyone access, and so do the documents inside that inherit it; a
+   * document that inherits everyone's access from a folder keeps it through
+   * that folder (D-29). So, once an everyone entry was taken off the
+   * document, it is also taken off the entries the items of the trash deleted
+   * from below it keep for a restore to the root of their drive, when they
+   * inherited it from the document: when no folder between the document and
+   * the folder an item was deleted from, that folder included, carries a list
+   * of its own, whether it is in the drive or in the trash. A document with
+   * no everyone entry to take off inherits everyone's access from a folder
+   * that keeps it, and the items deleted from below it keep theirs.
    *
    * @param space the space the document must still belong to
    * @param documentId the document's identifier

@@ -20,6 +20,7 @@ package org.exoplatform.documents.storage.jcr;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -141,14 +142,14 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
       }
       SpaceAccessClassifier classifier = new SpaceAccessClassifier(space.getGroupId(), isMember, driveRootIdentities);
 
-      Set<String> linkedPaths = getStoredPaths(session, space, everyoneIgnored);
+      Map<String, Node> linkedDocuments = getDocumentsHoldingEveryone(session, space, everyoneIgnored);
       List<ExposedDocument> documents = new ArrayList<>();
       addSharedOutsideDocuments(session,
                                 String.format(ACCESS_LISTS_QUERY, driveRootPath),
                                 null,
                                 classifier,
                                 everyoneIgnored,
-                                linkedPaths,
+                                linkedDocuments,
                                 documents);
       Node trashHome = trashStorage.getTrashHomeNode();
       if (trashHome != null) {
@@ -157,7 +158,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
                                   space,
                                   classifier,
                                   everyoneIgnored,
-                                  linkedPaths,
+                                  linkedDocuments,
                                   documents);
       }
       addSharedOutsideDocuments(session,
@@ -165,7 +166,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
                                 space,
                                 classifier,
                                 everyoneIgnored,
-                                linkedPaths,
+                                linkedDocuments,
                                 documents);
       return documents;
     } catch (RepositoryException e) {
@@ -184,9 +185,10 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
       if (node == null || !belongsToSpace(node, space)) {
         return null;
       }
-      if (removeEveryone) {
-        removeEveryoneAccess(node);
-        removeEveryoneFromEntriesKeptBelow(session, space, getStoredPath(node));
+      // With no everyone entry of its own, it inherits everyone's access from
+      // a folder that keeps it, and so do the items deleted from below it
+      if (removeEveryone && removeEveryoneAccess(node)) {
+        removeEveryoneFromEntriesKeptBelow(session, space, node);
       }
       return toExposedDocument(node, documentId);
     } catch (RepositoryException e) {
@@ -211,19 +213,22 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
    *          space's documents
    * @param everyoneIgnored the documents whose own everyone entry is not
    *          counted
-   * @param linkedPaths the paths those documents are stored at, below which
-   *          the everyone entry a document of the trash inherited is not
-   *          counted
+   * @param linkedDocuments those of them that hold the everyone entry on their
+   *          own list or keep it for their restore, by the path each one is
+   *          stored at: the everyone entry a document of the trash inherited
+   *          from one of them is not counted (D-29), when no folder between
+   *          the two carries a list of its own
    */
   private void addSharedOutsideDocuments(Session session,
                                          String statement,
                                          Space belongingSpace,
                                          SpaceAccessClassifier classifier,
                                          Set<String> everyoneIgnored,
-                                         Set<String> linkedPaths,
+                                         Map<String, Node> linkedDocuments,
                                          List<ExposedDocument> documents) throws RepositoryException {
     Query query = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL);
     NodeIterator nodes = query.execute().getNodes();
+    Map<String, Map<String, List<String>>> itemsDeletedBelow = new HashMap<>();
     while (nodes.hasNext()) {
       Node node = nodes.nextNode();
       if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)
@@ -242,7 +247,8 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
       if (trashStorage.isInTrash(node)) {
         // What it inherited is its own list once restored to its drive's root
         Set<String> inherited = getEntriesKeptForRestore(node).keySet();
-        if (isBelowAny(getRestoreFolder(node), linkedPaths)) {
+        if (inherited.contains(IdentityConstants.ANY)
+            && inheritsFromAny(session, getRestoreFolder(node), linkedDocuments, itemsDeletedBelow)) {
           inherited.remove(IdentityConstants.ANY);
         }
         identities = new HashSet<>(identities);
@@ -256,37 +262,170 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
 
   /**
    * Takes the everyone entry off the entries the items of the trash taken from
-   * below a path keep for a restore to the root of their drive: what they
-   * inherited from the folders they were deleted from, which a document whose
-   * public link is removed loses with its own entry. Each item is written in a
-   * save of its own.
+   * below a document keep for a restore to the root of their drive, when they
+   * inherited it from that document, which has just lost its own (D-29): a
+   * document that inherits everyone from a folder keeps it through that
+   * folder, so an item is left as it is when a folder between the document
+   * and the folder it was deleted from, that folder included, carries a list
+   * of its own. Each item is written in a save of its own.
    *
-   * @param storedPath the path a document is stored at, in its drive or, in
-   *          the trash, where it is restored to
+   * @param linked a document whose own everyone entry, or the one it keeps for
+   *          its restore, has just been taken off
    */
-  private void removeEveryoneFromEntriesKeptBelow(Session session, Space space, String storedPath) throws RepositoryException {
+  private void removeEveryoneFromEntriesKeptBelow(Session session, Space space, Node linked) throws RepositoryException {
     Node trashHome = trashStorage.getTrashHomeNode();
+    String storedPath = getStoredPath(linked);
     if (trashHome == null || storedPath == null) {
       return;
     }
-    String statement = TrashStorageImpl.getRestorePathStatement(trashHome.getPath(), storedPath + "/");
-    NodeIterator nodes = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL).execute().getNodes();
-    List<Node> items = new ArrayList<>();
-    while (nodes.hasNext()) {
-      items.add(nodes.nextNode());
-    }
+    List<Node> items = getItemsDeletedBelow(session, trashHome.getPath(), storedPath);
+    Map<String, List<String>> itemsByRestorePath = getItemPathsByRestorePath(trashHome.getPath(), items);
     for (Node item : items) {
-      if (!item.hasProperty(NodeTypeConstants.RECYCLE_BIN_PERMISSIONS) || !isBelowAny(getRestoreFolder(item), Set.of(storedPath))
+      String restoreFolder = getRestoreFolder(item);
+      if (!item.hasProperty(NodeTypeConstants.RECYCLE_BIN_PERMISSIONS) || !isBelowAny(restoreFolder, Set.of(storedPath))
           || !belongsToSpace(item, space)) {
         continue;
       }
       List<String> entries = readValues(item, NodeTypeConstants.RECYCLE_BIN_PERMISSIONS);
       List<String> kept = entries.stream().filter(entry -> !IdentityConstants.ANY.equals(getEntryIdentity(entry))).toList();
-      if (kept.size() < entries.size()) {
+      if (kept.size() < entries.size() && inheritsFrom(session, linked, storedPath, restoreFolder, itemsByRestorePath)) {
         item.setProperty(NodeTypeConstants.RECYCLE_BIN_PERMISSIONS, kept.toArray(new String[0]));
         item.save();
       }
     }
+  }
+
+  /**
+   * Whether an item of the trash deleted from a folder inherited its entries
+   * from one of the documents given, stored at or above that folder: there is
+   * one with no folder between the two that carries a list of its own.
+   *
+   * @param itemsDeletedBelow the items of the trash deleted from below each
+   *          document, by the path they are restored to, read once for each
+   *          document
+   */
+  private boolean inheritsFromAny(Session session,
+                                  String restoreFolder,
+                                  Map<String, Node> linkedDocuments,
+                                  Map<String, Map<String, List<String>>> itemsDeletedBelow) throws RepositoryException {
+    String trashHomePath = trashStorage.getTrashHomePath();
+    for (Map.Entry<String, Node> linked : linkedDocuments.entrySet()) {
+      String linkedPath = linked.getKey();
+      if (!isBelowAny(restoreFolder, Set.of(linkedPath))) {
+        continue;
+      }
+      Map<String, List<String>> itemsByRestorePath = itemsDeletedBelow.get(linkedPath);
+      if (itemsByRestorePath == null) {
+        itemsByRestorePath = trashHomePath == null ? Map.of()
+                                                   : getItemPathsByRestorePath(trashHomePath,
+                                                                               getItemsDeletedBelow(session, trashHomePath, linkedPath));
+        itemsDeletedBelow.put(linkedPath, itemsByRestorePath);
+      }
+      if (inheritsFrom(session, linked.getValue(), linkedPath, restoreFolder, itemsByRestorePath)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether what an item of the trash inherited when it was deleted from a
+   * folder at or below a document came from that document: no folder strictly
+   * between the document's stored path and the item's folder, the item's
+   * folder included, carries a list of its own, from which the item would
+   * have inherited instead. A folder found nowhere, removed for good, is no
+   * list of its own.
+   *
+   * @param linked the document
+   * @param linkedPath the path the document is stored at
+   * @param restoreFolder the folder the item was deleted from
+   * @param itemsByRestorePath the items of the trash deleted from below the
+   *          document, by the path they are restored to
+   */
+  private boolean inheritsFrom(Session session,
+                               Node linked,
+                               String linkedPath,
+                               String restoreFolder,
+                               Map<String, List<String>> itemsByRestorePath) throws RepositoryException {
+    for (String folderPath = restoreFolder; folderPath.startsWith(linkedPath + "/"); folderPath = getParentPath(folderPath)) {
+      Node folder = findFolder(session, linked, linkedPath, folderPath, itemsByRestorePath);
+      if (folder != null && folder.isNodeType(NodeTypeConstants.EXO_PRIVILEGEABLE)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * A folder by the path it is stored at below a document: live at that path
+   * in the workspace; else in the trash, below the document when it was
+   * deleted with it, or as an item deleted from below the document, or below
+   * one, that is restored to that path or to one of its folders below the
+   * document.
+   *
+   * @return the folder, null when it is found nowhere
+   */
+  private static Node findFolder(Session session,
+                                 Node linked,
+                                 String linkedPath,
+                                 String folderPath,
+                                 Map<String, List<String>> itemsByRestorePath) throws RepositoryException {
+    Node folder = getNodeAt(session, folderPath);
+    if (folder == null && !linked.getPath().equals(linkedPath)) {
+      folder = getNodeAt(session, linked.getPath() + folderPath.substring(linkedPath.length()));
+    }
+    for (String restorePath = folderPath;
+         folder == null && restorePath.startsWith(linkedPath + "/");
+         restorePath = getParentPath(restorePath)) {
+      for (String itemPath : itemsByRestorePath.getOrDefault(restorePath, List.of())) {
+        folder = getNodeAt(session, itemPath + folderPath.substring(restorePath.length()));
+        if (folder != null) {
+          break;
+        }
+      }
+    }
+    return folder;
+  }
+
+  /**
+   * The nodes of the trash whose restore path lies below a path. The statement
+   * only narrows them: a pattern reads the characters of the path its own way,
+   * so each one is compared with it again where it is read.
+   */
+  private static List<Node> getItemsDeletedBelow(Session session, String trashHomePath, String storedPath) throws RepositoryException {
+    String statement = TrashStorageImpl.getRestorePathStatement(trashHomePath, storedPath + "/");
+    NodeIterator nodes = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL).execute().getNodes();
+    List<Node> items = new ArrayList<>();
+    while (nodes.hasNext()) {
+      items.add(nodes.nextNode());
+    }
+    return items;
+  }
+
+  /**
+   * @return the paths of the items of the trash among nodes, by the path each
+   *         one is restored to: what restores a folder or holds it. A bin
+   *         folder, and a node out of the trash home, are no item.
+   */
+  private static Map<String, List<String>> getItemPathsByRestorePath(String trashHomePath, List<Node> nodes) throws RepositoryException {
+    Map<String, List<String>> items = new HashMap<>();
+    for (Node node : nodes) {
+      if (node.getPath().startsWith(trashHomePath + "/") && node.isNodeType(NodeTypeConstants.EXO_RESTORE_LOCATION)
+          && !node.isNodeType(NodeTypeConstants.EXO_RECYCLE_BIN_FOLDER) && node.hasProperty(NodeTypeConstants.RESTORE_PATH)) {
+        items.computeIfAbsent(node.getProperty(NodeTypeConstants.RESTORE_PATH).getString(), path -> new ArrayList<>())
+             .add(node.getPath());
+      }
+    }
+    return items;
+  }
+
+  /** The node at a path, null when there is none */
+  private static Node getNodeAt(Session session, String path) throws RepositoryException {
+    return session.itemExists(path) && session.getItem(path) instanceof Node node ? node : null;
+  }
+
+  private static String getParentPath(String path) {
+    return path.substring(0, path.lastIndexOf('/'));
   }
 
   /**
@@ -325,18 +464,23 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
   }
 
   /**
-   * @return the paths the documents of the space are stored at, those that
-   *         still exist
+   * @return the documents of the space, among those that still exist, from
+   *         which the removal of their public link takes an everyone entry:
+   *         on their own list or kept for their restore. By the path each one
+   *         is stored at; one of the trash that leads to none is left out.
    */
-  private Set<String> getStoredPaths(Session session, Space space, Set<String> documentIds) throws RepositoryException {
-    Set<String> paths = new HashSet<>();
+  private Map<String, Node> getDocumentsHoldingEveryone(Session session, Space space, Set<String> documentIds) throws RepositoryException {
+    Map<String, Node> documents = new HashMap<>();
     for (String documentId : documentIds) {
       Node node = getNode(session, documentId);
-      if (node != null && belongsToSpace(node, space)) {
-        paths.add(getStoredPath(node));
+      if (node != null && belongsToSpace(node, space) && (listsEveryone(node) || keepsEveryone(node))) {
+        String storedPath = getStoredPath(node);
+        if (storedPath != null) {
+          documents.put(storedPath, node);
+        }
       }
     }
-    return paths;
+    return documents;
   }
 
   /**
@@ -389,15 +533,16 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
   /**
    * Takes the everyone access off the node's own access list, through its
    * permission API, and off the access it keeps for its restore, which the
-   * restore would give back; a node with neither is left unwritten
+   * restore would give back; a node with neither is left unwritten: what
+   * everyone reads of it, it inherits from a folder, which keeps it.
+   *
+   * @return whether an everyone entry was taken off
    */
-  private void removeEveryoneAccess(Node node) throws RepositoryException {
-    Map<String, List<String>> accessList = getDocumentSpaceGuard().getAccessList(node);
-    boolean listed = accessList != null && accessList.containsKey(IdentityConstants.ANY);
-    boolean kept = node.isNodeType(TrashService.EXO_RESTORE_ACCESS)
-        && readValues(node, TrashService.RESTORE_READERS).contains(IdentityConstants.ANY);
+  private boolean removeEveryoneAccess(Node node) throws RepositoryException {
+    boolean listed = listsEveryone(node);
+    boolean kept = keepsEveryone(node);
     if (!listed && !kept) {
-      return;
+      return false;
     }
     if (!node.isCheckedOut()) {
       node.checkout();
@@ -409,6 +554,19 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
       trashService.dropReadAccess(node, IdentityConstants.ANY);
     }
     node.save();
+    return true;
+  }
+
+  /** Whether the node's own access list holds the everyone entry */
+  private boolean listsEveryone(Node node) throws RepositoryException {
+    Map<String, List<String>> accessList = getDocumentSpaceGuard().getAccessList(node);
+    return accessList != null && accessList.containsKey(IdentityConstants.ANY);
+  }
+
+  /** Whether the node keeps the everyone access for its restore */
+  private static boolean keepsEveryone(Node node) throws RepositoryException {
+    return node.isNodeType(TrashService.EXO_RESTORE_ACCESS)
+        && readValues(node, TrashService.RESTORE_READERS).contains(IdentityConstants.ANY);
   }
 
   /**
