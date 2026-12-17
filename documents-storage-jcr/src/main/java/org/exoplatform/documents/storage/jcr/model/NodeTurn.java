@@ -33,6 +33,9 @@ import java.util.function.Predicate;
  *          the restore could not decide is still recorded
  * @param nearerFolders the folders its records name replaced by a nearer
  *          ancestor this run found the space keeps, whose entries it takes
+ * @param keptAccessCounts true when its records hold a restore from the trash
+ *          or the quarantine: its verdicts count the access it keeps for that
+ *          restore, which the Recycle Bin gives back after it
  * @param mergeDeferred set when a merge was deferred and the creator's entry
  *          handled: the node stays recorded
  * @param keptApplied set when the space's keep rule (480367) was written:
@@ -43,6 +46,7 @@ public record NodeTurn(RecordedNode node,
                        Predicate<Map<String, List<String>>> keptBySpace,
                        Set<String> waitedAncestors,
                        Map<String, String> nearerFolders,
+                       boolean keptAccessCounts,
                        AtomicBoolean mergeDeferred,
                        AtomicBoolean keptApplied) {
 
@@ -50,8 +54,16 @@ public record NodeTurn(RecordedNode node,
                   ArrivalRetryPlan plan,
                   Predicate<Map<String, List<String>>> keptBySpace,
                   Set<String> waitedAncestors,
-                  Map<String, String> nearerFolders) {
-    this(node, plan, keptBySpace, waitedAncestors, nearerFolders, new AtomicBoolean(), new AtomicBoolean());
+                  Map<String, String> nearerFolders,
+                  boolean keptAccessCounts) {
+    this(node,
+         plan,
+         keptBySpace,
+         waitedAncestors,
+         nearerFolders,
+         keptAccessCounts,
+         new AtomicBoolean(),
+         new AtomicBoolean());
   }
 
 }
