@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -44,6 +45,7 @@ import javax.jcr.NodeIterator;
 import javax.jcr.Property;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
+import javax.jcr.Value;
 import javax.jcr.Workspace;
 import javax.jcr.nodetype.NodeType;
 import javax.jcr.query.Query;
@@ -62,6 +64,7 @@ import org.mockito.quality.Strictness;
 
 import org.exoplatform.documents.model.ExposedDocument;
 import org.exoplatform.documents.storage.TrashStorage;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -90,6 +93,9 @@ class JCRSpaceDocumentsExposureStorageTest {
 
   @Mock
   private TrashStorage                     trashStorage;
+
+  @Mock
+  private TrashService                     trashService;
 
   @Mock
   private DocumentSpaceGuard               guard;
@@ -133,7 +139,7 @@ class JCRSpaceDocumentsExposureStorageTest {
       return query;
     });
 
-    storage = new JCRSpaceDocumentsExposureStorage(repositoryService, nodeHierarchyCreator, trashStorage) {
+    storage = new JCRSpaceDocumentsExposureStorage(repositoryService, nodeHierarchyCreator, trashStorage, trashService) {
       @Override
       protected DocumentSpaceGuard getDocumentSpaceGuard() {
         return guard;
@@ -154,6 +160,9 @@ class JCRSpaceDocumentsExposureStorageTest {
                                                    new LocationFactory(new NamespaceRegistryImpl()),
                                                    new DefaultQueryNodeFactory()));
     }
+    assertNotNull(JCRSQLQueryBuilder.createQuery(String.format(JCRSpaceDocumentsExposureStorage.TRASH_ACCESS_QUERY, TRASH_HOME),
+                                                 new LocationFactory(new NamespaceRegistryImpl()),
+                                                 new DefaultQueryNodeFactory()));
   }
 
   @Test
@@ -193,7 +202,7 @@ class JCRSpaceDocumentsExposureStorageTest {
     ExtendedNode quarantined = node("quarantined", "/Quarantine/infected.pdf", "nt:file", "owner");
     accessList(quarantined, "*:/spaces/other");
     when(guard.getDocumentSpace(quarantined)).thenReturn(space);
-    queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.ACCESS_LISTS_QUERY, TRASH_HOME),
+    queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.TRASH_ACCESS_QUERY, TRASH_HOME),
                      List.of(trashedOfTheSpace, trashedOfAnotherSpace));
     queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.ACCESS_LISTS_QUERY, JCRSpaceDocumentsExposureStorage.QUARANTINE_ROOT),
                      List.of(quarantined));
@@ -273,7 +282,7 @@ class JCRSpaceDocumentsExposureStorageTest {
     ExtendedNode trashedEveryoneOnlyGiven = node("trashedGiven", TRASH_HOME + "/d.pdf", "nt:file", "owner");
     accessList(trashedEveryoneOnlyGiven, "any");
     when(guard.getDocumentSpace(trashedEveryoneOnlyGiven)).thenReturn(space);
-    queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.ACCESS_LISTS_QUERY, TRASH_HOME), List.of(trashedEveryoneOnlyGiven));
+    queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.TRASH_ACCESS_QUERY, TRASH_HOME), List.of(trashedEveryoneOnlyGiven));
     ExtendedNode quarantinedEveryoneOnlyGiven = node("quarantinedGiven", "/Quarantine/e.pdf", "nt:file", "owner");
     accessList(quarantinedEveryoneOnlyGiven, "any");
     when(guard.getDocumentSpace(quarantinedEveryoneOnlyGiven)).thenReturn(space);
@@ -291,6 +300,45 @@ class JCRSpaceDocumentsExposureStorageTest {
     // a given document keeps its other outside entries; one not given keeps
     // its everyone entry
     assertEquals(List.of("everyoneOnlyNotGiven", "everyoneAndPaulGiven"), documents.stream().map(ExposedDocument::id).toList());
+  }
+
+  /**
+   * The trash takes the all-users access off a document's own list and keeps
+   * it for the restore, as it keeps the shares made meanwhile: what is kept
+   * counts as what is given, but for the everyone access of a document whose
+   * link the caller is about to remove, and whether or not the node has a list
+   * of its own. A mark left on a document out of the trash gives nothing.
+   * Mutants: the access kept not read; the spaces kept not read; the mark of
+   * a live document read; a node with no list of its own skipped.
+   */
+  @Test
+  void sharedOutsideCountsTheAccessTheTrashKeepsForTheRestore() throws Exception {
+    driveRoot("*:/spaces/team");
+    ExtendedNode live = node("live", DRIVE_ROOT + "/live.pdf", "nt:file", "owner");
+    accessList(live, "manager:/spaces/team");
+    keptForRestore(live, List.of("any"), List.of());
+    queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.ACCESS_LISTS_QUERY, DRIVE_ROOT), List.of(live));
+    trashHome();
+    ExtendedNode everyone = trashed("everyone");
+    accessList(everyone, "manager:/spaces/team");
+    keptForRestore(everyone, List.of("any"), List.of());
+    ExtendedNode otherSpaceShare = trashed("otherSpaceShare");
+    accessList(otherSpaceShare, "manager:/spaces/team");
+    keptForRestore(otherSpaceShare, List.of(), List.of("/spaces/other"));
+    ExtendedNode ownSpaceShare = trashed("ownSpaceShare");
+    accessList(ownSpaceShare, "manager:/spaces/team");
+    keptForRestore(ownSpaceShare, List.of("mary"), List.of("/spaces/team"));
+    ExtendedNode withoutList = trashed("withoutList");
+    keptForRestore(withoutList, List.of("any"), List.of());
+    ExtendedNode linked = trashed("linked");
+    accessList(linked, "manager:/spaces/team");
+    keptForRestore(linked, List.of("any"), List.of());
+    queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.TRASH_ACCESS_QUERY, TRASH_HOME),
+                     List.of(everyone, otherSpaceShare, ownSpaceShare, withoutList, linked));
+
+    List<ExposedDocument> documents = storage.getSharedOutsideDocuments(space, Set.of("mary", "owner")::contains, Set.of("linked"));
+
+    assertEquals(List.of("everyone", "otherSpaceShare", "withoutList"), documents.stream().map(ExposedDocument::id).toList());
   }
 
   @Test
@@ -396,14 +444,50 @@ class JCRSpaceDocumentsExposureStorageTest {
     order.verify(document).save();
   }
 
+  /**
+   * A document in the trash no longer holds the everyone entry: the trash keeps
+   * it for the restore, which gives it back with no check. A turn-on drops it
+   * there. Mutant: the own list alone read (nothing is dropped).
+   */
+  @Test
+  void linkRemovalDropsTheEveryoneAccessATrashedDocumentKeepsForItsRestore() throws Exception {
+    ExtendedNode document = trashed("doc");
+    accessList(document, "manager:/spaces/team");
+    keptForRestore(document, List.of("any", "paul"), List.of("/spaces/other"));
+    when(document.isCheckedOut()).thenReturn(false);
+
+    assertNotNull(storage.prepareLinkRemoval(space, "doc", true));
+
+    InOrder order = inOrder(document, trashService);
+    order.verify(document).checkout();
+    order.verify(trashService).dropReadAccess(document, "any");
+    order.verify(document).save();
+    verify(trashService, never()).dropReadAccess(document, "paul");
+    verify(document, never()).removePermission(anyString());
+  }
+
+  @Test
+  void linkRemovalWritesNothingOnATrashedDocumentThatKeepsNoEveryoneAccess() throws Exception {
+    ExtendedNode document = trashed("doc");
+    accessList(document, "manager:/spaces/team");
+    keptForRestore(document, List.of("paul"), List.of());
+
+    assertNotNull(storage.prepareLinkRemoval(space, "doc", true));
+
+    verify(trashService, never()).dropReadAccess(any(), anyString());
+    verify(document, never()).save();
+  }
+
   @Test
   void linkRemovalLeavesEveryoneOnATurnOff() throws Exception {
     ExtendedNode document = node("doc", DRIVE_ROOT + "/doc.pdf", "nt:file", "owner");
     when(guard.getDocumentSpace(document)).thenReturn(space);
     accessList(document, "owner", "any");
+    keptForRestore(document, List.of("any"), List.of());
 
     assertNotNull(storage.prepareLinkRemoval(space, "doc", false));
 
+    verify(trashService, never()).dropReadAccess(any(), anyString());
     verify(document, never()).removePermission(anyString());
     verify(document, never()).save();
   }
@@ -467,6 +551,32 @@ class JCRSpaceDocumentsExposureStorageTest {
     Node trashHome = mock(Node.class);
     when(trashHome.getPath()).thenReturn(TRASH_HOME);
     when(trashStorage.getTrashHomeNode()).thenReturn(trashHome);
+  }
+
+  /** A document of the space in the trash */
+  private ExtendedNode trashed(String id) throws Exception {
+    ExtendedNode document = node(id, TRASH_HOME + "/Groups/spaces/team/" + id + ".pdf", "nt:file", "owner");
+    when(guard.getDocumentSpace(document)).thenReturn(space);
+    when(trashStorage.isInTrash(document)).thenReturn(true);
+    return document;
+  }
+
+  private void keptForRestore(Node node, List<String> readers, List<String> spaceGroupIds) throws Exception {
+    when(node.isNodeType(TrashService.EXO_RESTORE_ACCESS)).thenReturn(true);
+    values(node, TrashService.RESTORE_READERS, readers);
+    values(node, TrashService.RESTORE_SPACES, spaceGroupIds);
+  }
+
+  private void values(Node node, String name, List<String> texts) throws Exception {
+    Value[] values = new Value[texts.size()];
+    for (int i = 0; i < values.length; i++) {
+      values[i] = mock(Value.class);
+      when(values[i].getString()).thenReturn(texts.get(i));
+    }
+    Property property = mock(Property.class);
+    when(property.getValues()).thenReturn(values);
+    when(node.hasProperty(name)).thenReturn(values.length > 0);
+    when(node.getProperty(name)).thenReturn(property);
   }
 
   private void accessList(Node node, String... identities) throws Exception {
