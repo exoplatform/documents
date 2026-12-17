@@ -490,7 +490,7 @@ class JCRRecycleBinStorageRestoreTest {
           .permission(ADMINISTRATORS, "read")
           .permission("john", "add_node")
           .permission(ADMINISTRATORS, "remove");
-    // Left with no entry once the administrators' is removed: its owner's is written.
+    // Left with no entry once the administrators' is removed: the drive owner's is written, not its creator's.
     Item owned = jcr.addFile(JOHN_BIN + "/Plans/owned.txt", 1);
     owned.mixin("exo:privilegeable").set("exo:owner", "mary").permission(ADMINISTRATORS, "read");
     Item unowned = jcr.addFile(JOHN_BIN + "/Plans/Deep/unowned.txt", 1);
@@ -507,7 +507,7 @@ class JCRRecycleBinStorageRestoreTest {
     storage.restoreItem(ID_1, MARY, false);
 
     assertEquals(List.of("john read", "john add_node"), permissions(jcr.at(JOHN_FOLDER + "/Plans")));
-    assertEquals(permissionsOf("mary"), permissions(jcr.at(JOHN_FOLDER + "/Plans/owned.txt")));
+    assertEquals(permissionsOf("john"), permissions(jcr.at(JOHN_FOLDER + "/Plans/owned.txt")));
     assertEquals(permissionsOf("john"), permissions(jcr.at(JOHN_FOLDER + "/Plans/Deep/unowned.txt")));
     assertEquals(List.of("mary read"), permissions(jcr.at(JOHN_FOLDER + "/Plans/untouched.txt")));
     assertEquals(List.of(ADMINISTRATORS + " read"), permissions(jcr.at(JOHN_FOLDER + "/Plans/link")));
