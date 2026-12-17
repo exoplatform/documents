@@ -694,7 +694,7 @@ class DocumentArrivalHandlerTest {
   // ---------------------------------------------------------------- helpers
 
   private NodeArrivalRequest request(String nodeId, NodeArrivalStep step, String source, Map<String, List<String>> list) {
-    return new NodeArrivalRequest(WORKSPACE, nodeId, space, RESTORED, List.of(step), source, null, true, list);
+    return new NodeArrivalRequest(WORKSPACE, nodeId, space, RESTORED, List.of(step), source, null, true, list, true);
   }
 
   private ExtendedNode restoredFolder(boolean ownList, Map<String, List<String>> list) throws Exception {

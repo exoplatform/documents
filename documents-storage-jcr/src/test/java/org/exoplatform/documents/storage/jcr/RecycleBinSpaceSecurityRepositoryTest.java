@@ -110,6 +110,10 @@ class RecycleBinSpaceSecurityRepositoryTest {
   private static final Identity                   ADDER       =
                                                         new Identity("adder", List.of(new MembershipEntry("/spaces/team", "redactor")));
 
+  /** A member of the space, whom no entry of john's document names */
+  private static final Identity                   MARY        =
+                                                       new Identity("mary", List.of(new MembershipEntry("/spaces/team", "member")));
+
   private static final Identity                   STRANGER    = new Identity("stranger");
 
   private static final String                     NODE_TYPES  = """
@@ -259,6 +263,64 @@ class RecycleBinSpaceSecurityRepositoryTest {
     assertEquals(List.of(PermissionType.READ), given.remove("any"));
     assertEquals(arrived, given);
     assertTrue(reads(STRANGER));
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * A document the space keeps, which everyone reads, deleted then restored by
+   * its creator, a member whom only everyone's read matches (EXO-95007): the
+   * creator rule decides on the list the document holds once the bin gives
+   * that read back, so his entry goes at the restore, as it would have gone
+   * had the document never been deleted, and the read comes back after.
+   * Mutant: the restore not counting the access kept for it (john keeps every
+   * right).
+   */
+  @Test
+  void aCreatorWhomOnlyEveryonesReadMatchesLosesHisEntryOnARestoredDocumentTheSpaceKeeps() throws Exception {
+    deleteAsJohn(Map.of("john",
+                        EVERY_RIGHT,
+                        "manager:/spaces/team",
+                        EVERY_RIGHT,
+                        "any",
+                        new String[] { PermissionType.READ }));
+
+    restore(JOHN);
+
+    Map<String, List<String>> arrived = accessList();
+    assertFalse(arrived.containsKey("john"), arrived.toString());
+    assertFalse(arrived.containsKey("any"), arrived.toString());
+    assertTrue(arrived.get("manager:/spaces/team").containsAll(List.of(EVERY_RIGHT)), arrived.toString());
+
+    trashService.giveKeptAccess(WORKSPACE, documentId);
+
+    Map<String, List<String>> given = accessList();
+    assertEquals(List.of(PermissionType.READ), given.remove("any"));
+    assertEquals(arrived, given);
+  }
+
+  /**
+   * John's document the space does not keep, restored by a member it names
+   * nowhere, who read it only through everyone's read (EXO-95007): that read,
+   * kept aside by the bin, counts as her read in the trash, so the document
+   * takes the space's entries, and everyone's read comes back after. Mutant:
+   * the restore not counting the access kept for it (the document left with
+   * the administrators' entry alone, then everyone's read).
+   */
+  @Test
+  void aRestorerWhoReadADocumentOnlyThroughEveryonesReadGivesItTheSpaceEntries() throws Exception {
+    restore(MARY);
+
+    Map<String, List<String>> arrived = accessList();
+    assertFalse(arrived.containsKey("john"), arrived.toString());
+    assertFalse(arrived.containsKey(DocumentArrival.ADMINISTRATORS), arrived.toString());
+    assertTrue(arrived.get("member:/spaces/team").containsAll(List.of(EVERY_RIGHT)), arrived.toString());
+    assertEquals(List.of(PermissionType.READ), arrived.get("*:/spaces/team"));
+
+    trashService.giveKeptAccess(WORKSPACE, documentId);
+
+    Map<String, List<String>> given = accessList();
+    assertEquals(List.of(PermissionType.READ), given.remove("any"));
+    assertEquals(arrived, given);
     verify(recorder, never()).record(any());
   }
 
@@ -492,6 +554,31 @@ class RecycleBinSpaceSecurityRepositoryTest {
       }
     };
     new DocumentMoveListener(trashStorage, handler, repositoryService, mock(UserACL.class)).init();
+  }
+
+  /**
+   * Creates a document of the space as john, with the list given, and deletes
+   * it as john: it becomes this test's document and item.
+   */
+  private void deleteAsJohn(Map<String, String[]> permissions) throws Exception {
+    Session johnSession = UserSessions.of(repository, WORKSPACE, JOHN);
+    try {
+      Node document = ((Node) johnSession.getItem(DOCUMENTS)).addNode("kept-" + UUID.randomUUID() + ".txt", "nt:file");
+      Node content = document.addNode("jcr:content", "nt:resource");
+      content.setProperty("jcr:data", new ByteArrayInputStream("text".getBytes(StandardCharsets.UTF_8)));
+      content.setProperty("jcr:mimeType", "text/plain");
+      content.setProperty("jcr:lastModified", Calendar.getInstance());
+      document.addMixin("mix:referenceable");
+      document.addMixin("exo:owneable");
+      setPermissions(document, permissions);
+      johnSession.save();
+      documentId = ((ExtendedNode) document).getIdentifier();
+      itemId = trashStorage.moveToTrash(document, systemProvider, "john");
+    } finally {
+      johnSession.logout();
+    }
+    assertNotNull(itemId);
+    assertFalse(accessList().containsKey("any"), accessList().toString());
   }
 
   private void restore(Identity restorer) throws Exception {
