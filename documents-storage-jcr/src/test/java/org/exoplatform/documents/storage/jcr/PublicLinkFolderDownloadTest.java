@@ -421,11 +421,11 @@ class PublicLinkFolderDownloadTest {
   /**
    * A bin folder made as the Recycle Bin makes it: its first level is read by
    * the system only and the levels below inherit it, so that no session of a
-   * user reads under it, an administrator's included, but for the owner of
-   * the item read.
+   * user reads under it: neither an administrator's, nor the one of the owner
+   * of the item, whom ownership gives rights in their own personal folder only.
    */
   @Test
-  void anAdministratorIsRefusedUnderABinFolderByPathAndByIdAndTheOwnerOfAnItemIsNot() throws Exception {
+  void anAdministratorAndTheOwnerOfAnItemAreRefusedUnderABinFolderByPathAndById() throws Exception {
     ((ExtendedNodeTypeManager) systemSession.getWorkspace().getNodeTypeManager())
         .registerNodeTypes(new ByteArrayInputStream(BIN_FOLDER_NODE_TYPE.getBytes(StandardCharsets.UTF_8)),
                            ExtendedNodeTypeManager.IGNORE_IF_EXISTS,
@@ -463,9 +463,9 @@ class PublicLinkFolderDownloadTest {
       assertThrows(AccessDeniedException.class, () -> administratorSession.getItem(binFolder.getPath()));
       assertThrows(AccessDeniedException.class, () -> administratorSession.getItem("/Trash/Users"));
       assertThrows(AccessDeniedException.class, () -> administratorSession.getNodeByIdentifier(reportId));
-      // The owner of the item passes without an entry; a level of the bin is not theirs.
-      assertEquals(trashedPath, ownerSession.getNodeByIdentifier(reportId).getPath());
-      assertEquals(trashedPath, ownerSession.getItem(trashedPath).getPath());
+      // The bin lies outside the owner's personal folder: owning the item gives nothing there.
+      assertThrows(AccessDeniedException.class, () -> ownerSession.getNodeByIdentifier(reportId));
+      assertThrows(AccessDeniedException.class, () -> ownerSession.getItem(trashedPath));
       assertThrows(AccessDeniedException.class, () -> ownerSession.getItem(binFolder.getPath()));
     } finally {
       ownerSession.logout();
