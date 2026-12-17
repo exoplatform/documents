@@ -164,6 +164,11 @@ class JCRSpaceDocumentsExposureStorageTest {
     assertNotNull(JCRSQLQueryBuilder.createQuery(String.format(JCRSpaceDocumentsExposureStorage.TRASH_ACCESS_QUERY, TRASH_HOME),
                                                  new LocationFactory(new NamespaceRegistryImpl()),
                                                  new DefaultQueryNodeFactory()));
+    // the items of the trash deleted from below a document, its folders
+    // included, a quote in each literal
+    assertNotNull(JCRSQLQueryBuilder.createQuery(TrashStorageImpl.getRestorePathStatement("/Tr'ash", DRIVE_ROOT + "/it's/"),
+                                                 new LocationFactory(new NamespaceRegistryImpl()),
+                                                 new DefaultQueryNodeFactory()));
   }
 
   @Test
@@ -354,7 +359,7 @@ class JCRSpaceDocumentsExposureStorageTest {
     driveRoot("*:/spaces/team");
     ExtendedNode linked = node("linked", DRIVE_ROOT + "/linked", "nt:folder", "owner");
     when(guard.getDocumentSpace(linked)).thenReturn(space);
-    accessList(linked, "manager:/spaces/team");
+    accessList(linked, "manager:/spaces/team", "any");
     trashHome();
     ExtendedNode belowTheLink = trashed("belowTheLink");
     inherited(belowTheLink, DRIVE_ROOT + "/linked/sub/a.pdf", "any read", "*:/spaces/team read");
@@ -370,6 +375,84 @@ class JCRSpaceDocumentsExposureStorageTest {
     List<ExposedDocument> documents = storage.getSharedOutsideDocuments(space, Set.of("mary", "owner")::contains, Set.of("linked"));
 
     assertEquals(List.of("elsewhere", "otherSpace"), documents.stream().map(ExposedDocument::id).toList());
+  }
+
+  /**
+   * A folder whose link the caller is about to remove, with no everyone entry
+   * of its own and none kept for its restore, inherits everyone's access from
+   * a folder that keeps it (D-29): the everyone entry a document of the trash
+   * deleted from below it inherited still counts. Mutant: every document
+   * given read as one that loses its everyone entry.
+   */
+  @Test
+  void sharedOutsideCountsTheEveryoneEntryInheritedBelowADocumentThatHoldsNone() throws Exception {
+    driveRoot("*:/spaces/team");
+    ExtendedNode inheriting = node("inheriting", DRIVE_ROOT + "/public/linked", "nt:folder", "owner");
+    when(guard.getDocumentSpace(inheriting)).thenReturn(space);
+    when(guard.getAccessList(inheriting)).thenReturn(null);
+    trashHome();
+    ExtendedNode below = trashed("below");
+    inherited(below, DRIVE_ROOT + "/public/linked/a.pdf", "any read", "*:/spaces/team read");
+    queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.TRASH_ACCESS_QUERY, TRASH_HOME), List.of(below));
+
+    List<ExposedDocument> documents = storage.getSharedOutsideDocuments(space, Set.of("mary", "owner")::contains, Set.of("inheriting"));
+
+    assertEquals(List.of("below"), documents.stream().map(ExposedDocument::id).toList());
+  }
+
+  /**
+   * A document of the trash that inherited everyone's access from a folder
+   * with a list of its own, between a document whose link the caller is about
+   * to remove and the folder it was deleted from, that folder included, keeps
+   * it through that folder (D-29): it counts, whether the folder is live,
+   * deleted as an item of its own, inside a deleted folder, or with the
+   * document. One deleted from below a folder with no list of its own does
+   * not. Mutants: the folders between not read; the live ones, the items of
+   * the trash, or the document's own place in the trash not read.
+   */
+  @Test
+  void sharedOutsideCountsTheEveryoneEntryInheritedThroughAFolderWithAListOfItsOwn() throws Exception {
+    driveRoot("*:/spaces/team");
+    ExtendedNode linked = node("linked", DRIVE_ROOT + "/linked", "nt:folder", "owner");
+    when(guard.getDocumentSpace(linked)).thenReturn(space);
+    accessList(linked, "manager:/spaces/team", "any");
+    trashHome();
+    ExtendedNode deletedLinked = trashedFolder("deletedLinked", DRIVE_ROOT + "/deletedLinked", false);
+    when(guard.getDocumentSpace(deletedLinked)).thenReturn(space);
+    keptForRestore(deletedLinked, List.of("any"), List.of());
+    folder(DRIVE_ROOT + "/linked/private", true);
+    folder(DRIVE_ROOT + "/linked/open", false);
+    ExtendedNode archived = trashedFolder("archived", DRIVE_ROOT + "/linked/archived", true);
+    ExtendedNode emptied = trashedFolder("emptied", DRIVE_ROOT + "/linked/emptied", false);
+    folder(TRASH_HOME + "/emptied/private", true);
+    folder(TRASH_HOME + "/deletedLinked/private", true);
+    ExtendedNode throughLive = trashed("throughLive");
+    inherited(throughLive, DRIVE_ROOT + "/linked/private/sub/a.pdf", "any read");
+    ExtendedNode throughDeleted = trashed("throughDeleted");
+    inherited(throughDeleted, DRIVE_ROOT + "/linked/archived/b.pdf", "any read");
+    ExtendedNode throughNested = trashed("throughNested");
+    inherited(throughNested, DRIVE_ROOT + "/linked/emptied/private/c.pdf", "any read");
+    ExtendedNode throughDeletedWith = trashed("throughDeletedWith");
+    inherited(throughDeletedWith, DRIVE_ROOT + "/deletedLinked/private/d.pdf", "any read");
+    ExtendedNode throughOpen = trashed("throughOpen");
+    inherited(throughOpen, DRIVE_ROOT + "/linked/open/e.pdf", "any read", "*:/spaces/team read");
+    ExtendedNode inEmptied = trashed("inEmptied");
+    inherited(inEmptied, DRIVE_ROOT + "/linked/emptied/f.pdf", "any read");
+    ExtendedNode inDeletedLinked = trashed("inDeletedLinked");
+    inherited(inDeletedLinked, DRIVE_ROOT + "/deletedLinked/g.pdf", "any read");
+    queryResults.put(String.format(JCRSpaceDocumentsExposureStorage.TRASH_ACCESS_QUERY, TRASH_HOME),
+                     List.of(throughLive, throughDeleted, throughNested, throughDeletedWith, throughOpen, inEmptied, inDeletedLinked));
+    queryResults.put(TrashStorageImpl.getRestorePathStatement(TRASH_HOME, DRIVE_ROOT + "/linked/"),
+                     List.of(archived, emptied, throughLive, throughDeleted, throughNested, throughOpen, inEmptied));
+    queryResults.put(TrashStorageImpl.getRestorePathStatement(TRASH_HOME, DRIVE_ROOT + "/deletedLinked/"),
+                     List.of(throughDeletedWith, inDeletedLinked));
+
+    List<ExposedDocument> documents = storage.getSharedOutsideDocuments(space,
+                                                                        Set.of("mary", "owner")::contains,
+                                                                        Set.of("linked", "deletedLinked"));
+
+    assertEquals(List.of("throughLive", "throughDeleted", "throughNested", "throughDeletedWith"),
+                 documents.stream().map(ExposedDocument::id).toList());
   }
 
   @Test
@@ -527,6 +610,105 @@ class JCRSpaceDocumentsExposureStorageTest {
     verify(ofAnotherSpace, never()).setProperty(eq("exo:recycleBinPermissions"), any(String[].class));
   }
 
+  /**
+   * A folder whose link is removed with no everyone entry of its own, and
+   * none kept for its restore, inherits everyone's access from a folder that
+   * keeps it (D-29): the removal takes nothing off it, nor off the entries the
+   * items deleted from below it inherited. Mutant: the items deleted from
+   * below a document stripped whatever the removal took off it.
+   */
+  @Test
+  void linkRemovalLeavesTheEntriesKeptBelowADocumentThatHoldsNoEveryoneEntry() throws Exception {
+    ExtendedNode inheriting = node("inheriting", DRIVE_ROOT + "/public/linked", "nt:folder", "owner");
+    when(guard.getDocumentSpace(inheriting)).thenReturn(space);
+    when(guard.getAccessList(inheriting)).thenReturn(null);
+    trashHome();
+    ExtendedNode below = trashed("below");
+    inherited(below, DRIVE_ROOT + "/public/linked/a.pdf", "any read", "*:/spaces/team read");
+    queryResults.put(TrashStorageImpl.getRestorePathStatement(TRASH_HOME, DRIVE_ROOT + "/public/linked/"), List.of(below));
+
+    assertNotNull(storage.prepareLinkRemoval(space, "inheriting", true));
+
+    verify(inheriting, never()).save();
+    verify(below, never()).setProperty(eq("exo:recycleBinPermissions"), any(String[].class));
+    verify(below, never()).save();
+  }
+
+  /**
+   * An item deleted from below a folder with a list of its own, between the
+   * document whose link is removed and the folder the item was deleted from,
+   * that folder included, inherited from that folder, which keeps its
+   * everyone entry (D-29): the item keeps it, whether the folder is live,
+   * deleted as an item of its own, or inside a deleted folder. One deleted
+   * from below a folder with no list of its own, or from below one found
+   * nowhere, loses it. Mutants: the folders between not read; the live ones,
+   * or the items of the trash, not read.
+   */
+  @Test
+  void linkRemovalLeavesTheEntriesAnItemInheritedThroughAFolderWithAListOfItsOwn() throws Exception {
+    ExtendedNode document = node("doc", DRIVE_ROOT + "/linked", "nt:folder", "owner");
+    when(guard.getDocumentSpace(document)).thenReturn(space);
+    accessList(document, "owner", "any");
+    folder(DRIVE_ROOT + "/linked/private", true);
+    folder(DRIVE_ROOT + "/linked/open", false);
+    trashHome();
+    ExtendedNode archived = trashedFolder("archived", DRIVE_ROOT + "/linked/archived", true);
+    ExtendedNode emptied = trashedFolder("emptied", DRIVE_ROOT + "/linked/emptied", false);
+    folder(TRASH_HOME + "/emptied/private", true);
+    ExtendedNode throughLive = trashed("throughLive");
+    inherited(throughLive, DRIVE_ROOT + "/linked/private/sub/a.pdf", "any read");
+    ExtendedNode throughDeleted = trashed("throughDeleted");
+    inherited(throughDeleted, DRIVE_ROOT + "/linked/archived/b.pdf", "any read");
+    ExtendedNode throughNested = trashed("throughNested");
+    inherited(throughNested, DRIVE_ROOT + "/linked/emptied/private/c.pdf", "any read");
+    ExtendedNode throughOpen = trashed("throughOpen");
+    inherited(throughOpen, DRIVE_ROOT + "/linked/open/d.pdf", "any read", "*:/spaces/team read");
+    ExtendedNode inEmptied = trashed("inEmptied");
+    inherited(inEmptied, DRIVE_ROOT + "/linked/emptied/e.pdf", "any read");
+    ExtendedNode throughGone = trashed("throughGone");
+    inherited(throughGone, DRIVE_ROOT + "/linked/gone/f.pdf", "any read");
+    queryResults.put(TrashStorageImpl.getRestorePathStatement(TRASH_HOME, DRIVE_ROOT + "/linked/"),
+                     List.of(archived, emptied, throughLive, throughDeleted, throughNested, throughOpen, inEmptied, throughGone));
+
+    assertNotNull(storage.prepareLinkRemoval(space, "doc", true));
+
+    for (Node kept : List.of(throughLive, throughDeleted, throughNested)) {
+      verify(kept, never()).setProperty(eq("exo:recycleBinPermissions"), any(String[].class));
+    }
+    verify(throughOpen).setProperty("exo:recycleBinPermissions", new String[] { "*:/spaces/team read" });
+    verify(inEmptied).setProperty("exo:recycleBinPermissions", new String[0]);
+    verify(throughGone).setProperty("exo:recycleBinPermissions", new String[0]);
+  }
+
+  /**
+   * A folder deleted with its parent whose link is removed, and found with it
+   * in the trash, is read there: an item that inherited from it, because it
+   * carries a list of its own, keeps its everyone entry; one deleted from the
+   * parent itself loses it, the removal having taken off the everyone access
+   * the parent kept for its restore. Mutants: the document's own place in the
+   * trash not read; the removal's guard reading the document's own list only.
+   */
+  @Test
+  void linkRemovalReadsTheFoldersDeletedWithTheDocumentInTheTrash() throws Exception {
+    trashHome();
+    ExtendedNode document = trashedFolder("doc", DRIVE_ROOT + "/linked", false);
+    when(guard.getDocumentSpace(document)).thenReturn(space);
+    accessList(document, "owner");
+    keptForRestore(document, List.of("any"), List.of());
+    folder(TRASH_HOME + "/doc/private", true);
+    ExtendedNode throughDeletedWith = trashed("throughDeletedWith");
+    inherited(throughDeletedWith, DRIVE_ROOT + "/linked/private/a.pdf", "any read");
+    ExtendedNode inLinked = trashed("inLinked");
+    inherited(inLinked, DRIVE_ROOT + "/linked/b.pdf", "any read", "*:/spaces/team read");
+    queryResults.put(TrashStorageImpl.getRestorePathStatement(TRASH_HOME, DRIVE_ROOT + "/linked/"), List.of(throughDeletedWith, inLinked));
+
+    assertNotNull(storage.prepareLinkRemoval(space, "doc", true));
+
+    verify(trashService).dropReadAccess(document, "any");
+    verify(throughDeletedWith, never()).setProperty(eq("exo:recycleBinPermissions"), any(String[].class));
+    verify(inLinked).setProperty("exo:recycleBinPermissions", new String[] { "*:/spaces/team read" });
+  }
+
   @Test
   void linkRemovalWritesNothingOnATrashedDocumentThatKeepsNoEveryoneAccess() throws Exception {
     ExtendedNode document = trashed("doc");
@@ -622,9 +804,40 @@ class JCRSpaceDocumentsExposureStorageTest {
     return document;
   }
 
+  /**
+   * A folder deleted as an item of the trash, right under the trash home, with
+   * a list of its own or none, and the path it is restored to
+   */
+  private ExtendedNode trashedFolder(String id, String restorePath, boolean listOfItsOwn) throws Exception {
+    String path = TRASH_HOME + "/" + id;
+    ExtendedNode item = node(id, path, "nt:folder", "owner");
+    when(item.getSession()).thenReturn(session);
+    when(trashStorage.isInTrash(item)).thenReturn(true);
+    when(trashStorage.getTrashHomePath()).thenReturn(TRASH_HOME);
+    when(item.isNodeType("exo:restoreLocation")).thenReturn(true);
+    when(item.isNodeType("exo:privilegeable")).thenReturn(listOfItsOwn);
+    restorePath(item, restorePath);
+    when(session.itemExists(path)).thenReturn(true);
+    when(session.getItem(path)).thenReturn(item);
+    return item;
+  }
+
+  /** A folder at a path, in the drive or in the trash, with a list of its own or none */
+  private void folder(String path, boolean listOfItsOwn) throws Exception {
+    ExtendedNode folder = mock(ExtendedNode.class);
+    when(folder.getPath()).thenReturn(path);
+    when(folder.isNodeType("exo:privilegeable")).thenReturn(listOfItsOwn);
+    when(session.itemExists(path)).thenReturn(true);
+    when(session.getItem(path)).thenReturn(folder);
+  }
+
   /** The entries a trashed document inherited, and the path it is restored to */
   private void inherited(Node node, String restorePath, String... entries) throws Exception {
     values(node, "exo:recycleBinPermissions", List.of(entries));
+    restorePath(node, restorePath);
+  }
+
+  private void restorePath(Node node, String restorePath) throws Exception {
     Property path = mock(Property.class);
     when(path.getString()).thenReturn(restorePath);
     when(node.hasProperty("exo:restorePath")).thenReturn(true);

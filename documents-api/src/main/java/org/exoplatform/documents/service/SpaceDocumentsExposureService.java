@@ -62,7 +62,8 @@ public interface SpaceDocumentsExposureService {
    * change it being already checked. On a turn-on, a document whose link is
    * removed also loses the everyone entry of its own access list, the one a
    * trashed document keeps for its restore, and the one the documents of the
-   * trash deleted from below it inherited: one it
+   * trash deleted from below it inherited from it, through no folder with a
+   * list of its own: one it
    * inherits from its folder stays on that folder, and the children of a
    * folder that inherit its access list lose the folder's own entry with it. Each link is checked again, and
    * its document read again, just before its removal, and logged once
