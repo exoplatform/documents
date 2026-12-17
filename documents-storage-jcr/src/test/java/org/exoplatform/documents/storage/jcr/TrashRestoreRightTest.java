@@ -55,6 +55,11 @@ class TrashRestoreRightTest {
                                                               List.of(new MembershipEntry("/spaces/restorespace",
                                                                                           "manager")));
 
+  /** A redactor the folder gives add_node alone: a document cannot be created there. */
+  private static final Identity         ADDER  = new Identity("restoreadder",
+                                                              List.of(new MembershipEntry("/spaces/restorespace",
+                                                                                          "redactor")));
+
   /** A member of the space, who may only read its documents folder. */
   private static final Identity         READER = new Identity("restoremember",
                                                               List.of(new MembershipEntry("/spaces/restorespace",
@@ -86,6 +91,8 @@ class TrashRestoreRightTest {
     PublicLinkFolderDownloadTest.setPermissions(documents,
                                                 Map.of("*:/spaces/restorespace",
                                                        new String[] { PermissionType.READ },
+                                                       "redactor:/spaces/restorespace",
+                                                       new String[] { PermissionType.READ, PermissionType.ADD_NODE },
                                                        "manager:/spaces/restorespace",
                                                        PermissionType.ALL));
     Node trashHome = root.addNode("RestoreTrash", "nt:unstructured");
@@ -119,9 +126,11 @@ class TrashRestoreRightTest {
     }
   }
 
+  /** Mutant: add_node alone asked (the redactor restores). */
   @Test
   void aMemberWhoMayOnlyReadTheFolderCannotRestoreAndAWriterCan() throws Exception {
     assertThrows(IllegalAccessException.class, () -> deleteFileStorage.restoreFromTrash(trashedId, READER));
+    assertThrows(IllegalAccessException.class, () -> deleteFileStorage.restoreFromTrash(trashedId, ADDER));
     verify(trashStorage, never()).restoreFromTrash(anyString(), any());
 
     deleteFileStorage.restoreFromTrash(trashedId, WRITER);
