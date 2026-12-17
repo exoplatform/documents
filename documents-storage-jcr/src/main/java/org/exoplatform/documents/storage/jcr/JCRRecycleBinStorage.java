@@ -760,14 +760,18 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     }
   }
 
-  /** Whether a folder accepts content from the caller, asked in the caller's own session. */
+  /**
+   * Whether a folder accepts content from the caller, asked in the caller's own
+   * session: the item is moved by the system, so the permissions an add needs
+   * are all asked here.
+   */
   private boolean acceptsContent(Identity caller, Node folder) throws RepositoryException {
     if (caller == null) {
       return true;
     }
     Session callerSession = openSession(caller, folder.getSession().getWorkspace().getName());
     try {
-      callerSession.checkPermission(folder.getPath(), PermissionType.ADD_NODE);
+      callerSession.checkPermission(folder.getPath(), JCRDocumentsUtil.ADD_PERMISSIONS);
       return true;
     } catch (AccessControlException e) {
       return false;
