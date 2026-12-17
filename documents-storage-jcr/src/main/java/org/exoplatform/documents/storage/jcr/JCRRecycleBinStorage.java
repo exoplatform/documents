@@ -816,7 +816,8 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
   /**
    * In a personal drive the administrators of the platform hold no entry: a
    * node restored there loses the one its own permissions carry. A shortcut
-   * is left as it is. A node left with no entry gets its owner's.
+   * is left as it is. A node left with no entry gets the drive owner's, never
+   * its creator's, who holds one in their own personal drive only.
    */
   private void removeAdministratorsEntries(Node node, String driveOwner) throws RepositoryException {
     if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK) || !node.isNodeType(NodeTypeConstants.EXO_PRIVILEGEABLE)) {
@@ -836,8 +837,7 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     }
     Map<String, String[]> permissions = toPermissions(kept);
     if (permissions.isEmpty()) {
-      String nodeOwner = getString(node, NodeTypeConstants.EXO_OWNER);
-      permissions.put(nodeOwner == null ? driveOwner : nodeOwner, PermissionType.ALL);
+      permissions.put(driveOwner, PermissionType.ALL);
     }
     ((ExtendedNode) node).setPermissions(permissions);
   }
