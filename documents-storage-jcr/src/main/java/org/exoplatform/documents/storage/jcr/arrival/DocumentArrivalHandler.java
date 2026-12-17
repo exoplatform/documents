@@ -59,7 +59,9 @@ import org.exoplatform.social.core.space.model.Space;
  * (D-41), for the user who restored it, a node the space does not keep taking
  * the space's entries only when that user could read it in the trash or the
  * quarantine. The trash and the quarantine lie outside every drive; a rename
- * or a move inside a drive is left alone.
+ * or a move inside a drive is left alone. A restore from a trash kept in
+ * another workspace than the drive's copies the node back, which fires no move:
+ * it is not handled here.
  */
 @Component
 public class DocumentArrivalHandler {
