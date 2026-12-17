@@ -646,6 +646,42 @@ class ArrivalRetryServiceTest {
   }
 
   /**
+   * A node whose records hold a restore from the trash or the quarantine is
+   * decided on the access it keeps for that restore in each request of its
+   * turn, the fold without merges that a folder gone from the drive leads to
+   * included; a node whose records hold an arrival alone is not (EXO-95007).
+   * Mutants: the flag never set; set whatever the records; dropped from the
+   * fold without merges.
+   */
+  @Test
+  void testARestoredNodeIsDecidedOnTheAccessItKeepsForTheRestoreInEachRequestOfItsTurn() throws Exception {
+    record("a:RESTORE:1", restore("a", ARRIVED, "landing", null));
+    record("m:ARRIVAL:1", arrival("m", ARRIVED, "folder"));
+    node("landing", DRIVE, SAVED, "/Groups/spaces/team/landing");
+    node("a", DRIVE, ARRIVED, "/Groups/spaces/team/landing/a");
+    node("m", DRIVE, ARRIVED, "/Groups/spaces/team/doc");
+    int[] calls = new int[1];
+    doAnswer(invocation -> {
+      NodeArrivalRequest request = invocation.getArgument(0);
+      if (request.nodeId().equals("a") && calls[0]++ == 0) {
+        return outcome(NodeArrivalStatus.FOLDER_OUTSIDE, ARRIVED);
+      }
+      return outcome(NodeArrivalStatus.WRITTEN, request.expectedList());
+    }).when(arrival).handleNode(any());
+
+    service.retry();
+
+    List<NodeArrivalRequest> requests = requests(3);
+    List<NodeArrivalRequest> restored = requests.stream().filter(request -> request.nodeId().equals("a")).toList();
+    assertEquals(2, restored.size());
+    assertEquals(NodeArrivalStep.arrival("landing", RESTORER), restored.get(0).steps().get(0));
+    assertTrue(restored.get(0).keptAccessCounts());
+    assertEquals(List.of(NodeArrivalStep.removal()), restored.get(1).steps());
+    assertTrue(restored.get(1).keptAccessCounts());
+    assertFalse(requests.stream().filter(request -> request.nodeId().equals("m")).findFirst().orElseThrow().keptAccessCounts());
+  }
+
+  /**
    * The folder found outside is the nearer kept ancestor the turn placed, not
    * the folder the record names: the WARN names the one the request merged.
    * Kills a WARN naming the record's folder.

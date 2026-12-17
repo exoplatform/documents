@@ -83,7 +83,11 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * {@link DocumentSpaceGuard#restoreAccessList}, source {@code retry}; the keys
  * read at its turn are removed once it is handled, a failure recorded after
  * them staying for the next run. A node that fails again stays recorded,
- * logged at ERROR with its id.
+ * logged at ERROR with its id. A node whose records hold a restore from the
+ * trash or the quarantine is decided, as the restore decides it, on its list
+ * plus the access it keeps for that restore (EXO-95007): whether its turn comes
+ * before or after the Recycle Bin gives that access back, the verdict is the
+ * same.
  */
 @Service
 public class ArrivalRetryService {
@@ -307,7 +311,9 @@ public class ArrivalRetryService {
         .distinct()
         .filter(folderId -> !waited.contains(folderId))
         .forEach(folderId -> placeUndecidedAncestors(node, folderId, landingFolderIds, state, waited, nearer));
-    NodeTurn turn = new NodeTurn(node, plan, keptBySpace, waited, nearer);
+    // a restore's node is decided on the access it keeps for that restore too, before or after the bin gives it back
+    boolean keptAccessCounts = kept.stream().anyMatch(record -> record.failureCase() == ArrivalFailureCase.RESTORE);
+    NodeTurn turn = new NodeTurn(node, plan, keptBySpace, waited, nearer, keptAccessCounts);
     boolean handled = switch (plan.kind()) {
     case FOLD -> conclude(turn, handleNode(turn, plan.steps(), plan.startingList(), plan.expectedList()));
     case CURRENT_LIST_TEST -> testCurrentList(turn, node.accessList());
@@ -511,7 +517,8 @@ public class ArrivalRetryService {
                                             node.space(),
                                             removals,
                                             plan.startingList(),
-                                            plan.expectedList());
+                                            plan.expectedList(),
+                                            turn.keptAccessCounts());
     return switch (outcome.status()) {
     case CHANGED -> removeOnly(node, folderIds, outcome.listRead());
     case GONE, MOVED_OUT -> {
@@ -542,12 +549,14 @@ public class ArrivalRetryService {
       if (list == null) {
         return true;
       }
+      // a removal alone takes no verdict: no access kept for a restore to count
       NodeArrivalOutcome outcome = handleNode(node.workspace(),
                                               node.id(),
                                               node.space(),
                                               List.of(NodeArrivalStep.removal()),
                                               null,
-                                              list);
+                                              list,
+                                              false);
       if (outcome.status() == NodeArrivalStatus.CHANGED && attempt < DocumentArrivalHandler.MAX_ATTEMPTS) {
         list = outcome.listRead();
         continue;
@@ -642,7 +651,13 @@ public class ArrivalRetryService {
                                         Map<String, List<String>> expectedList) {
     List<NodeArrivalStep> applied = steps.stream().map(step -> place(step, turn)).toList();
     RecordedNode node = turn.node();
-    NodeArrivalOutcome outcome = handleNode(node.workspace(), node.id(), node.space(), applied, startingList, expectedList);
+    NodeArrivalOutcome outcome = handleNode(node.workspace(),
+                                            node.id(),
+                                            node.space(),
+                                            applied,
+                                            startingList,
+                                            expectedList,
+                                            turn.keptAccessCounts());
     if (outcome.status() == NodeArrivalStatus.WRITTEN || outcome.status() == NodeArrivalStatus.UNCHANGED) {
       if (applied.stream().anyMatch(step -> step.rule() == NodeArrivalRule.REMOVAL)
           && steps.stream().noneMatch(step -> step.rule() == NodeArrivalRule.REMOVAL)) {
@@ -689,7 +704,8 @@ public class ArrivalRetryService {
                                         Space space,
                                         List<NodeArrivalStep> steps,
                                         Map<String, List<String>> startingList,
-                                        Map<String, List<String>> expectedList) {
+                                        Map<String, List<String>> expectedList,
+                                        boolean keptAccessCounts) {
     return getDocumentArrival().handleNode(new NodeArrivalRequest(workspace,
                                                                   nodeId,
                                                                   space,
@@ -698,7 +714,8 @@ public class ArrivalRetryService {
                                                                   DocumentArrival.SOURCE_RETRY,
                                                                   startingList,
                                                                   true,
-                                                                  expectedList));
+                                                                  expectedList,
+                                                                  keptAccessCounts));
   }
 
   /**
