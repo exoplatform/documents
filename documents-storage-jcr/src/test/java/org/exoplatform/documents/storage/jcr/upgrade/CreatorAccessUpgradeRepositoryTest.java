@@ -75,6 +75,7 @@ import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.jcr.core.nodetype.ExtendedNodeTypeManager;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.jcr.impl.core.UserSessions;
 import org.exoplatform.services.security.Authenticator;
@@ -101,6 +102,16 @@ class CreatorAccessUpgradeRepositoryTest {
   private static final String[]       EVERY_RIGHT = PermissionType.ALL;
 
   private static final String[]       READ        = new String[] { PermissionType.READ };
+
+  /** ecms's mixin of the access a node of the trash keeps for its restore, as the Recycle Bin's tests register it */
+  private static final String         RESTORE_ACCESS_TYPE = """
+      <nodeTypes xmlns:nt="http://www.jcp.org/jcr/nt/1.0" xmlns:mix="http://www.jcp.org/jcr/mix/1.0"
+                 xmlns:jcr="http://www.jcp.org/jcr/1.0">
+        <nodeType name="exo:restoreAccess" isMixin="true" hasOrderableChildNodes="false" primaryItemName="">
+          <propertyDefinitions>%s%s</propertyDefinitions>
+        </nodeType>
+      </nodeTypes>
+      """.formatted(multipleProperty("exo:restoreReaders"), multipleProperty("exo:restoreSpaces"));
 
   /** A former member of the space */
   private static final Identity       JOHN        = new Identity("john",
@@ -149,6 +160,10 @@ class CreatorAccessUpgradeRepositoryTest {
     repositoryService = JcrAclRepository.repositoryService();
     Session session = repository.getSystemSession(WORKSPACE);
     try {
+      ((ExtendedNodeTypeManager) session.getWorkspace()
+                                        .getNodeTypeManager()).registerNodeTypes(new ByteArrayInputStream(RESTORE_ACCESS_TYPE.getBytes(StandardCharsets.UTF_8)),
+                                                                                 ExtendedNodeTypeManager.IGNORE_IF_EXISTS,
+                                                                                 "text/xml");
       trashHomeCreated = !session.itemExists(TRASH_HOME);
       if (trashHomeCreated) {
         session.getRootNode().addNode(TRASH_HOME.substring(1), "nt:folder");
@@ -318,6 +333,34 @@ class CreatorAccessUpgradeRepositoryTest {
     assertEquals(Map.of("john", List.of(EVERY_RIGHT)), accessList(personal));
     verify(indexingService).reindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, report);
     verify(indexingService).reindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, limited);
+  }
+
+  /**
+   * A document in the trash, created by a member still whom only everyone's
+   * read matches, loses the creator's entry whether the Recycle Bin's own
+   * upgrade has already moved that read into the access kept for its restore
+   * or not yet (EXO-95007: the two upgrades run in no set order); a document
+   * of the drive that keeps access for a restore is decided on its list
+   * alone. Mutants: the trash pass not counting the access kept for a restore
+   * (the creator kept on the document whose read was moved); that access
+   * counted in a drive.
+   */
+  @Test
+  void testATrashedDocumentIsDecidedOnTheReadKeptForItsRestoreWhicheverUpgradeRunsFirst() throws Exception {
+    Map<String, String[]> kept = Map.of("mary", EVERY_RIGHT, "manager:/spaces/team", EVERY_RIGHT);
+    String moved = trash(document(MARY, documents + "/moved", kept));
+    keptForRestore(moved, "any");
+    String notYet = trash(document(MARY,
+                                   documents + "/not-yet",
+                                   Map.of("mary", EVERY_RIGHT, "manager:/spaces/team", EVERY_RIGHT, "any", READ)));
+    String live = document(MARY, documents + "/live", kept);
+    keptForRestore(live, "any");
+
+    assertEquals(CreatorAccessUpgradeRunStatus.COMPLETED, service.run().status());
+
+    assertEquals(Map.of("manager:/spaces/team", List.of(EVERY_RIGHT)), accessList(moved));
+    assertEquals(Map.of("manager:/spaces/team", List.of(EVERY_RIGHT), "any", List.of(READ)), accessList(notYet));
+    assertEquals(Map.of("mary", List.of(EVERY_RIGHT), "manager:/spaces/team", List.of(EVERY_RIGHT)), accessList(live));
   }
 
   /**
@@ -624,6 +667,27 @@ class CreatorAccessUpgradeRepositoryTest {
     } finally {
       session.logout();
     }
+  }
+
+  /**
+   * Keeps a reader on a node for its restore, as the Recycle Bin keeps the
+   * all-users read it takes off a node it deletes.
+   */
+  private void keptForRestore(String id, String reader) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      Node node = ((ExtendedSession) session).getNodeByIdentifier(id);
+      node.addMixin("exo:restoreAccess");
+      node.setProperty("exo:restoreReaders", new String[] { reader });
+      session.save();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private static String multipleProperty(String name) {
+    return "<propertyDefinition name=\"" + name + "\" requiredType=\"String\" autoCreated=\"false\" mandatory=\"false\" "
+        + "onParentVersion=\"COPY\" protected=\"false\" multiple=\"true\"><valueConstraints/></propertyDefinition>";
   }
 
   /** The node's list, one entry per permission, as a fresh session reads it */

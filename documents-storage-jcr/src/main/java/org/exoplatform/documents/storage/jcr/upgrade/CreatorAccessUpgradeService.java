@@ -95,7 +95,13 @@ import org.exoplatform.social.core.space.spi.SpaceService;
  * {@code upgrade}), which reads it again by id through a system session, checks
  * that it still belongs to the space, removes its creator's permissions but
  * those its folder grants them by name, keeps them for a creator still a member
- * whom no other entry matches (480367), and logs CREATOR_ACCESS_REMOVED. Before
+ * whom no other entry matches (480367), and logs CREATOR_ACCESS_REMOVED. A node
+ * of the trash or the quarantine is decided on its list plus the access it
+ * keeps for its restore (EXO-95007): the all-users read the Recycle Bin's own
+ * upgrade ({@code RecycleBinItemsUpgradePlugin}) takes off the items already
+ * in the trash is either still on its list or kept for its restore, so the
+ * verdict is the same whichever of the two runs first; a node of a drive is
+ * decided on its list alone. Before
  * that, the retry's records of the node are read: a node holding an arrival's
  * or a D-41 restore's record is read again by its id, and left to the retry
  * when it lies, by its own path, in a drive such a record names, whichever
@@ -689,6 +695,8 @@ public class CreatorAccessUpgradeService {
         return UpgradeNodeResult.HELD_BY_RETRY;
       }
     }
+    // a node of the trash or the quarantine, selected with no drive path, counts the access it keeps for its restore
+    boolean keptAccessCounts = underPath == null;
     NodeArrivalOutcome outcome;
     try {
       outcome = getDocumentArrival().handleNode(new NodeArrivalRequest(getWorkspace(),
@@ -699,7 +707,8 @@ public class CreatorAccessUpgradeService {
                                                                        DocumentArrival.SOURCE_UPGRADE,
                                                                        null,
                                                                        false,
-                                                                       null));
+                                                                       null,
+                                                                       keptAccessCounts));
     } catch (RepositoryException | RuntimeException e) {
       LOG.error("Node {} could not be handled: it is left as it is, the next run tries it again", nodeId, e);
       return UpgradeNodeResult.FAILED;

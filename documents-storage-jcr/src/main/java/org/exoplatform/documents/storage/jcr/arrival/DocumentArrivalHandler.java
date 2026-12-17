@@ -58,7 +58,9 @@ import org.exoplatform.social.core.space.model.Space;
  * it where it came from; and a restore from the trash or the quarantine
  * (D-41), for the user who restored it, a node the space does not keep taking
  * the space's entries only when that user could read it in the trash or the
- * quarantine. The trash and the quarantine lie outside every drive; a rename
+ * quarantine. A restored node is decided on its list plus the access it keeps
+ * for its restore, which the Recycle Bin gives back once this handling is
+ * done (EXO-95007). The trash and the quarantine lie outside every drive; a rename
  * or a move inside a drive is left alone. A restore from a trash kept in
  * another workspace than the drive's copies the node back, which fires no move:
  * it is not handled here.
@@ -172,8 +174,13 @@ public class DocumentArrivalHandler {
    * of the folder the restore lands in, only when its restorer could read it
    * at its path in the trash or the quarantine; otherwise it keeps its own
    * list without its creator's entries, the administrators' entry alone when
-   * nothing else is left. Its failure records name that restorer and that
-   * path, for the retry to decide from. A node is written only while its list is still the
+   * nothing else is left. The creator's verdict and that read count the access
+   * the node keeps for its restore (the all-users read and the space shares
+   * the Recycle Bin kept aside), as part of the list it holds once the restore
+   * gives that access back, after this handling; that access is not written
+   * here, and the space keeping a node is read on its own list. Its failure
+   * records name that restorer and that path, for the retry to decide from.
+   * A node is written only while its list is still the
    * one its verdict was decided from, and decided again when it changed. The
    * nodes are selected once, by the Listing's statement scoped to the restored
    * path, or by a walk when it fails; when that fails too, the restored node
@@ -385,7 +392,8 @@ public class DocumentArrivalHandler {
                                                                        : DocumentArrival.SOURCE_ARRIVAL,
                                                                   null,
                                                                   true,
-                                                                  list));
+                                                                  list,
+                                                                  true));
   }
 
   /**

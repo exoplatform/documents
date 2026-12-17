@@ -336,8 +336,10 @@ class CreatorAccessUpgradeServiceTest {
    * Each node goes to the helper with the member-keep rule alone, as the
    * upgrade, unguarded and from its current list; a drive's node must still
    * lie under the drive's Documents node, a trashed one under no path, the
-   * helper checking its restore path. Mutants: another rule or source; a
-   * guarded request; the path dropped, or given in the trash pass.
+   * helper checking its restore path; a trashed node alone is decided on the
+   * access it keeps for its restore (EXO-95007). Mutants: another rule or
+   * source; a guarded request; the path dropped, or given in the trash pass;
+   * the access kept for a restore counted in a drive, or not in the trash.
    */
   @Test
   void testEachNodeIsHandledByTheHelperWithTheMemberKeepRuleAsTheUpgrade() throws Exception {
@@ -356,10 +358,12 @@ class CreatorAccessUpgradeServiceTest {
     assertEquals(DocumentArrival.SOURCE_UPGRADE, inDrive.source());
     assertFalse(inDrive.guarded());
     assertNull(inDrive.startingList());
+    assertFalse(inDrive.keptAccessCounts());
     NodeArrivalRequest inTrash = requests.get(1);
     assertEquals("t1", inTrash.nodeId());
     assertSame(space, inTrash.space());
     assertNull(inTrash.underPath());
+    assertTrue(inTrash.keptAccessCounts());
   }
 
   /** Another run holds the lock: nothing is read or written. */
