@@ -316,6 +316,50 @@ class RecycleBinSpaceSecurityRepositoryTest {
   }
 
   /**
+   * A document with no list of its own, in a folder everyone reads through its
+   * public link, deleted, then its folder deleted: the bin keeps the entries
+   * it inherited, everyone's included, which a restore to the drive's root
+   * gives it as its own. The space starts keeping its documents inside: the
+   * folder's link is removed, and everyone's access does not come back with
+   * the document. Mutant: the items deleted from below the folder left as
+   * they are.
+   */
+  @Test
+  void everyonesAccessADocumentInheritedFromALinkedFolderDoesNotComeBack() throws Exception {
+    Session johnSession = UserSessions.of(repository, WORKSPACE, JOHN);
+    String folderId;
+    try {
+      Node folder = ((Node) johnSession.getItem(DOCUMENTS)).addNode("linked-" + UUID.randomUUID(), "nt:folder");
+      folder.addMixin("mix:referenceable");
+      setPermissions(folder, Map.of("member:/spaces/team", EVERY_RIGHT, "any", new String[] { PermissionType.READ }));
+      Node document = folder.addNode("plan.txt", "nt:file");
+      Node content = document.addNode("jcr:content", "nt:resource");
+      content.setProperty("jcr:data", new ByteArrayInputStream("text".getBytes(StandardCharsets.UTF_8)));
+      content.setProperty("jcr:mimeType", "text/plain");
+      content.setProperty("jcr:lastModified", Calendar.getInstance());
+      document.addMixin("mix:referenceable");
+      johnSession.save();
+      folderId = ((ExtendedNode) folder).getIdentifier();
+      documentId = ((ExtendedNode) document).getIdentifier();
+      assertTrue(reads(STRANGER));
+      itemId = trashStorage.moveToTrash(document, systemProvider, "john");
+      trashStorage.moveToTrash(folder, systemProvider, "john");
+    } finally {
+      johnSession.logout();
+    }
+    assertEquals(List.of(documentId), sharedOutside());
+
+    assertNotNull(exposureStorage.prepareLinkRemoval(space, folderId, true));
+
+    assertEquals(List.of(), sharedOutside());
+    restore(JOHN);
+    trashService.giveKeptAccess(WORKSPACE, documentId);
+    assertTrue(pathOfTheDocument().startsWith(DOCUMENTS + "/plan"), pathOfTheDocument());
+    assertFalse(accessList().containsKey("any"), accessList().toString());
+    assertFalse(reads(STRANGER));
+  }
+
+  /**
    * A user whom the folder gives add_node without set_property cannot create a
    * document there, and cannot restore one. Mutant: add_node alone asked.
    */
