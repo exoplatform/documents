@@ -801,13 +801,13 @@ public class JCRDeleteFileStorageTest {
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.openUserSession(repositoryService, mary)).thenReturn(userSession);
 
     doThrow(new AccessControlException("denied")).when(userSession)
-                                                 .checkPermission("/Groups/spaces/team/Documents", PermissionType.ADD_NODE);
+                                                 .checkPermission("/Groups/spaces/team/Documents", "add_node,set_property");
     assertThrows(IllegalAccessException.class, () -> jcrDeleteFileStorage.restoreFromTrash("trashed", mary));
     verify(trashStorage, never()).restoreFromTrash(anyString(), any());
     verify(userSession).logout();
     JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.getUserSessionProvider(any(), eq(mary)), never());
 
-    doNothing().when(userSession).checkPermission("/Groups/spaces/team/Documents", PermissionType.ADD_NODE);
+    doNothing().when(userSession).checkPermission("/Groups/spaces/team/Documents", "add_node,set_property");
     jcrDeleteFileStorage.restoreFromTrash("trashed", mary);
     verify(trashStorage).restoreFromTrash("/Trash/report.pdf", sessionProvider);
   }

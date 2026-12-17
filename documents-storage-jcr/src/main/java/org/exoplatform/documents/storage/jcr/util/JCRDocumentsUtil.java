@@ -92,6 +92,13 @@ import io.meeds.social.space.security.service.SpaceSecurityService;
 import lombok.SneakyThrows;
 
 public class JCRDocumentsUtil {
+
+  /**
+   * The permissions an add to a folder needs, as a session's check takes them:
+   * the ones {@link #canAdd} reads on the folder's entries.
+   */
+  public static final String                   ADD_PERMISSIONS                 = PermissionType.ADD_NODE + "," + PermissionType.SET_PROPERTY;
+
   /** The decisions of the listing the thread runs, by space and user */
   private static final ThreadLocal<Map<String, Boolean>> ACCESS_DECISIONS = new ThreadLocal<>();
 
