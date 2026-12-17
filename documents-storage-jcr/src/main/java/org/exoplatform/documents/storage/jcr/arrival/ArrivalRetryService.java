@@ -85,9 +85,9 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * them staying for the next run. A node that fails again stays recorded,
  * logged at ERROR with its id. A node whose records hold a restore from the
  * trash or the quarantine is decided, as the restore decides it, on its list
- * plus the access it keeps for that restore (EXO-95007): whether its turn comes
- * before or after the Recycle Bin gives that access back, the verdict is the
- * same.
+ * plus the access it keeps for that restore (EXO-95007): its creator's verdict
+ * and its restorer's read are taken on the same list whether its turn comes
+ * before or after the Recycle Bin gives that access back.
  */
 @Service
 public class ArrivalRetryService {
