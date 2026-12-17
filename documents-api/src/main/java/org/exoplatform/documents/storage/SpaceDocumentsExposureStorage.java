@@ -51,7 +51,8 @@ public interface SpaceDocumentsExposureStorage {
   /**
    * Lists the documents and folders of the space, in its drive or trashed or
    * quarantined from it, whose own access list holds at least one entry
-   * outside the space. A folder's children that inherit its access list are
+   * outside the space, or, in the trash, which keep such an access for their
+   * restore. A folder's children that inherit its access list are
    * not listed; shortcuts are not listed. An entry's place is decided by
    * {@link org.exoplatform.documents.util.SpaceAccessClassifier}, with the
    * identities of the access list of the space's drive root.
@@ -70,13 +71,15 @@ public interface SpaceDocumentsExposureStorage {
   /**
    * Reads a document again through a fresh system session before its public
    * link is removed and, when asked, takes the everyone entry off its own
-   * access list through its permission API; a document with no access list of
-   * its own has none to take off.
+   * access list through its permission API, and off the access a trashed
+   * document keeps for its restore; a document with neither has none to take
+   * off.
    *
    * @param space the space the document must still belong to
    * @param documentId the document's identifier
    * @param removeEveryone whether to take the everyone entry off the
-   *          document's own access list
+   *          document's own access list and off the access it keeps for its
+   *          restore
    * @return the document, or null when it no longer exists or no longer
    *         belongs to the space: then nothing was changed. A move committed
    *         after this read is not seen by the caller's next step.
