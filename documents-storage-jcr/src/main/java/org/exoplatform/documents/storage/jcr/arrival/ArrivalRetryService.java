@@ -87,7 +87,8 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * trash or the quarantine is decided, as the restore decides it, on its list
  * plus the access it keeps for that restore (EXO-95007): its creator's verdict
  * and its restorer's read are taken on the same list whether its turn comes
- * before or after the Recycle Bin gives that access back.
+ * before or after the Recycle Bin gives that access back, and on access it
+ * does not get on the paths {@link DocumentArrivalHandler} names.
  */
 @Service
 public class ArrivalRetryService {

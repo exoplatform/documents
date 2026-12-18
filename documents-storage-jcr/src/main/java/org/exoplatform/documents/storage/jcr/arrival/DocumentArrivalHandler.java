@@ -59,10 +59,13 @@ import org.exoplatform.social.core.space.model.Space;
  * (D-41), for the user who restored it, a node the space does not keep taking
  * the space's entries only when that user could read it in the trash or the
  * quarantine. A restored node is decided on its list plus the access it keeps
- * for its restore, which the Recycle Bin gives back once this handling is
- * done (EXO-95007). A node the Recycle Bin brings back to the drive it was
- * deleted from does not arrive (481581): it keeps its own list, its creator's
- * entry handled by 480367's rule. The trash and the quarantine lie outside every drive; a rename
+ * for its restore, which the Recycle Bin's restore gives back once this
+ * handling is done (EXO-95007), and nothing gives back on a give-back that
+ * fails, a space share the share service cannot make, or any other way out
+ * of the trash, the trash's own restores included (EXO-97850): such a node is
+ * decided on access it does not get. A node a restore brings back to the
+ * drive it was deleted from does not arrive (481581, 481621): it keeps its
+ * own list, its creator's entry handled by 480367's rule. The trash and the quarantine lie outside every drive; a rename
  * or a move inside a drive is left alone. A restore from a trash kept in
  * another workspace than the drive's copies the node back, which fires no move:
  * it is not handled here.
@@ -201,9 +204,9 @@ public class DocumentArrivalHandler {
    * nothing else is left. The creator's verdict and that read count the access
    * the node keeps for its restore (the all-users read and the space shares
    * the Recycle Bin kept aside), as part of the list it holds once the
-   * Recycle Bin's restore gives that access back, after this handling; the
-   * trash's own restores never give it back (EXO-97850), so a node they bring
-   * back is decided on access it does not get. That access is not written
+   * Recycle Bin's restore gives that access back, after this handling, but on
+   * the paths the class's Javadoc names, where the node is decided on access
+   * it does not get. That access is not written
    * here, and the space keeping a node is read on its own list. Its failure
    * records name that restorer and that path, for the retry to decide from.
    * A node is written only while its list is still the
@@ -343,8 +346,9 @@ public class DocumentArrivalHandler {
       }
       boolean kept = getDocumentArrival().isKeptBySpace(list, space);
       node.setKept(kept);
-      // named by the Recycle Bin as back to its own drive, a node takes no folder's entries: it waits on no kept
-      // ancestor and no ancestor of unknown verdict, only a direct child of a node whose read failed waiting above
+      // Kept by its space, or its restore named as back to its own drive, a node takes no folder's entries: it
+      // waits on no kept ancestor and no ancestor of unknown verdict, only a direct child of a node whose read
+      // failed waiting above
       RestoredNode dependency = kept || ownDrive ? null : getDependency(ancestors);
       NodeArrivalStep step;
       if (kept || ownDrive) {
@@ -454,8 +458,8 @@ public class DocumentArrivalHandler {
 
   /**
    * @param restoreSource true for a node that keeps its list, the space keeping
-   *          it or its restore named by the Recycle Bin as back to its own
-   *          drive, audited as {@code restore}; false for one that arrives,
+   *          it or its restore named as back to its own drive, audited as
+   *          {@code restore}; false for one that arrives,
    *          audited as {@code arrival}
    */
   private NodeArrivalOutcome handleNode(String workspace,
