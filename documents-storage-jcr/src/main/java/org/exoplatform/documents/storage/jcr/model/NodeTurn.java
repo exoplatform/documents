@@ -36,7 +36,8 @@ import java.util.function.Predicate;
  *          merge, with its {@code keptApplied} set, whose entries it takes
  * @param keptAccessCounts true when its records hold a restore from the trash
  *          or the quarantine: its verdicts count the access it keeps for that
- *          restore, which the Recycle Bin gives back after it
+ *          restore, which the Recycle Bin's restore gives back after it, but
+ *          on the paths {@code DocumentArrivalHandler} names
  * @param mergeDeferred set when a merge was deferred and the creator's entry
  *          handled: the node stays recorded
  * @param keptApplied set when the turn's own handling of the node ends
