@@ -45,6 +45,10 @@ import org.exoplatform.services.cms.documents.security.NodeArrivalStep;
  *          current-list test's merge, when the last arrival or restore
  *          record is an arrival's: the merge then needs that user's reading
  *          of the node at that path; null for a restore's
+ * @param testOwnDrive true when the last arrival or restore record is a
+ *          restore the Recycle Bin named as back to the node's own drive:
+ *          the current-list test then applies 480367's rule whatever the
+ *          list
  * @param versionRestoresOnly true when every record is a version restore's
  */
 public record ArrivalRetryPlan(ArrivalRetryPlanKind kind,
@@ -53,5 +57,6 @@ public record ArrivalRetryPlan(ArrivalRetryPlanKind kind,
                                Map<String, List<String>> expectedList,
                                String testFolderId,
                                ArrivalOrigin testOrigin,
+                               boolean testOwnDrive,
                                boolean versionRestoresOnly) {
 }

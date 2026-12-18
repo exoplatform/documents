@@ -186,6 +186,8 @@ public class FakeJcr {
 
   private Runnable                                    refreshAction;
 
+  private Runnable                                    saveAction;
+
   private java.util.function.Consumer<Item>           savedNodeAction;
 
   private final List<String>                          addedSinceSave   = new ArrayList<>();
@@ -358,6 +360,14 @@ public class FakeJcr {
 
   public void failNextSave(RepositoryException failure) {
     this.saveFailure = failure;
+  }
+
+  /**
+   * What the next save runs on the saving thread before it commits or fails,
+   * as the repository's synchronous listeners do.
+   */
+  public void onNextSave(Runnable saveAction) {
+    this.saveAction = saveAction;
   }
 
   public void setQueryHandler(Function<String, List<Item>> queryHandler) {
@@ -662,6 +672,11 @@ public class FakeJcr {
   }
 
   private void save() throws RepositoryException {
+    if (saveAction != null) {
+      Runnable action = saveAction;
+      saveAction = null;
+      action.run();
+    }
     if (saveFailure != null) {
       RepositoryException failure = saveFailure;
       saveFailure = null;
