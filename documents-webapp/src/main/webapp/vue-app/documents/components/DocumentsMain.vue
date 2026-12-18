@@ -1631,27 +1631,37 @@ export default {
       }));
     },
     saveVisibility(file, publicLinkEnabled, publicOptions) {
-      this.$documentFileService.saveVisibility(file)
-        .then(() => {
-          if (publicLinkEnabled && publicOptions) {
-            return this.$documentFileService.createDocumentPublicAccess(file.id, {
-              password: publicOptions.password,
-              expirationDate: publicOptions.expirationDate || 0,
-              hasPassword: publicOptions.hasPassword,
-            });
-          } else if (!publicLinkEnabled) {
-            return this.$documentFileService.revokeDocumentPublicAccess(file.id);
-          }
-        })
+      // The link is saved with the access, in one request: the server decides both before writing either
+      // (the link's space refusal once more before the link), so an access that takes the saving user's
+      // edit right away does not refuse the link's change
+      this.$documentFileService.saveVisibility(file, this.toPublicLinkChange(publicLinkEnabled, publicOptions))
         .then(() => {
           this.refreshFiles();
           this.$root.$emit('show-alert', {type: 'success', message: this.$t('documents.label.saveVisibility.success')});
           this.$root.$emit('visibility-saved');
         })
-        .catch(this.showSaveVisibilityError)
+        .catch(error => {
+          // A link refused after the access was saved: the list shows the access as it now stands
+          this.refreshFiles();
+          return this.showSaveVisibilityError(error);
+        })
         .finally(() => {
           this.loading = false;
         });
+    },
+    toPublicLinkChange(publicLinkEnabled, publicOptions) {
+      if (publicLinkEnabled === false) {
+        return {enabled: false};
+      } else if (publicLinkEnabled && publicOptions) {
+        return {
+          enabled: true,
+          password: publicOptions.password,
+          expirationDate: publicOptions.expirationDate || 0,
+          hasPassword: publicOptions.hasPassword,
+        };
+      }
+      // A save that does not carry the link's state, or a link the space keeps from changing: the link is left as it is
+      return null;
     },
     showSaveVisibilityError(error) {
       // A refusal of the space's settings answers 403 with the rule's code
