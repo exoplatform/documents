@@ -63,9 +63,11 @@ import org.exoplatform.social.core.space.model.Space;
  * handling is done (EXO-95007), and nothing gives back on a give-back that
  * fails, a space share the share service cannot make, or any other way out
  * of the trash, the trash's own restores included (EXO-97850): such a node is
- * decided on access it does not get. A node a restore brings back to the
- * drive it was deleted from does not arrive (481581, 481621): it keeps its
- * own list, its creator's entry handled by 480367's rule. The trash and the quarantine lie outside every drive; a rename
+ * decided on access it does not get. A node a restore names as back in the
+ * drive it was deleted from ({@link RestoreToOwnDrive}: for the trash's
+ * restores and the quarantine's release, a node whose recorded drive holds
+ * its restore path) does not arrive (481581, 481621): it keeps its own list,
+ * its creator's entry handled by 480367's rule. The trash and the quarantine lie outside every drive; a rename
  * or a move inside a drive is left alone. A restore from a trash kept in
  * another workspace than the drive's copies the node back, which fires no move:
  * it is not handled here.

@@ -520,8 +520,10 @@ public class TrashStorageImpl implements TrashStorage {
 
   /**
    * The all-users read access the item and what it holds give of their own is
-   * withdrawn as they enter a bin, and kept for their restore, which gives it
-   * back ({@link TrashService#keepReadAccess}).
+   * withdrawn as they enter a bin, and kept for their restore, which the
+   * Recycle Bin's restore gives back ({@link TrashService#keepReadAccess}); a
+   * give-back that fails and any other way out of the trash, the trash's own
+   * restores included (EXO-97850), give it nothing back.
    */
   void withdrawAllUsersAccess(Node item, List<String> relativePaths) throws RepositoryException {
     for (String relativePath : relativePaths) {

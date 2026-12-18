@@ -315,7 +315,8 @@ public class ArrivalRetryService {
         .distinct()
         .filter(folderId -> !waited.contains(folderId))
         .forEach(folderId -> placeUndecidedAncestors(node, folderId, landingFolderIds, state, waited, nearer));
-    // a restore's node is decided on the access it keeps for that restore too, before or after the bin gives it back
+    // a restore's node is decided on the access it keeps for that restore too, before or after the bin gives it back,
+    // and on the paths where nothing gives it back (DocumentArrivalHandler)
     boolean keptAccessCounts = kept.stream().anyMatch(record -> record.failureCase() == ArrivalFailureCase.RESTORE);
     NodeTurn turn = new NodeTurn(node, plan, keptBySpace, waited, nearer, keptAccessCounts);
     boolean handled = switch (plan.kind()) {
