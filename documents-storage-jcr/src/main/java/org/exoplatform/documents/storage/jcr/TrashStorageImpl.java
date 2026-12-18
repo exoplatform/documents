@@ -22,6 +22,7 @@ import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.documents.model.TrashElementNodeFilter;
 import org.exoplatform.documents.service.RecycleBinService;
 import org.exoplatform.documents.storage.TrashStorage;
+import org.exoplatform.documents.storage.jcr.arrival.JCRRecycleBinDriveMark;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.cms.documents.TrashService;
@@ -86,6 +87,8 @@ public class TrashStorageImpl implements TrashStorage {
 
   private TrashService           trashService;
 
+  private JCRRecycleBinDriveMark driveMark;
+
   private String                 trashWorkspace;
 
   private String                 trashHome;
@@ -108,6 +111,7 @@ public class TrashStorageImpl implements TrashStorage {
     this.identityManager = identityManager;
     this.spaceService = spaceService;
     this.trashService = trashService;
+    this.driveMark = new JCRRecycleBinDriveMark(nodeHierarchyCreator, identityManager, spaceService);
     this.trashWorkspace = initParams.getValueParam(TRASH_WORKSPACE).getValue();
     this.trashHome = initParams.getValueParam(TRASH_HOME_PATH).getValue();
     ExoContainer manager = ExoContainerContext.getCurrentContainer();
@@ -1100,7 +1104,8 @@ public class TrashStorageImpl implements TrashStorage {
     Session restoreSession = sessionProvider.getSession(restoreWorkspace,  manageableRepository);
 
     if (restoreWorkspace.equals(trashWorkspaceName)) {
-      trashNodeSession.getWorkspace().move(trashNodePath, restorePath);
+      // Back into the drive it was deleted from, the node is no arrival (481621).
+      driveMark.moveBack(trashNodeSession, trashNodePath, restorePath);
     } else {
       //clone node
       restoreSession.getWorkspace().clone(trashWorkspaceName, trashNodePath, restorePath, true);
@@ -1213,7 +1218,10 @@ public class TrashStorageImpl implements TrashStorage {
    * when it lies under a folder that moved, in a save of its own. The Recycle Bin an item
    * is in is the one of the drive it was deleted from, whatever the folder
    * becomes: where it is restored to follows the folder inside that drive,
-   * and an item whose folder left it keeps the path it had. A node that
+   * and an item whose folder left it keeps the path it had, its restore
+   * finding the folder by its id or the drive's root. A node of the quarantine
+   * follows its folder wherever it goes, its release having no other place to
+   * go to, whatever drive it records. A node that
    * cannot be rewritten is reported and left as it was, and the others still
    * follow.
    */
@@ -1233,7 +1241,7 @@ public class TrashStorageImpl implements TrashStorage {
       String newRestorePath = newPath + restorePath.substring(movedPath.length());
       String ownerId = node.hasProperty(NodeTypeConstants.RECYCLE_BIN_OWNER) ? node.getProperty(NodeTypeConstants.RECYCLE_BIN_OWNER).getString()
                                                                               : null;
-      if (ownerId != null
+      if (ownerId != null && node.getPath().startsWith(this.trashHome + "/")
           && !ownerId.equals(JCRDocumentsUtil.resolveRecycleBinOwner(newRestorePath, nodeHierarchyCreator, identityManager, spaceService, trashProvider))) {
         return;
       }

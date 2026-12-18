@@ -38,6 +38,11 @@
   </component>
 
   <component>
+    <key>org.exoplatform.services.cms.documents.security.RecycleBinDriveMark</key>
+    <type>org.exoplatform.documents.storage.jcr.arrival.JCRRecycleBinDriveMark</type>
+  </component>
+
+  <component>
     <key>org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector</key>
     <type>org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector</type>
     <init-params>

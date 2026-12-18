@@ -42,7 +42,7 @@ import java.util.function.Predicate;
  * @param keptApplied set when the turn's own handling of the node ends
  *          written or unchanged with a 480367 step among the steps it
  *          applied: a step the space keeping the node gives, or one a
- *          restore the Recycle Bin named as back to its own drive gives
+ *          restore named as back to its own drive gives
  *          whatever the list; a turn rewritten without its merges, its
  *          folder gone, leaves it unset
  */
