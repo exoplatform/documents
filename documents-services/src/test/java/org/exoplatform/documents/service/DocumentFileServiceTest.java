@@ -1946,6 +1946,10 @@ public class DocumentFileServiceTest {
     assertFalse(refusal instanceof DocumentSharingRefusedException);
     assertThrows(IllegalAccessException.class, () -> documentFileService.shareDocument("123", 5L, 1L, false));
     assertThrows(IllegalAccessException.class, () -> documentFileService.shareDocument("123", 404L, 1L, false));
+    // The check a caller runs before writing something else with the access refuses the same user, the same way
+    IllegalAccessException checkRefusal = assertThrows(IllegalAccessException.class,
+                                                       () -> documentFileService.checkCanUpdatePermissions("123", request(), 1L));
+    assertFalse(checkRefusal instanceof DocumentSharingRefusedException);
 
     verify(documentFileStorage, never()).getAccessChange(anyString(), any(), any(), any());
     verify(documentFileStorage, never()).getDocumentSpace(anyString());
