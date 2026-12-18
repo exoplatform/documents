@@ -339,9 +339,6 @@ class TrashedDocumentReadByIdTest {
 
   @Test
   void moveDocumentAnswersATrashedFileToAdministratorsOnly() throws Exception {
-    // no space keeps these documents inside: the moves are decided here on the trash only
-    JCRDocumentFileStorage storage = Mockito.spy(TrashedDocumentReadByIdTest.storage);
-    Mockito.doReturn(Mockito.mock(DocumentSpaceGuard.class)).when(storage).getDocumentSpaceGuard();
     moveToTrash();
     ConversationState.setCurrent(new ConversationState(SHAREE));
     assertDoesNotThrow(() -> storage.moveDocument(0L, fileId, MOVE_DEST, SHAREE, ""),
@@ -672,7 +669,21 @@ class TrashedDocumentReadByIdTest {
                                       null,
                                       bulkStorageActionService,
                                       null,
-                                      trashStorage);
+                                      trashStorage) {
+      // no space keeps these documents inside: every read, move and download is decided here on the trash only
+      private final DocumentSpaceGuard guard = Mockito.mock(DocumentSpaceGuard.class);
+
+      @Override
+      protected DocumentSpaceGuard getDocumentSpaceGuard() {
+        return guard;
+      }
+
+      @Override
+      protected String getSpacesRoot() {
+        // the storage is built without its hierarchy creator: no space's drive lies here
+        return "/Groups/spaces";
+      }
+    };
   }
 
   private static String nodeTypes(String definitions) {

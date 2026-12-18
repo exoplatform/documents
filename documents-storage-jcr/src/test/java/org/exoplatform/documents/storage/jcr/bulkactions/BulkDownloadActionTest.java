@@ -27,8 +27,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -38,6 +42,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
@@ -45,6 +50,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -60,6 +66,7 @@ import org.slf4j.LoggerFactory;
 
 import org.exoplatform.container.ExoContainer;
 import org.exoplatform.container.ExoContainerContext;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.ActionData;
 import org.exoplatform.documents.model.ActionStatus;
 import org.exoplatform.documents.model.AbstractNode;
@@ -68,6 +75,7 @@ import org.exoplatform.documents.model.FileNode;
 import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.model.FolderNode;
 import org.exoplatform.documents.storage.jcr.model.DownloadBudget;
+import org.exoplatform.documents.storage.jcr.util.DownloadWalkFilter;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.Identity;
@@ -495,6 +503,273 @@ class BulkDownloadActionTest {
     assertEquals(before, archivesInTempDirectory());
   }
 
+  /**
+   * A shortcut target of a space keeping its documents inside, met by the
+   * walk, ends the download refused: no archive, no temporary copy, the
+   * refusal logged once in the space security audit for the download's user on
+   * the REST channel and never as a warning; the action stays listed, ended,
+   * for its fetch to answer the refusal, and its end is told with the REFUSED
+   * status. Mutants: the walk's targets not decided; the refusal caught as a
+   * failure; an archive built; the refusal not logged; the action forgotten.
+   */
+  @Test
+  void aWalkThatMeetsAProtectedTargetEndsRefusedWithNoArchive() throws Exception {
+    ActionData download = startDownload("7", "alice");
+    FileNode item = new FileNode();
+    item.setId("1");
+    Node node = mock(Node.class);
+    when(node.getParent()).thenReturn(mock(Node.class));
+    Node target = mock(Node.class);
+    DocumentSharingRefusedException refusal = spy(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                      3L,
+                                                                                      "target",
+                                                                                      DocumentSharingRefusedException.DOWNLOAD_ACTION));
+    doNothing().when(refusal).audit(anyString(), anyString());
+    DownloadSpaceCheck spaceCheck = mock(DownloadSpaceCheck.class);
+    when(spaceCheck.check(target)).thenReturn(refusal);
+    ListenerService listener = mock(ListenerService.class);
+    List<String> broadcastStatuses = new ArrayList<>();
+    doAnswer(invocation -> {
+      ActionData told = invocation.getArgument(2);
+      broadcastStatuses.add(told.getStatus() + (told.isEnded() ? "/ended" : ""));
+      return null;
+    }).when(listener).broadcast(anyString(), any(), any());
+    Set<String> before = archivesInTempDirectory();
+    Logger logger = (Logger) LoggerFactory.getLogger(ActionThread.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+
+    try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
+      util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
+      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                  anyString(),
+                                                  anyString(),
+                                                  anyString(),
+                                                  any(Node.class),
+                                                  any(),
+                                                  any(DownloadBudget.class)))
+          .thenAnswer(invocation -> {
+            // the walk meets the shortcut's target and tests it
+            Files.writeString(Path.of(invocation.getArgument(3, String.class), "copied.txt"), "copied");
+            invocation.<Predicate<Node>> getArgument(5).test(target);
+            return null;
+          });
+      newThread(download, List.of(item), listener, Map.of(ActionThread.DOWNLOAD_SPACE_CHECK, spaceCheck)).processAction();
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertEquals(ActionStatus.REFUSED.name(), download.getStatus());
+    assertNull(download.getDownloadZipPath());
+    assertEquals(before, archivesInTempDirectory());
+    assertEquals(Set.of(), temporaryFoldersInTempDirectory());
+    verify(refusal).audit("alice", DocumentSharingRefusedException.REST_CHANNEL);
+    assertTrue(appender.list.stream().noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.WARN)),
+               appender.list::toString);
+    assertTrue(service.isListed(download), "kept for its fetch");
+    assertTrue(download.isEnded());
+    assertEquals(ActionStatus.REFUSED.name() + "/ended", broadcastStatuses.get(broadcastStatuses.size() - 1));
+  }
+
+  /**
+   * A node the walk enters in a space keeping its documents inside, a space's
+   * drive, a deleted item or a version, ends the download refused as a
+   * protected target does, logged once; a node whose space cannot be read
+   * fails it closed. Mutants: the entered nodes not decided; the refusal
+   * caught as a failure.
+   */
+  @Test
+  void aWalkThatEntersAProtectedSpaceEndsRefused() throws Exception {
+    ActionData download = startDownload("7", "alice");
+    ActionData unreadable = startDownload("8", "alice");
+    FileNode item = new FileNode();
+    item.setId("1");
+    Node node = mock(Node.class);
+    when(node.getParent()).thenReturn(mock(Node.class));
+    Node drive = mock(Node.class);
+    Node unknown = mock(Node.class);
+    DocumentSharingRefusedException refusal = spy(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                      3L,
+                                                                                      "drive",
+                                                                                      DocumentSharingRefusedException.DOWNLOAD_ACTION));
+    doNothing().when(refusal).audit(anyString(), anyString());
+    DownloadSpaceCheck spaceCheck = mock(DownloadSpaceCheck.class);
+    when(spaceCheck.checkEntered(drive)).thenReturn(refusal);
+    when(spaceCheck.checkEntered(unknown)).thenThrow(new javax.jcr.RepositoryException("unreadable"));
+    java.util.concurrent.atomic.AtomicInteger walks = new java.util.concurrent.atomic.AtomicInteger();
+    Set<String> before = archivesInTempDirectory();
+
+    try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
+      util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
+      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                  anyString(),
+                                                  anyString(),
+                                                  anyString(),
+                                                  any(Node.class),
+                                                  any(),
+                                                  any(DownloadBudget.class)))
+          .thenAnswer(invocation -> {
+            // the walk enters the node the download is about to walk or copy: the first download a drive, the second an unreadable node
+            invocation.<DownloadWalkFilter> getArgument(5).enter(walks.getAndIncrement() == 0 ? drive : unknown);
+            return null;
+          });
+      newThread(download, List.of(item), mock(ListenerService.class), Map.of(ActionThread.DOWNLOAD_SPACE_CHECK, spaceCheck))
+                                                                                                                     .processAction();
+      newThread(unreadable, List.of(item), mock(ListenerService.class), Map.of(ActionThread.DOWNLOAD_SPACE_CHECK, spaceCheck))
+                                                                                                                       .processAction();
+    }
+
+    assertEquals(ActionStatus.REFUSED.name(), download.getStatus());
+    assertNull(download.getDownloadZipPath());
+    verify(refusal).audit("alice", DocumentSharingRefusedException.REST_CHANNEL);
+    assertEquals(ActionStatus.FAILED.name(), unreadable.getStatus());
+    assertNull(unreadable.getDownloadZipPath());
+    assertEquals(before, archivesInTempDirectory());
+  }
+
+  /**
+   * A target whose space cannot be read fails the download closed: no
+   * archive, no temporary copy, the download forgotten. Mutant: the failure
+   * caught as a refusal, or the target followed.
+   */
+  @Test
+  void aWalkThatCannotReadATargetsSpaceFailsWithNoArchive() throws Exception {
+    ActionData download = startDownload("7", "alice");
+    FileNode item = new FileNode();
+    item.setId("1");
+    Node node = mock(Node.class);
+    when(node.getParent()).thenReturn(mock(Node.class));
+    Node target = mock(Node.class);
+    DownloadSpaceCheck spaceCheck = mock(DownloadSpaceCheck.class);
+    when(spaceCheck.check(target)).thenThrow(new javax.jcr.RepositoryException("unreadable"));
+    Set<String> before = archivesInTempDirectory();
+
+    try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
+      util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
+      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                  anyString(),
+                                                  anyString(),
+                                                  anyString(),
+                                                  any(Node.class),
+                                                  any(),
+                                                  any(DownloadBudget.class)))
+          .thenAnswer(invocation -> {
+            invocation.<Predicate<Node>> getArgument(5).test(target);
+            return null;
+          });
+      newThread(download, List.of(item), mock(ListenerService.class), Map.of(ActionThread.DOWNLOAD_SPACE_CHECK, spaceCheck))
+                                                                                                                     .processAction();
+    }
+
+    assertEquals(ActionStatus.FAILED.name(), download.getStatus());
+    assertNull(download.getDownloadZipPath());
+    assertEquals(before, archivesInTempDirectory());
+    assertEquals(Set.of(), temporaryFoldersInTempDirectory());
+    assertFalse(service.isListed(download));
+    assertTrue(download.isEnded());
+  }
+
+  /**
+   * A target the download leaves out is not decided; any other is decided by
+   * the walk's check, then followed. Mutants: the left-out target decided; the
+   * decided target not followed.
+   */
+  @Test
+  void aWalkDecidesEveryTargetItFollows() throws Exception {
+    ActionData download = startDownload("7", "alice");
+    FileNode item = new FileNode();
+    item.setId("1");
+    Node node = mock(Node.class);
+    when(node.getParent()).thenReturn(mock(Node.class));
+    Node trashed = mock(Node.class);
+    Node followed = mock(Node.class);
+    DownloadSpaceCheck spaceCheck = mock(DownloadSpaceCheck.class);
+    List<Boolean> skipped = new ArrayList<>();
+
+    try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
+      util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
+      util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                  anyString(),
+                                                  anyString(),
+                                                  anyString(),
+                                                  any(Node.class),
+                                                  any(),
+                                                  any(DownloadBudget.class)))
+          .thenAnswer(invocation -> {
+            Predicate<Node> walkTarget = invocation.getArgument(5);
+            skipped.add(walkTarget.test(trashed));
+            skipped.add(walkTarget.test(followed));
+            return null;
+          });
+      newThread(download,
+                List.of(item),
+                mock(ListenerService.class),
+                Map.of(ActionThread.DOWNLOAD_SKIP_TARGET,
+                       (Predicate<Node>) candidate -> candidate == trashed,
+                       ActionThread.DOWNLOAD_SPACE_CHECK,
+                       spaceCheck)).processAction();
+    }
+
+    assertEquals(List.of(true, false), skipped);
+    verify(spaceCheck, never()).check(trashed);
+    verify(spaceCheck).check(followed);
+    assertEquals(ActionStatus.DONE_SUCCESSFULLY.name(), download.getStatus());
+  }
+
+  /**
+   * A download that failed, or was cancelled, leaves nothing to fetch: it is
+   * forgotten before its end is told, ended; a finished one is told ended and
+   * stays listed for its fetch. Mutants: the failed or cancelled action kept
+   * listed; the end told before the mark.
+   */
+  @Test
+  void aFailedOrCancelledDownloadIsForgottenBeforeItsEndIsTold() throws Exception {
+    for (String outcome : List.of("failed", "cancelled", "done")) {
+      ActionData download = startDownload("7", "alice");
+      FileNode item = new FileNode();
+      item.setId("1");
+      Node node = mock(Node.class);
+      when(node.getParent()).thenReturn(mock(Node.class));
+      ListenerService listener = mock(ListenerService.class);
+      List<String> told = new ArrayList<>();
+      doAnswer(invocation -> {
+        ActionData action = invocation.getArgument(2);
+        told.add(action.getStatus() + "/" + action.isEnded() + "/" + service.isListed(action));
+        return null;
+      }).when(listener).broadcast(anyString(), any(), any());
+
+      try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
+        util.when(() -> JCRDocumentsUtil.getNodeByIdentifier(any(), anyString())).thenReturn(node);
+        util.when(() -> JCRDocumentsUtil.createFile(any(Node.class),
+                                                    anyString(),
+                                                    anyString(),
+                                                    anyString(),
+                                                    any(Node.class),
+                                                    any(),
+                                                    any(DownloadBudget.class)))
+            .thenAnswer(invocation -> {
+              if (outcome.equals("failed")) {
+                throw new IOException("cannot copy the document");
+              } else if (outcome.equals("cancelled")) {
+                download.setStatus(ActionStatus.CANCELED.name());
+              }
+              return null;
+            });
+        newThread(download, List.of(item), listener).processAction();
+      }
+
+      String last = told.get(told.size() - 1);
+      switch (outcome) {
+      case "failed" -> assertEquals(ActionStatus.FAILED.name() + "/true/false", last, outcome);
+      case "cancelled" -> assertEquals(ActionStatus.CANCELED.name() + "/true/false", last, outcome);
+      default -> assertEquals(ActionStatus.DONE_SUCCESSFULLY.name() + "/true/true", last, outcome);
+      }
+      assertEquals(1, told.stream().filter(status -> status.contains("/true/")).count(), "its end is told once: " + told);
+      service.discardDownloadArchive(download);
+    }
+  }
+
   @Test
   void theTemporaryCopiesOfADownloadWhoseArchiveCannotBeBuiltAreDeleted() throws Exception {
     ActionData download = startDownload("7", "alice");
@@ -640,6 +915,14 @@ class BulkDownloadActionTest {
     }
   }
 
+  private Set<String> temporaryFoldersInTempDirectory() throws Exception {
+    try (Stream<Path> files = Files.list(tempDir)) {
+      return files.map(path -> path.getFileName().toString())
+                  .filter(name -> name.startsWith(BulkStorageActionService.TEMP_DOWNLOAD_FOLDER_PREFIX))
+                  .collect(Collectors.toSet());
+    }
+  }
+
   private void bindContainer() {
     ExoContainerContext.setCurrentContainer(container);
   }
@@ -677,6 +960,13 @@ class BulkDownloadActionTest {
   }
 
   private ActionThread newThread(ActionData action, List<AbstractNode> items, ListenerService listenerService) {
+    return newThread(action, items, listenerService, Collections.emptyMap());
+  }
+
+  private ActionThread newThread(ActionData action,
+                                 List<AbstractNode> items,
+                                 ListenerService listenerService,
+                                 Map<String, Object> params) {
     return new ActionThread(null,
                      null,
                      service,
@@ -684,7 +974,7 @@ class BulkDownloadActionTest {
                      null,
                      action,
                      null,
-                     Collections.emptyMap(),
+                     params,
                      mock(Session.class),
                      items,
                      1L);

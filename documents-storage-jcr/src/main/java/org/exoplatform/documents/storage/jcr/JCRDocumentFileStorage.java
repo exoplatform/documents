@@ -26,7 +26,6 @@ import java.net.URLDecoder;
 import java.security.AccessControlException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.*;
@@ -48,7 +47,6 @@ import javax.xml.transform.dom.DOMSource;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.fileupload2.core.FileUploadException;
-import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.math.NumberUtils;
@@ -60,14 +58,18 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.commons.utils.PropertyManager;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.commons.utils.IOUtil;
+import org.exoplatform.documents.constant.ContentReadKind;
 import org.exoplatform.documents.constant.TranscriptionStatus;
 import org.exoplatform.documents.constant.UploadConflictAction;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
+import org.exoplatform.documents.exception.DownloadEndedRefusedException;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.bulkactions.ActionThread;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
+import org.exoplatform.documents.storage.jcr.bulkactions.DownloadSpaceCheck;
 import org.exoplatform.documents.storage.jcr.search.DocumentFileSearchResult;
 import org.exoplatform.documents.storage.jcr.search.DocumentPagedTextExtractor;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
@@ -85,6 +87,7 @@ import org.exoplatform.services.context.DocumentContext;
 import org.exoplatform.services.cms.documents.NewDocumentTemplate;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.BasePath;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
@@ -447,8 +450,64 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     }
   }
 
+  /**
+   * {@inheritDoc}
+   * <p>
+   * The document is read as {@link #getDocumentContent} reads it, through the
+   * user's session, a shortcut followed to its target; its space is decided by
+   * {@link DocumentSpaceGuard#getKeptInsideSpace}, its stored media type by
+   * {@link DocumentSpaceGuard#isStoredAs}.
+   */
+  @Override
+  public boolean checkContentRead(String documentId,
+                                  String aclIdentity,
+                                  ContentReadKind readKind) throws DocumentSharingRefusedException {
+    Identity identity = identityRegistry.getIdentity(String.valueOf(aclIdentity));
+    SessionProvider sessionProvider = null;
+    try {
+      ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
+      sessionProvider = getUserSessionProvider(repositoryService, identity);
+      Session session = sessionProvider.getSession(COLLABORATION, manageableRepository);
+      Node node = getDecidedNode(session, documentId, identity);
+      Node file = node;
+      if (file != null && file.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
+        file = getDecidedNode(session, file.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString(), identity);
+      }
+      if (file == null) {
+        // a document the user does not read: its read answers as such
+        return false;
+      }
+      DocumentSpaceGuard guard = getDocumentSpaceGuard();
+      Space space = guard.getKeptInsideSpace(node, new HashMap<>());
+      if (space == null) {
+        return false;
+      }
+      if (readKind == ContentReadKind.DOWNLOAD
+          || !DocumentSpaceGuard.isStoredAs(file,
+                                            readKind == ContentReadKind.IMAGE ? DocumentSpaceGuard.IMAGE_TYPES
+                                                                              : DocumentSpaceGuard.MEDIA_TYPES)) {
+        throw new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                  space.getSpaceId(),
+                                                  guard.getDocumentIdentifier(node),
+                                                  DocumentSharingRefusedException.DOWNLOAD_ACTION);
+      }
+      return true;
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Whether the space of document " + documentId + " lets it be read could not be decided", e);
+    } finally {
+      if (sessionProvider != null) {
+        sessionProvider.close();
+      }
+    }
+  }
+
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
     return DocumentSpaceGuard.getInstance();
+  }
+
+  /** @return the path of the folder holding the spaces' drives */
+  protected String getSpacesRoot() {
+    return nodeHierarchyCreator.getJcrPath(BasePath.CMS_GROUPS_PATH) + "/spaces";
   }
 
   @Override
@@ -4950,7 +5009,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   public void downloadDocuments(int actionId,
                                 List<AbstractNode> documents,
                                 Identity identity,
-                                long authenticatedUserId) throws ObjectNotFoundException {
+                                long authenticatedUserId) throws ObjectNotFoundException, DocumentSharingRefusedException {
     SessionProvider sessionProvider = null;
     try {
       ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
@@ -4959,16 +5018,29 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                                    manageableRepository);
       // a missing document and one in the trash, which only the platform administrators
       // read, are left out alike
-      List<AbstractNode> readable = documents.stream()
-                                             .filter(document -> getUserNodeByIdentifier(session,
-                                                                                         document.getId(),
-                                                                                         identity) != null)
-                                             .toList();
+      List<AbstractNode> readable = new ArrayList<>();
+      List<Node> readableNodes = new ArrayList<>();
+      for (AbstractNode document : documents) {
+        Node node = getUserNodeByIdentifier(session, document.getId(), identity);
+        if (node != null) {
+          readable.add(document);
+          readableNodes.add(node);
+        }
+      }
       if (readable.isEmpty()) {
         LOG.debug("No document to download for user {}", identity == null ? null : identity.getUserId());
         throw new ObjectNotFoundException("No document to download");
       }
       ActionData actionData = new ActionData();
+      // the selection is decided before the download starts: one document of a
+      // space keeping its documents inside refuses it whole
+      DownloadSpaceCheck selectionCheck = new DownloadSpaceCheck(getDocumentSpaceGuard(), getSpacesRoot(), actionData.getReadSpaces());
+      for (Node node : readableNodes) {
+        DocumentSharingRefusedException refusal = selectionCheck.check(node);
+        if (refusal != null) {
+          throw refusal;
+        }
+      }
       actionData.setActionId(String.valueOf(actionId));
       actionData.setActionType(ActionType.DOWNLOAD.name());
       actionData.setNumberOfItems(readable.size());
@@ -4984,11 +5056,15 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                                  actionData,
                                                  null,
                                                  Map.of(ActionThread.DOWNLOAD_SKIP_TARGET,
-                                                        (Predicate<Node>) target -> isHiddenInTrash(target, identity)),
+                                                        (Predicate<Node>) target -> isHiddenInTrash(target, identity),
+                                                        // the walk decides the targets it follows and the nodes it enters on settings it reads again
+                                                        ActionThread.DOWNLOAD_SPACE_CHECK,
+                                                        new DownloadSpaceCheck(getDocumentSpaceGuard(), getSpacesRoot(), actionData.getReadSpaces())),
                                                  authenticatedUserId);
 
     } catch (RepositoryException e) {
-      LOG.error("Error execute download", e);
+      // a download whose repository, or a selected document's space, cannot be read is not started
+      throw new IllegalStateException("The download of documents could not be started", e);
     } finally {
       if (sessionProvider != null) {
         sessionProvider.close();
@@ -4996,30 +5072,150 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     }
   }
 
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  @Deprecated(since = "7.3.0", forRemoval = true)
   public byte[] getDownloadZipBytes(int actionId, String userName) throws IOException {
-    ActionData actionData = bulkStorageActionService.getActionData(String.valueOf(actionId), userName);
-    String zipPath = actionData == null ? null : actionData.takeDownloadZipPath();
-    if (zipPath != null) {
-      byte[] filesBytes;
-      try {
-        filesBytes = FileUtils.readFileToByteArray(new File(zipPath));
-      } catch (NoSuchFileException | FileNotFoundException e) {
-        return new byte[0];
-      } finally {
-        Files.deleteIfExists(Path.of(zipPath));
-      }
-      if (actionData.getStatus().equals(ActionStatus.CANCELED.name())) {
-        try {
-          listenerService.broadcast("bulk_actions_document_event", actionData.getIdentity(), actionData);
-        } catch (Exception e) {
-          LOG.error("cannot broadcast bulk action event");
-        }
-        return new byte[0];
-      }
-      bulkStorageActionService.removeActionData(actionData);
-      return filesBytes;
-    } else
+    Path archive;
+    try {
+      archive = takeDownloadArchive(actionId, userName);
+    } catch (ObjectNotFoundException | DownloadArchiveNotReadyException | DocumentSharingRefusedException e) {
+      LOG.debug("No archive of download {} served to user {}", actionId, userName, e);
       return new byte[0];
+    }
+    try {
+      return Files.readAllBytes(archive);
+    } finally {
+      Files.deleteIfExists(archive);
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   * <p>
+   * A download refused, refused again or cancelled is forgotten here, its
+   * archive deleted; one handed over is forgotten as well. A failed one was
+   * forgotten by its thread.
+   */
+  @Override
+  public Path takeDownloadArchive(int actionId,
+                                  String userName) throws ObjectNotFoundException,
+                                                   DownloadArchiveNotReadyException,
+                                                   DocumentSharingRefusedException {
+    ActionData actionData = bulkStorageActionService.getActionData(String.valueOf(actionId), userName);
+    if (actionData == null || !ActionType.DOWNLOAD.name().equals(actionData.getActionType())) {
+      throw new ObjectNotFoundException("No download of the user has this identifier");
+    }
+    if (!actionData.isEnded()) {
+      throw new DownloadArchiveNotReadyException("The download has not ended");
+    }
+    String status = actionData.getStatus();
+    if (ActionStatus.REFUSED.name().equals(status) || ActionStatus.CANCELED.name().equals(status)) {
+      forgetDownload(actionData);
+      if (ActionStatus.REFUSED.name().equals(status)) {
+        throw new DownloadEndedRefusedException();
+      }
+      throw new ObjectNotFoundException("The download was cancelled");
+    }
+    String zipPath = actionData.takeDownloadZipPath();
+    if (zipPath == null) {
+      // another fetch took it, or a newer download of the same identifier discarded it
+      throw new ObjectNotFoundException("The archive of the download is no longer available");
+    }
+    if (!Files.exists(Path.of(zipPath))) {
+      bulkStorageActionService.removeActionData(actionData);
+      throw new ObjectNotFoundException("The archive of the download was deleted");
+    }
+    try {
+      checkReadSpaces(actionData);
+    } catch (DocumentSharingRefusedException | RuntimeException e) {
+      deleteArchive(zipPath);
+      bulkStorageActionService.removeActionData(actionData);
+      throw e;
+    }
+    bulkStorageActionService.removeActionData(actionData);
+    return Path.of(zipPath);
+  }
+
+  /**
+   * Decides again, on settings read now, the nodes the download recorded, the
+   * selection at its start (a folder holding the spaces' drives by each of
+   * those drives) and, at its walk, the shortcut targets followed and the
+   * spaces' drives, deleted or quarantined items and versions entered: the
+   * space each one lay in when it was recorded, and the space it lies in now, for one that still
+   * exists. A document the walk copied from under a recorded
+   * folder, at any depth, has no record of its own: only that folder's is
+   * decided.
+   *
+   * @throws DocumentSharingRefusedException when one of them keeps its
+   *           documents inside, or no longer exists
+   * @throws IllegalStateException when a recorded node, or its space, cannot be
+   *           read: the fetch fails closed
+   */
+  private void checkReadSpaces(ActionData actionData) throws DocumentSharingRefusedException {
+    Map<String, Long> readSpaces = Map.copyOf(actionData.getReadSpaces());
+    if (readSpaces.isEmpty()) {
+      return;
+    }
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    DownloadSpaceCheck check = new DownloadSpaceCheck(guard, getSpacesRoot(), new HashMap<>());
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    try {
+      ManageableRepository repository = repositoryService.getCurrentRepository();
+      Session systemSession = sessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(), repository);
+      // each recorded space is read once
+      Map<Long, Space> recordedSpaces = new HashMap<>();
+      for (Map.Entry<String, Long> read : readSpaces.entrySet()) {
+        long spaceId = read.getValue();
+        if (spaceId != 0 && !recordedSpaces.containsKey(spaceId)) {
+          recordedSpaces.put(spaceId, spaceService.getSpaceById(spaceId));
+        }
+        // a document deleted since is decided by the space it was recorded in; a
+        // refusal names the document decided, a shortcut's target, or the recorded
+        // node itself once it is gone
+        Node node = getRecordedNode(systemSession, read.getKey());
+        String documentId = node == null ? read.getKey() : guard.getDocumentIdentifier(node);
+        DocumentSharingRefusedException refusal = check.check(documentId, spaceId, recordedSpaces.get(spaceId));
+        if (refusal == null && node != null) {
+          refusal = check.check(node);
+        }
+        if (refusal != null) {
+          throw refusal;
+        }
+      }
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("The documents of a download, or their spaces, could not be read", e);
+    } finally {
+      sessionProvider.close();
+    }
+  }
+
+  /**
+   * @return the node a download recorded, null when it was deleted since
+   * @throws RepositoryException when it cannot be read: the fetch fails closed
+   */
+  private static Node getRecordedNode(Session session, String identifier) throws RepositoryException {
+    try {
+      return ((ExtendedSession) session).getNodeByIdentifier(identifier);
+    } catch (ItemNotFoundException e) {
+      return null;
+    }
+  }
+
+  /** Forgets a download its fetch ends, deleting its archive when it has one. */
+  private void forgetDownload(ActionData actionData) {
+    bulkStorageActionService.discardDownloadArchive(actionData);
+    bulkStorageActionService.removeActionData(actionData);
+  }
+
+  private static void deleteArchive(String zipPath) {
+    try {
+      Files.deleteIfExists(Path.of(zipPath));
+    } catch (IOException e) {
+      LOG.warn("The archive of a refused download could not be deleted", e);
+    }
   }
 
   public void cancelBulkAction(String actionId, String userName) throws ObjectNotFoundException {
@@ -5232,6 +5428,39 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   private Node getUserNodeByIdentifier(Session session, String documentId, Identity identity) {
     Node node = getNodeByIdentifier(session, documentId);
     return node == null || isHiddenInTrash(node, identity) ? null : node;
+  }
+
+  /**
+   * Resolves a node for the decision on its read as
+   * {@link #getUserNodeByIdentifier} resolves it for the read itself, but
+   * failing where that read could answer otherwise a moment later: null when
+   * no node has the identifier, when the user can't read it, or when it is in
+   * the trash, a version told by the file it versions, and the user is not a
+   * platform administrator.
+   *
+   * @throws RepositoryException when the node, or whether it is in the trash,
+   *           cannot be read: the decision fails closed
+   */
+  private Node getDecidedNode(Session session, String documentId, Identity identity) throws RepositoryException {
+    Node node;
+    try {
+      node = ((ExtendedSession) session).getNodeByIdentifier(documentId);
+    } catch (ItemNotFoundException | PathNotFoundException | AccessDeniedException e) {
+      return null;
+    }
+    if (identity != null && identity.isMemberOf(ADMINISTRATORS_MEMBERSHIP)) {
+      return node;
+    }
+    Node told = node;
+    if (node.isNodeType(NodeTypeConstants.NT_FROZEN_NODE)) {
+      try {
+        told = node.getSession().getNodeByUUID(node.getProperty(NodeTypeConstants.JCR_FROZEN_UUID).getString());
+      } catch (ItemNotFoundException | PathNotFoundException | AccessDeniedException e) {
+        // the file a version belongs to cannot be found: the version is not given
+        return null;
+      }
+    }
+    return trashStorage.isInTrash(told) ? null : node;
   }
 
   /**

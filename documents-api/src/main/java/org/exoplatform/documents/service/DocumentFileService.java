@@ -31,6 +31,7 @@ import org.exoplatform.documents.constant.FileListingType;
 import org.exoplatform.documents.constant.TranscriptionStatus;
 import org.exoplatform.documents.constant.UploadConflictAction;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.social.core.identity.model.Identity;
@@ -148,6 +149,34 @@ public interface DocumentFileService {
    * @return {@link InputStream}
    */
   public FileContent getDocumentContent(String documentId, String aclIdentity) throws ObjectNotFoundException;
+
+  /**
+   * Retrieves a file content by its identifier, as the documents REST serves
+   * it to a user, deciding it on the settings of the document's space, read
+   * once. When that space keeps its documents inside, its documents are read,
+   * never downloaded: a content asked as a file is refused, and so is a content
+   * whose stored media type is none the browser displays for reading (image,
+   * video, audio). A shortcut is decided as its target. The returned content's
+   * stream holds repository resources: read it to its end or close it; a
+   * refused read opens no content.
+   *
+   * @param documentId the document's identifier
+   * @param aclIdentity the user's name
+   * @param download whether the content is asked as a file
+   * @return the content and whether its space keeps its documents inside;
+   *         null when no such document exists or the user does not read it
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD} when
+   *           the document's space refuses the read, or when its space was
+   *           deleted meanwhile
+   * @throws ObjectNotFoundException as {@link #getDocumentContent(String, String)}
+   *           declares it; a missing document answers null instead
+   * @throws IllegalStateException when the document, or its space, cannot be
+   *           read: no content is opened
+   */
+  DocumentContentRead getDocumentContent(String documentId,
+                                         String aclIdentity,
+                                         boolean download) throws ObjectNotFoundException, IllegalAccessException;
 
   /**
    * Retrieves a list of accessible files, for a selected user, by applying the
@@ -431,6 +460,14 @@ public interface DocumentFileService {
    * @param authenticatedUserId of the user accessing files
    * @throws ObjectNotFoundException when none of the documents is one the user
    *           can download, the download is then not started
+   * @throws IllegalAccessException a {@link DocumentSharingRefusedException}
+   *           with {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD}
+   *           when a document's space keeps its documents inside, a selected
+   *           folder holding the spaces' drives decided by each of those
+   *           drives: the download is then not started
+   * @throws IllegalStateException when the repository, or the space of a
+   *           selected document, cannot be read: the download is then not
+   *           started
    */
   void downloadDocuments(int actionId,
                          List<AbstractNode> documents,
@@ -1147,8 +1184,44 @@ public interface DocumentFileService {
    *
    * @param actionId action id
    * @param userName current user name
+   * @return the archive's bytes, empty when there is none to serve, the
+   *         download refused included
+   * @deprecated use {@link #takeDownloadArchive(int, String)}, which hands the
+   *             archive's file, read as a stream, instead of a whole array, and
+   *             tells a download not ended and a refused one apart; since
+   *             7.3.0, for removal
    */
+  @Deprecated(since = "7.3.0", forRemoval = true)
   byte[] getDownloadZipBytes(int actionId, String userName) throws IOException;
+
+  /**
+   * Hands the archive of a bulk download to its caller, once: the download
+   * must be the user's own, its thread ended, and the space of every node it
+   * recorded, the selection at its start (a folder holding the spaces' drives
+   * by each of those drives), the shortcut targets its walk followed and the
+   * spaces' drives, deleted or quarantined items and versions it entered, must
+   * still let its documents be downloaded, its setting read again now. The
+   * decision is the hand-over's: a setting turned on while the archive
+   * streams does not stop it, and a document moved into such a space out of
+   * a folder the download walked, after the walk, is not decided again
+   * ({@link org.exoplatform.documents.storage.DocumentFileStorage#takeDownloadArchive}).
+   *
+   * @param actionId the download's identifier
+   * @param userName the user who started it
+   * @return the archive's file, which the caller deletes once it is read
+   * @throws ObjectNotFoundException when the user has no download with this
+   *           identifier, it was cancelled, or its archive was already handed
+   *           over or discarded
+   * @throws DownloadArchiveNotReadyException when the download's thread has
+   *           not ended
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD} when
+   *           the download ended refused, or when the space of a node it
+   *           recorded keeps its documents inside, or was deleted since: the
+   *           archive is then deleted
+   */
+  Path takeDownloadArchive(int actionId,
+                           String userName) throws ObjectNotFoundException, DownloadArchiveNotReadyException, IllegalAccessException;
 
   /**
    * Cancel any bulk action by action ID
@@ -1359,13 +1432,19 @@ public interface DocumentFileService {
   /**
    * Get image thumbnail content, always at the one preview size the documents
    * clients display, whatever width and height are asked: this read stores no
-   * thumbnail at any other size.
+   * thumbnail at any other size. When the document's space keeps its documents
+   * inside, the {@code imageThumbnail} type serves an image only: a document
+   * whose stored media type is not an image is refused before any thumbnail,
+   * stored or not, is read.
    *
    * @param fileType the file type
    * @param documentId the document Id
    * @param userName the user name
    * @param width the width asked, not used to size the thumbnail
    * @param height the height asked, not used to size the thumbnail
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD} when
+   *           the document's space refuses the read
    */
   FileContent getImageThumbnailContent(String fileType, String documentId, String userName, int width, int height) throws Exception;
 

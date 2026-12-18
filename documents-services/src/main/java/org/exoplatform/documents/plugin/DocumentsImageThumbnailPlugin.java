@@ -23,11 +23,17 @@ import org.exoplatform.documents.service.DocumentFileService;
 
 import io.meeds.portal.thumbnail.model.FileContent;
 import io.meeds.portal.thumbnail.plugin.ImageThumbnailPlugin;
+import io.meeds.social.image.plugin.StoredSourceThumbnailPlugin;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
 
-public class DocumentsImageThumbnailPlugin extends ImageThumbnailPlugin {
+/**
+ * The image thumbnails of documents: its source is the document's stored file
+ * itself ({@link StoredSourceThumbnailPlugin}), so a thumbnail the resize
+ * returns unscaled is never stored as a copy of it.
+ */
+public class DocumentsImageThumbnailPlugin extends ImageThumbnailPlugin implements StoredSourceThumbnailPlugin {
 
   public static final String DOCUMENTS_IMAGE = "imageThumbnail";
 

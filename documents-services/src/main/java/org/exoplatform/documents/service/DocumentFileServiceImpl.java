@@ -53,13 +53,16 @@ import org.exoplatform.commons.file.model.FileItem;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.commons.utils.HTMLSanitizer;
 import org.exoplatform.container.ExoContainerContext;
+import org.exoplatform.documents.constant.ContentReadKind;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.constant.FileListingType;
 import org.exoplatform.documents.constant.RecycleBinSortField;
 import org.exoplatform.documents.constant.UploadConflictAction;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.documents.plugin.DocumentCategoryPlugin;
+import org.exoplatform.documents.plugin.DocumentsImageThumbnailPlugin;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.RecycleBinStorage;
@@ -1266,8 +1269,17 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   }
 
   @Override
+  @Deprecated(since = "7.3.0", forRemoval = true)
   public byte[] getDownloadZipBytes(int actionId, String userName) throws IOException {
     return documentFileStorage.getDownloadZipBytes(actionId,userName);
+  }
+
+  @Override
+  public Path takeDownloadArchive(int actionId,
+                                  String userName) throws ObjectNotFoundException,
+                                                   DownloadArchiveNotReadyException,
+                                                   IllegalAccessException {
+    return documentFileStorage.takeDownloadArchive(actionId, userName);
   }
   @Override
   public void cancelBulkAction(String actionId, String userName) throws ObjectNotFoundException {
@@ -1644,6 +1656,18 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   }
 
   @Override
+  public DocumentContentRead getDocumentContent(String documentId,
+                                                String aclIdentity,
+                                                boolean download) throws ObjectNotFoundException, IllegalAccessException {
+    // decided before the content is opened: a refused read opens nothing
+    boolean keptInsideSpace = documentFileStorage.checkContentRead(documentId,
+                                                                   aclIdentity,
+                                                                   download ? ContentReadKind.DOWNLOAD : ContentReadKind.DISPLAY);
+    FileContent content = documentFileStorage.getDocumentContent(documentId, aclIdentity);
+    return content == null ? null : new DocumentContentRead(content, keptInsideSpace);
+  }
+
+  @Override
   public FileContent getImageThumbnailContent(String fileType,
                                               String documentId,
                                               String userName,
@@ -1651,6 +1675,11 @@ public class DocumentFileServiceImpl implements DocumentFileService {
                                               int height) throws Exception {
     if (!canAccess(documentId, getViewerAclIdentity(userName))) {
       throw new IllegalAccessException("User " + userName + " can't access document " + documentId);
+    }
+    if (DocumentsImageThumbnailPlugin.DOCUMENTS_IMAGE.equals(fileType)) {
+      // decided before any thumbnail, stored or not, is read: under "Keep
+      // documents inside the space" an image thumbnail serves an image only
+      documentFileStorage.checkContentRead(documentId, userName, ContentReadKind.IMAGE);
     }
     FileItem image = readPreview(fileType, documentId, userName);
     if (image != null) {
