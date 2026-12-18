@@ -55,6 +55,7 @@ import org.exoplatform.documents.constant.RecycleBinError;
 import org.exoplatform.documents.model.RecycleBinItem;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.FakeJcr.Item;
+import org.exoplatform.documents.storage.jcr.arrival.RestoreToOwnDrive;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
@@ -581,6 +582,59 @@ class JCRRecycleBinStorageRestoreTest {
     assertSame(jcr.find(ofAnotherWorkspace.getId()), jcr.at(SALES_BIN + "/elsewhere"));
     assertEquals(1, jcr.getSaves());
     assertEquals(List.of("mary " + JOHN_FOLDER + " add_node,set_property"), jcr.getPermissionChecks());
+  }
+
+  /**
+   * The save of a restore names to the move listener, by the path each is put
+   * back at, the item of a drive and the shortcuts that come back with it,
+   * since a restore to the drive a node was deleted from is no arrival
+   * (481581), and names nothing once it is over, whatever its outcome; a
+   * shortcut comes back as it was even when its folder was moved to another
+   * drive since; an item of no drive is not named, and neither is a trash
+   * path. Mutants: the paths never held; held after the save; not cleared on
+   * a failed save; the item of no drive held; a shortcut left out.
+   */
+  @Test
+  void theSaveOfARestoreNamesWhatComesBackToItsOwnDrive() throws Exception {
+    Item salesFolder = jcr.add(SALES_ROOT + "/Shared", "nt:folder");
+    binItem(JOHN_BIN + "/report.docx", ID_1, "7", JOHN_FOLDER + "/report.docx", johnFolder.getId());
+    cascade(SALES_BIN + "/report.docx", "44444444-4444-4444-4444-444444444444", SALES_ROOT + "/Former/report.docx", salesFolder.getId());
+    // its folder was moved from the sales drive to another space's since
+    Item movedAway = jcr.add("/Groups/spaces/marketing/Documents/Moved", "nt:folder");
+    cascade(SALES_BIN + "/away", "55555555-5555-5555-5555-555555555555", SALES_ROOT + "/Moved/away", movedAway.getId());
+    jcr.commit();
+    List<Boolean> held = new ArrayList<>();
+    jcr.onNextSave(() -> {
+      held.add(RestoreToOwnDrive.holds(JOHN_FOLDER + "/report.docx"));
+      held.add(RestoreToOwnDrive.holds(SALES_ROOT + "/Shared/report.docx"));
+      held.add(RestoreToOwnDrive.holds("/Groups/spaces/marketing/Documents/Moved/away"));
+      held.add(RestoreToOwnDrive.holds(JOHN_BIN + "/report.docx"));
+    });
+
+    storage.restoreItem(ID_1, MARY, false);
+
+    assertEquals(List.of(true, true, true, false), held);
+    assertFalse(RestoreToOwnDrive.holds(JOHN_FOLDER + "/report.docx"));
+
+    binItem(JOHN_BIN + "/b.txt", ID_2, "7", JOHN_FOLDER + "/b.txt", johnFolder.getId());
+    held.clear();
+    jcr.onNextSave(() -> held.add(RestoreToOwnDrive.holds(JOHN_FOLDER + "/b.txt")));
+    jcr.failNextSave(new InvalidItemStateException("The item was changed by another session"));
+
+    assertThrows(InvalidItemStateException.class, () -> storage.restoreItem(ID_2, MARY, false));
+
+    assertEquals(List.of(true), held);
+    assertFalse(RestoreToOwnDrive.holds(JOHN_FOLDER + "/b.txt"));
+
+    Item shelf = jcr.add("/Library/Shelf", "nt:folder");
+    binItem("/Trash/a.txt", ID_3, null, "/Library/Shelf/a.txt", shelf.getId());
+    held.clear();
+    jcr.onNextSave(() -> held.add(RestoreToOwnDrive.holds("/Library/Shelf/a.txt")));
+
+    storage.restoreItem(ID_3, MARY, false);
+
+    assertEquals(List.of(false), held);
+    assertNotNull(jcr.at("/Library/Shelf/a.txt"));
   }
 
   @Test
