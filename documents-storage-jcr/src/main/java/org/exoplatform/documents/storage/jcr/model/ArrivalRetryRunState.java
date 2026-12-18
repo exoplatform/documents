@@ -24,9 +24,10 @@ import java.util.Set;
  * What a run of the arrival retry knows of the nodes restored from the trash
  * or the quarantine that it selected: their paths, read before the first
  * node's turn, then again at each node's own turn and, for one whose path
- * could not be read, at a dependent's turn; and the verdict D-41's test gave,
- * at their turn in this run, to those the restore could not decide (their read
- * failed, or their parent's).
+ * could not be read, at a dependent's turn; and, for those the restore could
+ * not decide (their read failed, or their parent's), the verdict of their
+ * turn in this run when its handling succeeded without deferring its merge,
+ * whether its records were then removed or not: {@link NodeTurn#keptApplied}.
  */
 public class ArrivalRetryRunState {
 
@@ -85,7 +86,7 @@ public class ArrivalRetryRunState {
 
   /**
    * @param nodeId a node the restore could not decide, handled in this run
-   * @param kept true when the space keeps it
+   * @param kept its turn's {@link NodeTurn#keptApplied}
    */
   public void setVerdict(String nodeId, boolean kept) {
     verdicts.put(nodeId, kept);
@@ -93,8 +94,8 @@ public class ArrivalRetryRunState {
 
   /**
    * @param nodeId a node the restore could not decide
-   * @return true when this run found the space keeps it, false when it found
-   *         it arrives, null when this run did not handle it
+   * @return its turn's {@link NodeTurn#keptApplied} in this run, null when
+   *         this run did not handle it
    */
   public Boolean getVerdict(String nodeId) {
     return verdicts.get(nodeId);
