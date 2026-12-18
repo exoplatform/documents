@@ -1646,6 +1646,39 @@ public class DocumentFileServiceTest {
   }
 
   /**
+   * The check a caller runs before writing something else with the access
+   * refuses what the save refuses, with the same code and action, and writes
+   * nothing, whether it refuses or not.
+   */
+  @Test
+  public void testCheckCanUpdatePermissionsRefusesAsTheSaveAndWritesNothing() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS), Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/other"));
+    NodePermission refused = request();
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> documentFileService.checkCanUpdatePermissions("123", refused, 1L));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, refusal.getMessageCode());
+    assertEquals(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION, refusal.getAction());
+
+    // The same request, now adding nobody outside the space, passes
+    Space space = documentFileStorage.getDocumentSpace("123");
+    when(documentFileStorage.getAccessChange(eq("123"), eq(space), any(), any())).thenReturn(new DocumentAccessChange(Set.of(OWNER,
+                                                                                                                             ADMINISTRATORS,
+                                                                                                                             TEAM_MEMBERS),
+                                                                                                                     Set.of(OWNER,
+                                                                                                                            ADMINISTRATORS,
+                                                                                                                            TEAM_MEMBERS),
+                                                                                                                     Set.of(TEAM_MEMBERS,
+                                                                                                                            ADMINISTRATORS)));
+    documentFileService.checkCanUpdatePermissions("123", request(), 1L);
+
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+    verify(documentFileStorage, never()).unShareDocument(anyString(), anyLong(), any());
+  }
+
+  /**
    * The document's creator is inside only as a member: an entry giving the
    * document back to its creator once they have left the space is a share
    * outside it.
@@ -1913,6 +1946,10 @@ public class DocumentFileServiceTest {
     assertFalse(refusal instanceof DocumentSharingRefusedException);
     assertThrows(IllegalAccessException.class, () -> documentFileService.shareDocument("123", 5L, 1L, false));
     assertThrows(IllegalAccessException.class, () -> documentFileService.shareDocument("123", 404L, 1L, false));
+    // The check a caller runs before writing something else with the access refuses the same user, the same way
+    IllegalAccessException checkRefusal = assertThrows(IllegalAccessException.class,
+                                                       () -> documentFileService.checkCanUpdatePermissions("123", request(), 1L));
+    assertFalse(checkRefusal instanceof DocumentSharingRefusedException);
 
     verify(documentFileStorage, never()).getAccessChange(anyString(), any(), any(), any());
     verify(documentFileStorage, never()).getDocumentSpace(anyString());

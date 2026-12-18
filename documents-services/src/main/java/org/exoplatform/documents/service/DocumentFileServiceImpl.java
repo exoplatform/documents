@@ -579,24 +579,8 @@ public class DocumentFileServiceImpl implements DocumentFileService {
 
   @Override
   public void updatePermissions(String documentId,  NodePermission nodePermissionEntity, long authenticatedUserId) throws IllegalAccessException {
-    // Only an editor's request is decided: nothing of the document's stored
-    // access is read for a user who cannot edit it
-    checkCanEdit(documentId, authenticatedUserId);
-    // Decided once for the whole request, before any write
-    Collection<Long> destinationIds = nodePermissionEntity.getToShare() == null ? List.of()
-                                                                                : nodePermissionEntity.getToShare().keySet();
-    Map<String, Set<String>> storedForms = new HashMap<>();
+    Map<String, Set<String>> storedForms = decideAccessChange(documentId, nodePermissionEntity, authenticatedUserId);
     org.exoplatform.services.security.Identity aclIdentity = getAclUserIdentity(authenticatedUserId);
-    checkCanChangeAccess(documentId,
-                         authenticatedUserId,
-                         DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
-                         (space, settings) -> refuseOutsideShare(documentId,
-                                                                 nodePermissionEntity,
-                                                                 aclIdentity,
-                                                                 destinationIds,
-                                                                 space,
-                                                                 settings,
-                                                                 storedForms));
     documentFileStorage.updatePermissions(documentId, nodePermissionEntity, aclIdentity, storedForms);
     nodePermissionEntity.getToShare().keySet().forEach(destId-> {
       if (destId == authenticatedUserId) {
@@ -620,6 +604,13 @@ public class DocumentFileServiceImpl implements DocumentFileService {
         }
       });
     }
+  }
+
+  @Override
+  public void checkCanUpdatePermissions(String documentId,
+                                        NodePermission nodePermissionEntity,
+                                        long authenticatedUserId) throws IllegalAccessException {
+    decideAccessChange(documentId, nodePermissionEntity, authenticatedUserId);
   }
 
   @Override
@@ -908,6 +899,35 @@ public class DocumentFileServiceImpl implements DocumentFileService {
                           && MANAGING_MEMBERSHIP_TYPES.contains(membership.substring(0, membership.indexOf(':'))) ? PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name()
                                                                                                                  : PermissionRole.ALL.name(),
                                                      Collectors.toSet()));
+  }
+
+  /**
+   * Decides an access change before any write: refuses it as
+   * {@link #updatePermissions(String, NodePermission, long)} does, and returns
+   * the stored forms of the requested memberships the write keeps.
+   */
+  private Map<String, Set<String>> decideAccessChange(String documentId,
+                                                     NodePermission nodePermissionEntity,
+                                                     long authenticatedUserId) throws IllegalAccessException {
+    // Only an editor's request is decided: nothing of the document's stored
+    // access is read for a user who cannot edit it
+    checkCanEdit(documentId, authenticatedUserId);
+    // Decided once for the whole request, before any write
+    Collection<Long> destinationIds = nodePermissionEntity.getToShare() == null ? List.of()
+                                                                                : nodePermissionEntity.getToShare().keySet();
+    Map<String, Set<String>> storedForms = new HashMap<>();
+    org.exoplatform.services.security.Identity aclIdentity = getAclUserIdentity(authenticatedUserId);
+    checkCanChangeAccess(documentId,
+                         authenticatedUserId,
+                         DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                         (space, settings) -> refuseOutsideShare(documentId,
+                                                                 nodePermissionEntity,
+                                                                 aclIdentity,
+                                                                 destinationIds,
+                                                                 space,
+                                                                 settings,
+                                                                 storedForms));
+    return storedForms;
   }
 
   /**

@@ -460,6 +460,24 @@ public interface DocumentFileService {
                          long authenticatedUserId) throws IllegalAccessException;
 
   /**
+   * Decides, writing nothing, whether
+   * {@link #updatePermissions(String, NodePermission, long)} would refuse this
+   * change: the same checks, in the same order, as the save runs before its
+   * write. A caller that writes something else with the access, before it,
+   * decides the save's refusals first.
+   *
+   * @param documentId the document's identifier
+   * @param nodePermissionEntity the access list to write and the shares to make
+   * @param authenticatedUserId the social identity id of the user changing it
+   * @throws DocumentSharingRefusedException when the space refuses the change
+   * @throws IllegalAccessException when the user is unknown or cannot edit the
+   *           document
+   */
+  void checkCanUpdatePermissions(String documentId,
+                                 NodePermission nodePermissionEntity,
+                                 long authenticatedUserId) throws IllegalAccessException;
+
+  /**
    * Shares a document with given user or space. Its space decides as for
    * {@link #updatePermissions}: under "Keep documents inside the space", a
    * destination outside the space that the document's stored access list does
