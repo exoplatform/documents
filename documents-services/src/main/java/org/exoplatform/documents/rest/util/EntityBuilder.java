@@ -740,6 +740,21 @@ public class EntityBuilder {
     return  permission.contains("add_node") || permission.contains("set_property") || permission.contains("remove");
   }
 
+  /**
+   * The state asked for a document's public link: a link with no expiration
+   * date never expires.
+   */
+  public static PublicLinkChange toPublicLinkChange(PublicLinkChangeEntity publicLinkChangeEntity) {
+    if (publicLinkChangeEntity == null) {
+      return null;
+    }
+    Long expirationDate = publicLinkChangeEntity.getExpirationDate();
+    return new PublicLinkChange(publicLinkChangeEntity.isEnabled(),
+                                publicLinkChangeEntity.getPassword(),
+                                expirationDate == null ? 0L : expirationDate,
+                                publicLinkChangeEntity.isHasPassword());
+  }
+
   public static PublicDocumentAccessEntity toPublicDocumentAccessEntity(PublicDocumentAccess publicDocumentAccess) {
     PublicDocumentAccessEntity publicDocumentAccessEntity = new PublicDocumentAccessEntity();
     publicDocumentAccessEntity.setNodeId(publicDocumentAccess.getNodeId());

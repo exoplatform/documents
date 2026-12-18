@@ -168,7 +168,7 @@
                   <v-switch
                     id="documentPublicLinkEnabled"
                     v-model="publicLinkEnabled"
-                    :disabled="publicLinkRefused"
+                    :disabled="publicLinkRefused || publicLinkUnknown"
                     class="mt-0 me-1" />
                 </div>
               </template>
@@ -268,6 +268,7 @@ export default {
     },
     users: [],
     existingPublicAccess: null,
+    publicLinkUnknown: false,
     visibilityChoice: null,
     allMembersCanEdit: false,
     publicLinkEnabled: false,
@@ -464,7 +465,9 @@ export default {
       this.actualFileProperties = { ...this.originalFileProperties };
       this.openDrawer();
     },
-    onPublicAccessLoadError() {
+    onPublicAccessLoadError(error) {
+      // 404 is a document with no link; any other failure leaves its link unknown
+      this.publicLinkUnknown = error?.status !== 404;
       this.resetPublicAccessState();
       this.openDrawer();
     },
@@ -521,6 +524,7 @@ export default {
       this.expirationDate = null;
       this.publicLinkOptionsChanged = false;
       this.existingPublicAccess = null;
+      this.publicLinkUnknown = false;
       if (this.file?.creatorIdentity?.remoteId) {
         this.$userService.getUser(this.file.creatorIdentity.remoteId).then(user => {
           this.ownerIdentity = user;
@@ -587,7 +591,9 @@ export default {
       // While the space keeps its documents inside, a save creates or updates no link, which would be refused:
       // the switch only turns an existing link off, and the link's options are disabled
       const linkOptions = this.keptInsideSpace ? null : publicOptions || {};
-      this.$root.$emit('save-visibility', this.file, this.publicLinkEnabled, linkOptions);
+      // A link the drawer could not read is left as it is: its switch is disabled
+      const publicLinkEnabled = this.publicLinkUnknown ? null : Boolean(this.publicLinkEnabled);
+      this.$root.$emit('save-visibility', this.file, publicLinkEnabled, linkOptions);
     },
     removeUser(user) {
       const index = this.users.findIndex(addedUser => {

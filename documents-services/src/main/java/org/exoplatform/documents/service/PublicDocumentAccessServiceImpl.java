@@ -21,8 +21,10 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.PublicLinkAccess;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.DownloadItem;
+import org.exoplatform.documents.model.NodePermission;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.model.PublicDocumentInfo;
+import org.exoplatform.documents.model.PublicLinkChange;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.PublicDocumentAccessStorage;
 import org.exoplatform.services.log.ExoLogger;
@@ -50,7 +52,6 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
   private final AbstractCodec codec;
 
   private final DocumentFileService   documentFileService;
-
 
   private static final String         HASHING_ALGORITHM            = "PBKDF2WithHmacSHA512";
 
@@ -99,32 +100,54 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
     // Decided ahead of the catch-all below, so that a refusal reaches the caller
     documentFileService.checkCanCreatePublicLink(nodeId, docOwnerId);
     try {
-      PublicDocumentAccess publicDocumentAccess = publicDocumentAccessStorage.getPublicDocumentAccessByNodeId(nodeId);
-      Date expiration = expirationDate != 0L ? new Date(expirationDate) : null;
-      long id = publicDocumentAccess != null ? publicDocumentAccess.getId() : 0L;
-      String hashKey = null;
-      String encodedPassword = null;
-      if (password != null) {
-        hashKey = generatePasswordHash(password);
-        encodedPassword = codec.encode(password);
-      } else if (hasPassword && publicDocumentAccess != null) {
-        hashKey = publicDocumentAccess.getPasswordHashKey();
-        encodedPassword = publicDocumentAccess.getEncodedPassword();
-      }
-      PublicDocumentAccess documentAccessToSave = new PublicDocumentAccess(id, nodeId, hashKey, encodedPassword, expiration);
-      // The user who created the link: a folder link is archived with this
-      // user's rights, and an editor who saves the link again changes neither.
-      // A link that records no creator takes the user who saves it
-      Long creatorId = publicDocumentAccess != null && publicDocumentAccess.getCreatorId() != null ? publicDocumentAccess.getCreatorId()
-                                                                                                    : Long.valueOf(docOwnerId);
-      documentAccessToSave.setCreatorId(creatorId);
-      publicDocumentAccess = publicDocumentAccessStorage.savePublicDocumentAccess(documentAccessToSave, docOwnerId);
-      publicDocumentAccess.setDecodedPassword(password);
-      return publicDocumentAccess;
+      return saveDocumentPublicAccess(docOwnerId, nodeId, password, expirationDate, hasPassword);
     } catch (Exception e) {
       LOG.error("Error while creating document public access", e);
     }
     return null;
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public void updateDocumentAccess(String documentId,
+                                   NodePermission permissions,
+                                   PublicLinkChange publicLink,
+                                   long userIdentityId) throws IllegalAccessException {
+    if (publicLink != null) {
+      // Every refusal is decided here, before any write: the access list saved
+      // below may take the user's own edit right away. The access save decides
+      // its own again when it writes, and the space's refusal of a link turned
+      // on, which reads no edit right, is decided again before the link is
+      // written
+      documentFileService.checkCanUpdatePermissions(documentId, permissions, userIdentityId);
+      if (publicLink.isEnabled()) {
+        documentFileService.checkCanCreatePublicLink(documentId, userIdentityId);
+      }
+    }
+    if (publicLink != null && !publicLink.isEnabled()) {
+      // Revoked before the access is written: a revoke that fails writes
+      // nothing, while the user still holds the edit right to try again
+      publicDocumentAccessStorage.removePublicDocumentAccess(documentId);
+    }
+    documentFileService.updatePermissions(documentId, permissions, userIdentityId);
+    if (publicLink != null && publicLink.isEnabled()) {
+      // Created after the access is written: an access refused or not saved
+      // creates no link. The space's refusal of a link is decided again first,
+      // so that a space whose "Keep documents inside" setting was stored before
+      // this check gets no link
+      documentFileService.checkCanCreatePublicLink(documentId, userIdentityId);
+      try {
+        saveDocumentPublicAccess(userIdentityId,
+                                 documentId,
+                                 publicLink.getPassword(),
+                                 publicLink.getExpirationDate(),
+                                 publicLink.isHasPassword());
+      } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
+        throw new IllegalStateException("The public link of document " + documentId + " could not be saved", e);
+      }
+    }
   }
 
   private String generatePasswordHash(String password) throws NoSuchAlgorithmException, InvalidKeySpecException {
@@ -299,4 +322,39 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
     Date expiration = publicDocumentAccess.getExpirationDate();
     return expiration != null && expiration.before(new Date());
   }
+
+  /**
+   * Creates the document's public link, or updates the one it has, with no
+   * check of the user saving it.
+   */
+  private PublicDocumentAccess saveDocumentPublicAccess(long userIdentityId,
+                                                        String nodeId,
+                                                        String password,
+                                                        Long expirationDate,
+                                                        boolean hasPassword) throws NoSuchAlgorithmException,
+                                                                             InvalidKeySpecException {
+    PublicDocumentAccess publicDocumentAccess = publicDocumentAccessStorage.getPublicDocumentAccessByNodeId(nodeId);
+    Date expiration = expirationDate != 0L ? new Date(expirationDate) : null;
+    long id = publicDocumentAccess != null ? publicDocumentAccess.getId() : 0L;
+    String hashKey = null;
+    String encodedPassword = null;
+    if (password != null) {
+      hashKey = generatePasswordHash(password);
+      encodedPassword = codec.encode(password);
+    } else if (hasPassword && publicDocumentAccess != null) {
+      hashKey = publicDocumentAccess.getPasswordHashKey();
+      encodedPassword = publicDocumentAccess.getEncodedPassword();
+    }
+    PublicDocumentAccess documentAccessToSave = new PublicDocumentAccess(id, nodeId, hashKey, encodedPassword, expiration);
+    // The user who created the link: a folder link is archived with this
+    // user's rights, and an editor who saves the link again changes neither.
+    // A link that records no creator takes the user who saves it
+    Long creatorId = publicDocumentAccess != null && publicDocumentAccess.getCreatorId() != null ? publicDocumentAccess.getCreatorId()
+                                                                                                  : Long.valueOf(userIdentityId);
+    documentAccessToSave.setCreatorId(creatorId);
+    publicDocumentAccess = publicDocumentAccessStorage.savePublicDocumentAccess(documentAccessToSave, userIdentityId);
+    publicDocumentAccess.setDecodedPassword(password);
+    return publicDocumentAccess;
+  }
+
 }

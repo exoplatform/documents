@@ -188,7 +188,7 @@ export function duplicateDocument(fileId,destinationFolderId,ownerId,prefixClone
     }
   });
 }
-export function saveVisibility(file) {
+export function saveVisibility(file, publicLink) {
   const abFile ={
     'id': file.id,
     'path': file.path,
@@ -196,6 +196,10 @@ export function saveVisibility(file) {
     'creatorId': file.creatorId,
     'acl': file.acl,
   };
+  if (publicLink) {
+    // Saved with the access; without it the server leaves the link as it is
+    abFile.publicLink = publicLink;
+  }
   return fetch(`${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/documents/permissions`, {
     method: 'post',
     credentials: 'include',
@@ -660,18 +664,6 @@ export function getDocumentPublicAccess(nodeId) {
       throw resp;
     } else {
       return resp.json();
-    }
-  });
-}
-
-export function revokeDocumentPublicAccess(nodeId) {
-  const params = new URLSearchParams({ nodeId }).toString();
-  return fetch(`${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/documents/publicAccessLink?${params}`, {
-    method: 'DELETE',
-    credentials: 'include',
-  }).then(resp => {
-    if (!resp?.ok) {
-      throw resp;
     }
   });
 }
