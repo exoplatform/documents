@@ -462,7 +462,13 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   public boolean checkContentRead(String documentId,
                                   String aclIdentity,
                                   ContentReadKind readKind) throws DocumentSharingRefusedException {
-    Identity identity = identityRegistry.getIdentity(String.valueOf(aclIdentity));
+    return checkContentRead(documentId, identityRegistry.getIdentity(String.valueOf(aclIdentity)), readKind);
+  }
+
+  @Override
+  public boolean checkContentRead(String documentId,
+                                  Identity identity,
+                                  ContentReadKind readKind) throws DocumentSharingRefusedException {
     SessionProvider sessionProvider = null;
     try {
       ManageableRepository manageableRepository = repositoryService.getCurrentRepository();

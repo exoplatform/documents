@@ -645,6 +645,26 @@ public interface DocumentFileStorage {
                            ContentReadKind readKind) throws DocumentSharingRefusedException;
 
   /**
+   * Decides a user's read of a document's content as
+   * {@link #checkContentRead(String, String, ContentReadKind)} does, for the
+   * identity the read itself is then made with, so that the administrators'
+   * reading of the trash is the same in the decision and in the read.
+   *
+   * @param documentId the document's identifier
+   * @param identity the identity the content is then read with
+   * @param readKind how the content is asked for
+   * @return whether the document's space keeps its documents inside, for a
+   *         read it lets through
+   * @throws DocumentSharingRefusedException as
+   *           {@link #checkContentRead(String, String, ContentReadKind)}
+   * @throws IllegalStateException as
+   *           {@link #checkContentRead(String, String, ContentReadKind)}
+   */
+  boolean checkContentRead(String documentId,
+                           Identity identity,
+                           ContentReadKind readKind) throws DocumentSharingRefusedException;
+
+  /**
    * Reads, through a system session, what a change of a space document's
    * access is decided on: the access list the document reads, the identities a
    * save of the requested permissions by this user would write on it, as

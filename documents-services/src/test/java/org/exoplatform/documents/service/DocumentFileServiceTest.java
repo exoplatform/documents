@@ -26,6 +26,9 @@ import java.util.*;
 
 import io.meeds.analytics.api.service.AnalyticsService;
 import io.meeds.portal.thumbnail.model.FileContent;
+import org.exoplatform.documents.exception.DocumentContentRefusedException;
+import io.meeds.social.space.security.SpaceSecurityAudit;
+import org.mockito.MockedStatic;
 import io.meeds.social.space.security.model.SpaceSecuritySettings;
 import io.meeds.social.space.security.service.SpaceSecurityService;
 import org.junit.Before;
@@ -1105,6 +1108,76 @@ public class DocumentFileServiceTest {
     verify(documentFileStorage).checkContentRead("free", "user", ContentReadKind.DOWNLOAD);
 
     assertNull(documentFileService.getDocumentContent("missing", "user", false));
+  }
+
+  /**
+   * A content the two-argument read hands to a caller is a download: refused
+   * for a document of a space keeping its documents inside whatever its type,
+   * before the content is opened, the refusal logged on the REST channel and
+   * carried unchecked; a document its space lets go is read. Mutants: the
+   * decision removed; decided as a display; the refusal not logged.
+   */
+  @Test
+  public void testGetDocumentContentHandedToACallerIsDecidedAsADownload() throws Exception {
+    DocumentSharingRefusedException refusal = new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                  7L,
+                                                                                  "image",
+                                                                                  DocumentSharingRefusedException.DOWNLOAD_ACTION);
+    when(documentFileStorage.checkContentRead("image", "user", ContentReadKind.DOWNLOAD)).thenThrow(refusal);
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      DocumentContentRefusedException refused = assertThrows(DocumentContentRefusedException.class,
+                                                             () -> documentFileService.getDocumentContent("image", "user"));
+      assertSame(refusal, refused.getRefusal());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "image",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          "user",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+    verify(documentFileStorage, never()).getDocumentContent(anyString(), anyString());
+
+    FileContent free = new FileContent("free", "plan.docx", "application/msword", null, new Date());
+    when(documentFileStorage.getDocumentContent("free", "user")).thenReturn(free);
+    assertSame(free, documentFileService.getDocumentContent("free", "user"));
+    verify(documentFileStorage).checkContentRead("free", "user", ContentReadKind.DOWNLOAD);
+  }
+
+  /**
+   * The stream another addon reads a document's bytes through is a download
+   * too: refused for a document of a space keeping its documents inside,
+   * before the stream is opened, and decided for the very identity the stream
+   * is then read with, the one built for a user the registry does not hold
+   * included, so that an administrator's reading of the trash is the same in
+   * both. Mutants: the stream handed undecided; decided for another identity.
+   */
+  @Test
+  public void testGetFileContentAsStreamIsDecidedAsADownload() throws Exception {
+    org.exoplatform.services.security.Identity registered = identityRegistry.getIdentity(userName);
+    DocumentSharingRefusedException refusal = new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                  7L,
+                                                                                  "protected",
+                                                                                  DocumentSharingRefusedException.DOWNLOAD_ACTION);
+    when(documentFileStorage.checkContentRead("protected", registered, ContentReadKind.DOWNLOAD)).thenThrow(refusal);
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      assertSame(refusal,
+                 assertThrows(DocumentContentRefusedException.class,
+                              () -> documentFileService.getFileContentAsStream("protected", currentOwnerId)).getRefusal());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "protected",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          userName,
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+    verify(documentFileStorage, never()).getFileContentAsStream(eq("protected"), any());
+
+    // a user the registry does not hold: the identity built for the read is the one decided
+    org.exoplatform.services.security.Identity built = new org.exoplatform.services.security.Identity(userName);
+    when(identityRegistry.getIdentity(userName)).thenReturn(null);
+    when(authenticator.createIdentity(userName)).thenReturn(built);
+    java.io.InputStream stream = new java.io.ByteArrayInputStream(new byte[0]);
+    when(documentFileStorage.getFileContentAsStream("free", built)).thenReturn(stream);
+    assertSame(stream, documentFileService.getFileContentAsStream("free", currentOwnerId));
+    verify(documentFileStorage).checkContentRead("free", built, ContentReadKind.DOWNLOAD);
   }
 
   /** The archive of a download is handed by the storage, whose refusals reach the caller. */

@@ -141,12 +141,21 @@ public interface DocumentFileService {
   String getDocumentSpaceGroupId(String documentId);
 
   /**
-   * Retrieves a file content by its identifier. The returned content's stream
-   * holds repository resources: read it to its end or close it.
+   * Retrieves a file content by its identifier, handed to a caller that may
+   * do anything with it: a download. When the document's space keeps its
+   * documents inside, it is refused whatever the document's type, a shortcut
+   * decided as its target, and the refusal is logged on the REST channel,
+   * action download. The returned content's stream holds repository
+   * resources: read it to its end or close it; a refused read opens no
+   * content.
    *
    * @param documentId  Id of the given document
    * @param aclIdentity user identity id
    * @return {@link InputStream}
+   * @throws org.exoplatform.documents.exception.DocumentContentRefusedException
+   *           carrying the space's refusal, with
+   *           {@link org.exoplatform.documents.exception.DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD},
+   *           when the document's space keeps its documents inside
    */
   public FileContent getDocumentContent(String documentId, String aclIdentity) throws ObjectNotFoundException;
 
@@ -1563,11 +1572,16 @@ public interface DocumentFileService {
   }
 
   /**
-   * Returns a document file content as Stream
+   * Returns a document file content as Stream, handed to a caller that may do
+   * anything with it: a download, refused as
+   * {@link #getDocumentContent(String, String)} refuses it.
    *
    * @param documentId Document identifier
    * @param userIdentityId User Identity identifier accessing the file binary
    * @return the file binary
+   * @throws org.exoplatform.documents.exception.DocumentContentRefusedException
+   *           carrying the space's refusal when the document's space keeps its
+   *           documents inside
    */
   default InputStream getFileContentAsStream(String documentId, long userIdentityId) {
     throw new UnsupportedOperationException();

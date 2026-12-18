@@ -52,6 +52,7 @@ import org.exoplatform.commons.api.settings.data.Scope;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.constant.FileListingType;
+import org.exoplatform.documents.exception.DocumentContentRefusedException;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
 import org.exoplatform.documents.exception.DownloadEndedRefusedException;
@@ -3433,6 +3434,41 @@ public class DocumentFileRestTest {
                                                           "mary",
                                                           DocumentSharingRefusedException.REST_CHANNEL));
     }
+  }
+
+  /**
+   * A thumbnail whose source its space refuses after the thumbnail's own
+   * decision answers the refusal's 403, never stored, logged on the REST
+   * channel; a read that cannot be decided answers 500. Mutants: the carried
+   * refusal answered as a failure; the refusal not logged.
+   */
+  @Test
+  public void testGetDocumentThumbnailWhoseSourceIsRefusedAnswers403WithTheCode() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest = restOn(documentFileService);
+    Request request = mock(Request.class);
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("mary")));
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+    when(documentFileService.getImageThumbnailContent("imageThumbnail", "docx", "mary", 0, 0))
+      .thenThrow(new DocumentContentRefusedException(downloadRefusal("docx")));
+    when(documentFileService.getImageThumbnailContent("imageThumbnail", "down", "mary", 0, 0))
+      .thenThrow(new IllegalStateException("unreadable"));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = documentFileRest.getDocumentContent(null, request, "docx", "imageThumbnail", null, "0x0", false, null, null);
+
+      assertEquals(403, response.getStatus());
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+      assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "docx",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+    assertEquals(500,
+                 documentFileRest.getDocumentContent(null, request, "down", "imageThumbnail", null, "0x0", false, null, null)
+                                 .getStatus());
   }
 
   private DocumentFileContent contentClosingInto(List<String> closed, String name, String documentName) {

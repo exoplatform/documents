@@ -73,6 +73,7 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.documents.constant.PublicLinkAccess;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.constant.FileListingType;
+import org.exoplatform.documents.exception.DocumentContentRefusedException;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
 import org.exoplatform.documents.model.AbstractNode;
@@ -2071,6 +2072,17 @@ public class DocumentFileRest implements ResourceContainer {
     } catch (IllegalAccessException e) {
       LOG.debug("User is not allowed to read the preview of document {}", documentId, e);
       return Response.status(Status.FORBIDDEN).entity("document_not_accessible").build();
+    } catch (DocumentContentRefusedException e) {
+      // a thumbnail's source refused by a setting turned on since the thumbnail's own decision
+      closeContent(file);
+      LOG.debug("The space of document {} refuses the read of its thumbnail's source", documentId, e);
+      e.getRefusal().audit(RestUtils.getCurrentUser(), DocumentSharingRefusedException.REST_CHANNEL);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessage()).cacheControl(NO_STORE_CACHE_CONTROL).build();
+    } catch (IllegalStateException e) {
+      // the read, or its decision, could not be made: failed closed, and said
+      closeContent(file);
+      LOG.error("Error getting document content with Id {}", documentId, e);
+      return Response.status(Status.INTERNAL_SERVER_ERROR).entity(e.getMessage()).build();
     } catch (Exception e) {
       closeContent(file);
       if (LOG.isDebugEnabled()) {

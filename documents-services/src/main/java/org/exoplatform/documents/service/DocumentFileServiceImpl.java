@@ -58,6 +58,7 @@ import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.constant.FileListingType;
 import org.exoplatform.documents.constant.RecycleBinSortField;
 import org.exoplatform.documents.constant.UploadConflictAction;
+import org.exoplatform.documents.exception.DocumentContentRefusedException;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
 import org.exoplatform.documents.model.*;
@@ -262,7 +263,14 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   @Override
   @SneakyThrows
   public InputStream getFileContentAsStream(String docId, long userIdentityId) {
-    return documentFileStorage.getFileContentAsStream(docId, getAclUserIdentity(userIdentityId));
+    org.exoplatform.services.security.Identity aclIdentity = getAclUserIdentity(userIdentityId);
+    // decided for the identity the stream is then read with
+    try {
+      documentFileStorage.checkContentRead(docId, aclIdentity, ContentReadKind.DOWNLOAD);
+    } catch (DocumentSharingRefusedException e) {
+      throw refusedHandedContent(e, aclIdentity.getUserId());
+    }
+    return documentFileStorage.getFileContentAsStream(docId, aclIdentity);
   }
 
   @Override
@@ -1652,7 +1660,24 @@ public class DocumentFileServiceImpl implements DocumentFileService {
 
   @Override
   public FileContent getDocumentContent(String documentId, String aclIdentity) throws ObjectNotFoundException {
+    // a content handed to a caller is a download, decided for the user the read is then made for
+    try {
+      documentFileStorage.checkContentRead(documentId, aclIdentity, ContentReadKind.DOWNLOAD);
+    } catch (DocumentSharingRefusedException e) {
+      throw refusedHandedContent(e, aclIdentity);
+    }
     return documentFileStorage.getDocumentContent(documentId, aclIdentity);
+  }
+
+  /**
+   * Logs the refusal of a content handed to a caller that may do anything with
+   * it, a download, on the REST channel.
+   *
+   * @return the refusal to throw, carried unchecked
+   */
+  private static DocumentContentRefusedException refusedHandedContent(DocumentSharingRefusedException refusal, String username) {
+    refusal.audit(username, DocumentSharingRefusedException.REST_CHANNEL);
+    return new DocumentContentRefusedException(refusal);
   }
 
   @Override
