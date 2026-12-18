@@ -4,8 +4,10 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.PublicLinkAccess;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.DownloadItem;
+import org.exoplatform.documents.model.NodePermission;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.model.PublicDocumentInfo;
+import org.exoplatform.documents.model.PublicLinkChange;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.PublicDocumentAccessStorage;
 import org.exoplatform.web.security.codec.AbstractCodec;
@@ -14,6 +16,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import java.lang.reflect.InvocationTargetException;
@@ -348,6 +351,235 @@ public class PublicDocumentAccessServiceImplTest {
 
     assertThrows(DocumentSharingRefusedException.class, () -> publicDocumentAccessService.revokeDocumentPublicAccess("123", 1L));
 
+    verify(publicDocumentAccessStorage, never()).removePublicDocumentAccess(anyString());
+  }
+
+  /**
+   * A member who saves an access that takes their own edit right away, and
+   * turns the link off in the same save, has the link revoked: every refusal
+   * is decided before anything is written, the link is revoked before
+   * the access is written, and this method does not ask for the edit right
+   * after its checks (a mocked edit check answers false).
+   */
+  @Test
+  public void updateDocumentAccessRevokesTheLinkBeforeAnAccessThatTakesTheUsersEditRight() throws IllegalAccessException {
+    NodePermission permissions = new NodePermission();
+
+    publicDocumentAccessService.updateDocumentAccess("123", permissions, new PublicLinkChange(false, null, 0L, false), 1L);
+
+    InOrder inOrder = inOrder(documentFileService, publicDocumentAccessStorage);
+    inOrder.verify(documentFileService).checkCanUpdatePermissions("123", permissions, 1L);
+    inOrder.verify(publicDocumentAccessStorage).removePublicDocumentAccess("123");
+    inOrder.verify(documentFileService).updatePermissions("123", permissions, 1L);
+    verify(publicDocumentAccessStorage, never()).savePublicDocumentAccess(any(), anyLong());
+  }
+
+  /**
+   * A space that keeps its documents inside refuses a link, not its removal:
+   * a link turned off is revoked there with the access, and the link's
+   * refusal is never asked.
+   */
+  @Test
+  public void updateDocumentAccessRevokesTheLinkOfASpaceThatRefusesLinks() throws IllegalAccessException {
+    NodePermission permissions = new NodePermission();
+    doThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_PUBLIC_LINK,
+                                                7L,
+                                                "123",
+                                                DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION)).when(documentFileService)
+                                                                                                          .checkCanCreatePublicLink("123", 1L);
+
+    publicDocumentAccessService.updateDocumentAccess("123", permissions, new PublicLinkChange(false, null, 0L, false), 1L);
+
+    verify(publicDocumentAccessStorage).removePublicDocumentAccess("123");
+    verify(documentFileService).updatePermissions("123", permissions, 1L);
+    verify(documentFileService, never()).checkCanCreatePublicLink(anyString(), anyLong());
+  }
+
+  /**
+   * The space's refusal of a link is decided again just before the link is
+   * written: a space that starts keeping its documents inside while the access
+   * is saved gets no link, the access staying saved.
+   */
+  @Test
+  public void updateDocumentAccessDecidesTheLinkRefusalAgainBeforeWritingIt() throws IllegalAccessException {
+    NodePermission permissions = new NodePermission();
+    doNothing().doThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_PUBLIC_LINK,
+                                                            7L,
+                                                            "123",
+                                                            DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION))
+               .when(documentFileService)
+               .checkCanCreatePublicLink("123", 1L);
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> publicDocumentAccessService.updateDocumentAccess("123",
+                                                                                                                  permissions,
+                                                                                                                  new PublicLinkChange(true,
+                                                                                                                                       null,
+                                                                                                                                       0L,
+                                                                                                                                       false),
+                                                                                                                  1L));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_PUBLIC_LINK, refusal.getMessageCode());
+    verify(documentFileService).updatePermissions("123", permissions, 1L);
+    verify(publicDocumentAccessStorage, never()).savePublicDocumentAccess(any(), anyLong());
+  }
+
+  /**
+   * A revoke that fails writes nothing: the access is not saved, and the user,
+   * who still holds the edit right, can save again.
+   */
+  @Test
+  public void updateDocumentAccessWritesNothingWhenTheRevokeFails() throws IllegalAccessException {
+    doThrow(new IllegalStateException("not removed")).when(publicDocumentAccessStorage).removePublicDocumentAccess("123");
+
+    assertThrows(IllegalStateException.class,
+                 () -> publicDocumentAccessService.updateDocumentAccess("123",
+                                                                        new NodePermission(),
+                                                                        new PublicLinkChange(false, null, 0L, false),
+                                                                        1L));
+
+    verify(documentFileService, never()).updatePermissions(anyString(), any(), anyLong());
+  }
+
+  /**
+   * The same save with the link on creates it, after the access, with the
+   * options asked and the saving user as its creator.
+   */
+  @Test
+  public void updateDocumentAccessCreatesTheLinkAfterAnAccessThatTakesTheUsersEditRight() throws IllegalAccessException {
+    NodePermission permissions = new NodePermission();
+    long expirationDate = new Date().getTime() + 86400000L;
+    ArgumentCaptor<PublicDocumentAccess> saved = ArgumentCaptor.forClass(PublicDocumentAccess.class);
+    when(publicDocumentAccessStorage.savePublicDocumentAccess(saved.capture(), anyLong())).thenAnswer(invocation -> invocation.getArgument(0));
+
+    publicDocumentAccessService.updateDocumentAccess("123", permissions, new PublicLinkChange(true, null, expirationDate, false), 1L);
+
+    InOrder inOrder = inOrder(documentFileService, publicDocumentAccessStorage);
+    inOrder.verify(documentFileService).checkCanUpdatePermissions("123", permissions, 1L);
+    inOrder.verify(documentFileService).checkCanCreatePublicLink("123", 1L);
+    inOrder.verify(documentFileService).updatePermissions("123", permissions, 1L);
+    inOrder.verify(documentFileService).checkCanCreatePublicLink("123", 1L);
+    inOrder.verify(publicDocumentAccessStorage).savePublicDocumentAccess(any(), eq(1L));
+    assertEquals("123", saved.getValue().getNodeId());
+    assertEquals(new Date(expirationDate), saved.getValue().getExpirationDate());
+    assertEquals(Long.valueOf(1L), saved.getValue().getCreatorId());
+    assertNull(saved.getValue().getPasswordHashKey());
+    verify(publicDocumentAccessStorage, never()).removePublicDocumentAccess(anyString());
+  }
+
+  @Test
+  public void updateDocumentAccessWritesNothingForAUserWhoCannotEdit() throws IllegalAccessException {
+    doThrow(new IllegalAccessException("cannot edit")).when(documentFileService).checkCanUpdatePermissions(eq("123"), any(), eq(1L));
+
+    assertThrows(IllegalAccessException.class,
+                 () -> publicDocumentAccessService.updateDocumentAccess("123",
+                                                                        new NodePermission(),
+                                                                        new PublicLinkChange(false, null, 0L, false),
+                                                                        1L));
+
+    verifyNothingWritten();
+  }
+
+  /**
+   * An access the space refuses (here, a share outside a space that keeps its
+   * documents inside, with the link turned off in the same save) is refused
+   * before anything is written: the link is not revoked.
+   */
+  @Test
+  public void updateDocumentAccessWritesNothingWhenTheAccessIsRefused() throws IllegalAccessException {
+    doThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_SHARE,
+                                                7L,
+                                                "123",
+                                                DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION)).when(documentFileService)
+                                                                                                           .checkCanUpdatePermissions(eq("123"),
+                                                                                                                                      any(),
+                                                                                                                                      eq(1L));
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> publicDocumentAccessService.updateDocumentAccess("123",
+                                                                                                                  new NodePermission(),
+                                                                                                                  new PublicLinkChange(false,
+                                                                                                                                       null,
+                                                                                                                                       0L,
+                                                                                                                                       false),
+                                                                                                                  1L));
+
+    assertEquals(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION, refusal.getAction());
+    verifyNothingWritten();
+  }
+
+  @Test
+  public void updateDocumentAccessWritesNothingWhenTheSpaceRefusesTheLink() throws IllegalAccessException {
+    doThrow(refusal(DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION)).when(documentFileService)
+                                                                              .checkCanCreatePublicLink("123", 1L);
+
+    assertThrows(DocumentSharingRefusedException.class,
+                 () -> publicDocumentAccessService.updateDocumentAccess("123",
+                                                                        new NodePermission(),
+                                                                        new PublicLinkChange(true, null, 0L, false),
+                                                                        1L));
+
+    verifyNothingWritten();
+  }
+
+  /**
+   * An access the service refuses, or cannot save, creates no link.
+   */
+  @Test
+  public void updateDocumentAccessCreatesNoLinkWhenTheAccessIsNotSaved() throws IllegalAccessException {
+    NodePermission permissions = new NodePermission();
+    doThrow(refusal(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION)).when(documentFileService)
+                                                                              .updatePermissions("123", permissions, 1L);
+
+    assertThrows(DocumentSharingRefusedException.class,
+                 () -> publicDocumentAccessService.updateDocumentAccess("123",
+                                                                        permissions,
+                                                                        new PublicLinkChange(true, null, 0L, false),
+                                                                        1L));
+    doThrow(new IllegalStateException("not saved")).when(documentFileService).updatePermissions("123", permissions, 1L);
+    assertThrows(IllegalStateException.class,
+                 () -> publicDocumentAccessService.updateDocumentAccess("123",
+                                                                        permissions,
+                                                                        new PublicLinkChange(true, null, 0L, false),
+                                                                        1L));
+
+    verify(publicDocumentAccessStorage, never()).savePublicDocumentAccess(any(), anyLong());
+    verify(publicDocumentAccessStorage, never()).removePublicDocumentAccess(anyString());
+  }
+
+  /**
+   * A save that does not carry the link's state saves the access alone.
+   */
+  @Test
+  public void updateDocumentAccessWithoutLinkStateLeavesTheLink() throws IllegalAccessException {
+    NodePermission permissions = new NodePermission();
+
+    publicDocumentAccessService.updateDocumentAccess("123", permissions, null, 1L);
+
+    verify(documentFileService).updatePermissions("123", permissions, 1L);
+    verify(documentFileService, never()).checkCanCreatePublicLink(anyString(), anyLong());
+    verify(publicDocumentAccessStorage, never()).savePublicDocumentAccess(any(), anyLong());
+    verify(publicDocumentAccessStorage, never()).removePublicDocumentAccess(anyString());
+  }
+
+  /**
+   * A link that could not be written is reported to the caller, never
+   * answered as saved.
+   */
+  @Test
+  public void updateDocumentAccessReportsALinkThatCouldNotBeWritten() throws IllegalAccessException {
+    when(publicDocumentAccessStorage.savePublicDocumentAccess(any(), anyLong())).thenThrow(new IllegalArgumentException("not saved"));
+
+    assertThrows(IllegalArgumentException.class,
+                 () -> publicDocumentAccessService.updateDocumentAccess("123",
+                                                                        new NodePermission(),
+                                                                        new PublicLinkChange(true, null, 0L, false),
+                                                                        1L));
+  }
+
+  private void verifyNothingWritten() throws IllegalAccessException {
+    verify(documentFileService, never()).updatePermissions(anyString(), any(), anyLong());
+    verify(publicDocumentAccessStorage, never()).savePublicDocumentAccess(any(), anyLong());
     verify(publicDocumentAccessStorage, never()).removePublicDocumentAccess(anyString());
   }
 
