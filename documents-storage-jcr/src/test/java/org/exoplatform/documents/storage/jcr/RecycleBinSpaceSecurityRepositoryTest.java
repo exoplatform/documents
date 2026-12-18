@@ -758,7 +758,7 @@ class RecycleBinSpaceSecurityRepositoryTest {
     assertEquals(OTHER_DOCUMENTS + "/" + shelfName + path.substring(path.lastIndexOf('/')), pathOfTheDocument());
     Map<String, List<String>> arrived = accessList();
     assertFalse(arrived.containsKey("john"), arrived.toString());
-    assertTrue(arrived.get("member:/spaces/other").containsAll(List.of(EVERY_RIGHT)), arrived.toString());
+    assertTrue(arrived.getOrDefault("member:/spaces/other", List.of()).containsAll(List.of(EVERY_RIGHT)), arrived.toString());
   }
 
   /**
