@@ -32,7 +32,7 @@ public enum UpgradeNodeResult {
   LEFT,
 
   /**
-   * It holds an arrival's or a D-41 restore's record of the retry in the drive
+   * It holds an arrival's or a restore's record of the retry in the drive
    * it lies in: the retry handles it
    */
   HELD_BY_RETRY,
