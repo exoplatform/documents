@@ -242,26 +242,29 @@ class RecycleBinSpaceSecurityRepositoryTest {
   }
 
   /**
-   * The document has taken the space's access, its creator's entry gone, when
-   * the storage's restore returns: the access kept in the bin is given after,
-   * on the list the arrival left. Mutants: the arrival's listener not
-   * registered (john keeps an entry); the access kept never given.
+   * John's document the space does not keep, restored by him to the drive it
+   * was deleted from: no arrival (481581), it keeps its own list and takes
+   * none of the folder's entries, and 480367's rule removes his entry, which
+   * everyone's read the bin kept aside already matches, when the storage's
+   * restore returns; that read is given after, on the list the restore left.
+   * Mutants: the bin naming no node back to its own drive (the space's
+   * entries merged); the creator rule not applied (john keeps his entry); the
+   * access kept never given.
    */
   @Test
-  void aRestoredDocumentTakesTheSpaceAccessBeforeTheAccessItKeptIsGivenBack() throws Exception {
+  void aDocumentRestoredToItsDriveKeepsItsOwnListBeforeTheAccessItKeptIsGivenBack() throws Exception {
     restore(JOHN);
 
-    Map<String, List<String>> arrived = accessList();
-    assertFalse(arrived.containsKey("john"), arrived.toString());
-    assertTrue(arrived.get("member:/spaces/team").containsAll(List.of(EVERY_RIGHT)), arrived.toString());
-    assertFalse(arrived.containsKey("any"), arrived.toString());
+    Map<String, List<String>> restored = accessList();
+    assertEquals(Set.of(DocumentArrival.ADMINISTRATORS), restored.keySet());
+    assertTrue(restored.get(DocumentArrival.ADMINISTRATORS).containsAll(List.of(EVERY_RIGHT)), restored.toString());
     assertFalse(reads(STRANGER));
 
     trashService.giveKeptAccess(WORKSPACE, documentId);
 
     Map<String, List<String>> given = accessList();
     assertEquals(List.of(PermissionType.READ), given.remove("any"));
-    assertEquals(arrived, given);
+    assertEquals(restored, given);
     assertTrue(reads(STRANGER));
     verify(recorder, never()).record(any());
   }
@@ -299,29 +302,100 @@ class RecycleBinSpaceSecurityRepositoryTest {
   }
 
   /**
-   * John's document the space does not keep, restored by a member it names
-   * nowhere, who read it only through everyone's read (EXO-95007): that read,
-   * kept aside by the bin, counts as her read in the trash, so the document
-   * takes the space's entries, and everyone's read comes back after. Mutant:
-   * the restore not counting the access kept for it (the document left with
-   * the administrators' entry alone, then everyone's read).
+   * The same document restored by a member it names nowhere, who read it only
+   * through everyone's read: back to its own drive it comes back as it left
+   * whoever restores it (481581), never with the space's entries, its creator
+   * losing his entry as when he restores it. Mutant: the bin naming no node
+   * back to its own drive (her read through the access kept counts and the
+   * space's entries are merged).
    */
   @Test
-  void aRestorerWhoReadADocumentOnlyThroughEveryonesReadGivesItTheSpaceEntries() throws Exception {
+  void aDocumentRestoredToItsDriveTakesNoFolderEntriesWhoeverRestoresIt() throws Exception {
     restore(MARY);
 
-    Map<String, List<String>> arrived = accessList();
-    assertFalse(arrived.containsKey("john"), arrived.toString());
-    assertFalse(arrived.containsKey(DocumentArrival.ADMINISTRATORS), arrived.toString());
-    assertTrue(arrived.get("member:/spaces/team").containsAll(List.of(EVERY_RIGHT)), arrived.toString());
-    assertEquals(List.of(PermissionType.READ), arrived.get("*:/spaces/team"));
+    Map<String, List<String>> restored = accessList();
+    assertEquals(Set.of(DocumentArrival.ADMINISTRATORS), restored.keySet());
+    assertTrue(restored.get(DocumentArrival.ADMINISTRATORS).containsAll(List.of(EVERY_RIGHT)), restored.toString());
 
     trashService.giveKeptAccess(WORKSPACE, documentId);
 
     Map<String, List<String>> given = accessList();
     assertEquals(List.of(PermissionType.READ), given.remove("any"));
-    assertEquals(arrived, given);
+    assertEquals(restored, given);
     verify(recorder, never()).record(any());
+  }
+
+  /**
+   * A document its creator, still a member, limited to a collaborator, deleted
+   * then restored to its drive: 480367's rule keeps him as a named
+   * collaborator, and the list comes back as it left. Mutant: the bin naming
+   * no node back to its own drive (the document arrives: his entry goes, the
+   * space's entries come).
+   */
+  @Test
+  void aDocumentItsCreatorLimitedComesBackToItsDriveAsItLeft() throws Exception {
+    deleteAsJohn(Map.of("john", EVERY_RIGHT, "mary", new String[] { PermissionType.READ }));
+
+    restore(JOHN);
+
+    Map<String, List<String>> restored = accessList();
+    assertEquals(Set.of("john", "mary"), restored.keySet());
+    assertTrue(restored.get("john").containsAll(List.of(EVERY_RIGHT)), restored.toString());
+    assertEquals(List.of(PermissionType.READ), restored.get("mary"));
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * A document deleted from a folder of no drive, whose folder was then moved
+   * into the space: the bin brings it back to that folder, in the space, from
+   * no drive of its own, so it arrives (D-41) and takes the folder's entries
+   * for its restorer, who read it in the trash. Mutant: the bin naming the
+   * item of no drive as back to its own drive (john keeps his entry, the
+   * space's entries are not merged).
+   */
+  @Test
+  void aDocumentOfNoDriveWhoseFolderMovedIntoTheSpaceArrivesThroughTheBin() throws Exception {
+    String shelfName = "shelf-" + UUID.randomUUID();
+    Session systemSession = repository.getSystemSession(WORKSPACE);
+    try {
+      Node outside = systemSession.getRootNode().hasNode("Outside") ? systemSession.getRootNode().getNode("Outside")
+                                                                    : systemSession.getRootNode().addNode("Outside", "nt:folder");
+      outside.addNode(shelfName, "nt:folder").addMixin("mix:referenceable");
+      systemSession.save();
+    } finally {
+      systemSession.logout();
+    }
+    Session johnSession = UserSessions.of(repository, WORKSPACE, JOHN);
+    try {
+      Node document = ((Node) johnSession.getItem("/Outside/" + shelfName)).addNode("loose.txt", "nt:file");
+      Node content = document.addNode("jcr:content", "nt:resource");
+      content.setProperty("jcr:data", new ByteArrayInputStream("text".getBytes(StandardCharsets.UTF_8)));
+      content.setProperty("jcr:mimeType", "text/plain");
+      content.setProperty("jcr:lastModified", Calendar.getInstance());
+      document.addMixin("mix:referenceable");
+      document.addMixin("exo:owneable");
+      setPermissions(document, Map.of("john", EVERY_RIGHT));
+      johnSession.save();
+      documentId = ((ExtendedNode) document).getIdentifier();
+      itemId = trashStorage.moveToTrash(document, systemProvider, "john");
+    } finally {
+      johnSession.logout();
+    }
+    assertNotNull(itemId);
+    systemSession = repository.getSystemSession(WORKSPACE);
+    try {
+      systemSession.move("/Outside/" + shelfName, DOCUMENTS + "/" + shelfName);
+      systemSession.save();
+    } finally {
+      systemSession.logout();
+    }
+
+    restore(JOHN);
+
+    assertEquals(DOCUMENTS + "/" + shelfName + "/loose.txt", pathOfTheDocument());
+    Map<String, List<String>> arrived = accessList();
+    assertFalse(arrived.containsKey("john"), arrived.toString());
+    assertTrue(arrived.get("member:/spaces/team").containsAll(List.of(EVERY_RIGHT)), arrived.toString());
   }
 
   /**

@@ -433,6 +433,144 @@ class DocumentArrivalHandlerTest {
     assertTrue(records.isEmpty());
   }
 
+  // ---------------------------------------------------------------- restores to the node's own drive (481581)
+
+  /**
+   * The Recycle Bin bringing a subtree back to the drive it was deleted from
+   * is no arrival: every node that carries its own list keeps it under
+   * 480367's rule, source restore, whether the space keeps it or not, top-down,
+   * none taking a folder's entries or waiting on a kept ancestor. Mutants: the
+   * mark ignored (the arrival steps of D-41 come back); the kept test alone
+   * deciding the step.
+   */
+  @Test
+  void aRestoreToItsOwnDriveKeepsEveryListUnderTheCreatorRule() throws Exception {
+    restoredFolder(false, null);
+    restored("kept", RESTORED + "/kept", KEPT_LIST);
+    restored("arriving", RESTORED + "/kept/arriving", PERSONAL_LIST);
+    restored("deep", RESTORED + "/kept/arriving/deep.docx", PERSONAL_LIST);
+    restored("alone", RESTORED + "/alone.docx", PERSONAL_LIST);
+    selection = new ArrayList<>(List.of(selected("deep"), selected("alone"), selected("arriving"), selected("kept")));
+
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN, true);
+
+    assertEquals(List.of(request("alone", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, PERSONAL_LIST),
+                         request("kept", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST),
+                         request("arriving", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, PERSONAL_LIST),
+                         request("deep", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, PERSONAL_LIST)),
+                 requests);
+    assertTrue(records.isEmpty());
+  }
+
+  /**
+   * Back to its own drive, a node's handling needs no restorer: no warning
+   * names one missing. Mutant: the warning of D-41's restore kept.
+   */
+  @Test
+  void aRestoreToItsOwnDriveForNoIdentifiedUserIsNotWarned() throws Exception {
+    restoredFolder(true, PERSONAL_LIST);
+    selection = List.of();
+
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, null, true);
+
+    assertEquals(List.of(request("restored", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, PERSONAL_LIST)), requests);
+    assertTrue(warnings().stream().noneMatch(warning -> warning.contains("for no identified user")), warnings().toString());
+  }
+
+  /**
+   * A failure of a restore to the node's own drive is recorded as such, for
+   * the retry to apply 480367's rule alone; so is a node whose read failed.
+   * Mutants: the mark left out of either record.
+   */
+  @Test
+  void aFailedRestoreToItsOwnDriveIsRecordedAsSuch() throws Exception {
+    restoredFolder(true, PERSONAL_LIST);
+    selection = List.of();
+    outcomes = request -> NodeArrivalOutcome.of(NodeArrivalStatus.CHANGED, PERSONAL_LIST);
+
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN, true);
+
+    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, PERSONAL_LIST, "landing", null, fromTrash("restored"), true)),
+                 records);
+    records.clear();
+    outcomes = request -> NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, null);
+
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN, true);
+
+    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, null, "landing", null, fromTrash("restored"), true)),
+                 records);
+  }
+
+  /**
+   * Back to its own drive, a restore whose selection and walk fail records the
+   * restored node as such. Mutant: the mark left out of that record.
+   */
+  @Test
+  void aRestoreToItsOwnDriveWhoseSelectionAndWalkFailRecordsItAsSuch() throws Exception {
+    ExtendedNode restored = restoredFolder(true, PERSONAL_LIST);
+    when(restored.getNodes()).thenThrow(new RepositoryException("down"));
+    selectionFails = true;
+
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN, true);
+
+    assertTrue(requests.isEmpty());
+    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, null, "landing", null, fromTrash("restored"), true)),
+                 records);
+  }
+
+  /**
+   * Back to its own drive, a node whose read fails is recorded as such, and so
+   * is its child, which still waits whole: its creator's entry is decided on
+   * its folder's list, the folder's own handled first. A node deeper down,
+   * which takes no folder's entries, waits on no ancestor of unknown verdict:
+   * it gets 480367's rule at once and nothing is recorded for it. Mutants: the
+   * mark left out of either record; the dependency taken for a node back in
+   * its own drive (the deeper node recorded).
+   */
+  @Test
+  void aRestoreToItsOwnDriveRecordsAnUnreadNodeAndItsChildAsSuchAndWaitsOnNoOtherAncestor() throws Exception {
+    restoredFolder(false, null);
+    restored("unread", RESTORED + "/unread", PERSONAL_LIST);
+    failingReads.add("unread");
+    restored("child", RESTORED + "/unread/child", PERSONAL_LIST);
+    restored("deep", RESTORED + "/unread/child/deep.docx", PERSONAL_LIST);
+    restored("deepKept", RESTORED + "/unread/child/kept.docx", KEPT_LIST);
+    selection = List.of(selected("unread"), selected("child"), selected("deep"), selected("deepKept"));
+
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN, true);
+
+    assertEquals(List.of(request("deep", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, PERSONAL_LIST),
+                         request("deepKept", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST)),
+                 requests);
+    assertEquals(List.of(ArrivalFailureRecord.restore("unread", WORKSPACE, DRIVE, null, "landing", null, fromTrash("unread"), true),
+                         ArrivalFailureRecord.restore("child", WORKSPACE, DRIVE, null, "landing", null, fromTrash("child"), true)),
+                 records);
+  }
+
+  /**
+   * Back to its own drive, a kept folder whose write fails is recorded as
+   * such, and the nodes below it, which take no folder's entries, are handled
+   * at once with nothing recorded. Mutant: the dependency taken for a node
+   * back in its own drive (the node below recorded as waiting on the folder).
+   */
+  @Test
+  void aRestoreToItsOwnDriveWaitsOnNoKeptFolderWhoseWriteFails() throws Exception {
+    restoredFolder(true, KEPT_LIST);
+    restored("below", RESTORED + "/below.docx", PERSONAL_LIST);
+    selection = List.of(selected("below"));
+    outcomes = request -> "restored".equals(request.nodeId()) ? NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, KEPT_LIST)
+                                                              : NodeArrivalOutcome.of(NodeArrivalStatus.WRITTEN,
+                                                                                      request.expectedList());
+
+    handler.handleMove(WORKSPACE, TRASH_HOME + "/restored", RESTORED, JOHN, true);
+
+    assertEquals(List.of(request("restored", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, KEPT_LIST),
+                         request("below", NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_RESTORE, PERSONAL_LIST)),
+                 requests);
+    assertEquals(List.of(ArrivalFailureRecord.restore("restored", WORKSPACE, DRIVE, KEPT_LIST, "landing", null, fromTrash("restored"), true)),
+                 records);
+  }
+
   /**
    * When the statement fails, the subtree is walked: the restored node's
    * descendants that carry their own list are handled. Mutant: no walk.

@@ -29,6 +29,7 @@ import org.springframework.stereotype.Component;
 
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.arrival.DocumentArrivalHandler;
+import org.exoplatform.documents.storage.jcr.arrival.RestoreToOwnDrive;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkActionActor;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.portal.config.UserACL;
@@ -51,9 +52,10 @@ import jakarta.annotation.PostConstruct;
  * addon), through JCR observation: registered deep on the workspace root,
  * since the repository tests a listener's path against the moved node's new
  * path, with no node-type filter, which it tests against the type of the moved
- * node's parent. A move fires one event, for the moved node only. The listener
- * runs on the mover's thread, inside the call that persists the move, after
- * its commit: each event's failure is caught and logged, so that a committed
+ * node's parent. A move fires one event, for the moved node only. Outside a
+ * global JTA transaction, the listener runs on the mover's thread, inside the
+ * call that persists the move, after its commit; inside one, once the
+ * transaction completes. Each event's failure is caught and logged, so that a committed
  * move is never reported failed, nor the event kept from the listeners after
  * this one. An event without a source path, a reorder, is left alone.
  * <ul>
@@ -68,7 +70,10 @@ import jakarta.annotation.PostConstruct;
  * thread's user, as for a move a service makes on a user's request, else on
  * a documents bulk-action thread the user the action runs for
  * ({@link BulkActionActor}); no identified user otherwise, an anonymous one
- * included.</li>
+ * included. A node the Recycle Bin names as back in the drive it was deleted
+ * from ({@link RestoreToOwnDrive}: an item of a drive, or any shortcut
+ * restored with an item) does not arrive, when the bin's save runs outside a
+ * global JTA transaction.</li>
  * </ul>
  */
 @Component
@@ -131,7 +136,11 @@ public class DocumentMoveListener implements EventListener {
       }
       updateRestorePaths(sourcePath, destinationPath);
       try {
-        arrivalHandler.handleMove(workspace, sourcePath, destinationPath, getMover(event));
+        arrivalHandler.handleMove(workspace,
+                                  sourcePath,
+                                  destinationPath,
+                                  getMover(event),
+                                  RestoreToOwnDrive.holds(destinationPath));
       } catch (RuntimeException e) {
         LOG.error("The move from {} to {} could not be handled as an arrival in a space", sourcePath, destinationPath, e);
       }

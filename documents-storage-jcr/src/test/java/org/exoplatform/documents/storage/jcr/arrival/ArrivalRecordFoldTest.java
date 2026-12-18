@@ -514,6 +514,62 @@ class ArrivalRecordFoldTest {
   }
 
   /**
+   * A restore that brought the node back to the drive it was deleted from is
+   * no arrival (481581): its record applies 480367's rule whatever its list,
+   * the space keeping it or not. Kills the record's mark ignored.
+   */
+  @Test
+  void testARestoreToItsOwnDriveGetsTheCreatorRuleWhateverItsList() {
+    assertEquals(List.of(NodeArrivalStep.memberKeep()), fold(List.of(ownDriveRestore(SHARED, "landing", "ancestor"))).steps());
+    assertEquals(List.of(NodeArrivalStep.memberKeep()), fold(List.of(ownDriveRestore(SAVED, "landing", null))).steps());
+  }
+
+  /**
+   * A list another writer changed after a restore to the node's own drive
+   * gets the changed-list test as that restore decides it: 480367's rule.
+   * Kills the test reading the kept verdict alone.
+   */
+  @Test
+  void testAListChangedAfterARestoreToItsOwnDriveGetsTheCreatorRule() {
+    ArrivalRetryPlan changed = fold(List.of(ownDriveRestore(SHARED, "landing", null), versionRestore(ADMINS, BROUGHT)));
+
+    assertEquals(ADMINS, changed.startingList());
+    assertEquals(List.of(NodeArrivalStep.memberKeep()), changed.steps());
+  }
+
+  /**
+   * The current-list test after a restore to the node's own drive applies
+   * 480367's rule to any list, the plan saying so; after an arrival, the
+   * plan does not. Kills the plan's mark left out.
+   */
+  @Test
+  void testTheCurrentListTestAfterARestoreToItsOwnDriveGetsTheCreatorRule() {
+    ArrivalRetryPlan plan = fold(List.of(arrival(SHARED, "folder"), ownDriveRestore(null, "landing", null)));
+
+    assertEquals(ArrivalRetryPlanKind.CURRENT_LIST_TEST, plan.kind());
+    assertTrue(plan.testOwnDrive());
+    assertEquals(NodeArrivalStep.memberKeep(), ArrivalRecordFold.currentListStep(plan, ARRIVED, KEPT));
+    assertFalse(fold(List.of(ownDriveRestore(SHARED, "landing", null), arrival(null, "folder"))).testOwnDrive());
+  }
+
+  /**
+   * A restore to the node's own drive takes nothing away before it records:
+   * the node holding its list without the creator's entry holds a list
+   * another writer changed, so the retry expects the recorded one. Kills the
+   * creator-entry reading applied to such a restore.
+   */
+  @Test
+  void testARestoreToItsOwnDriveExpectsItsListAsRecorded() {
+    Map<String, List<String>> withoutCreator = Map.of("mary", List.of("read"));
+
+    assertEquals(SHARED,
+                 ArrivalRecordFold.fold(List.of(ownDriveRestore(SHARED, "landing", null)), OWNER, withoutCreator, KEPT)
+                                  .expectedList());
+    assertEquals(withoutCreator,
+                 ArrivalRecordFold.fold(List.of(restore(SHARED, "landing", null)), OWNER, withoutCreator, KEPT).expectedList());
+  }
+
+  /**
    * A record naming no user, as a record written before the arrival read who
    * brought the node reads back, its user, workspace and path all null: its
    * step reads no user, who then reads nothing, so the retry merges nothing
@@ -565,6 +621,10 @@ class ArrivalRecordFoldTest {
 
   private static ArrivalFailureRecord restore(Map<String, List<String>> list, String landingId, String keptAncestorId) {
     return ArrivalFailureRecord.restore("node", WS, DRIVE, list, landingId, keptAncestorId, RESTORER);
+  }
+
+  private static ArrivalFailureRecord ownDriveRestore(Map<String, List<String>> list, String landingId, String keptAncestorId) {
+    return ArrivalFailureRecord.restore("node", WS, DRIVE, list, landingId, keptAncestorId, RESTORER, true);
   }
 
   private static ArrivalFailureRecord versionRestore(Map<String, List<String>> before, Map<String, List<String>> broughtBack) {

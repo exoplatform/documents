@@ -60,7 +60,9 @@ import org.exoplatform.social.core.space.model.Space;
  * the space's entries only when that user could read it in the trash or the
  * quarantine. A restored node is decided on its list plus the access it keeps
  * for its restore, which the Recycle Bin gives back once this handling is
- * done (EXO-95007). The trash and the quarantine lie outside every drive; a rename
+ * done (EXO-95007). A node the Recycle Bin brings back to the drive it was
+ * deleted from does not arrive (481581): it keeps its own list, its creator's
+ * entry handled by 480367's rule. The trash and the quarantine lie outside every drive; a rename
  * or a move inside a drive is left alone. A restore from a trash kept in
  * another workspace than the drive's copies the node back, which fires no move:
  * it is not handled here.
@@ -103,12 +105,33 @@ public class DocumentArrivalHandler {
    *          but for a restored node the space keeps
    */
   public void handleMove(String workspace, String sourcePath, String destinationPath, Identity mover) {
+    handleMove(workspace, sourcePath, destinationPath, mover, false);
+  }
+
+  /**
+   * Handles a node moved from a path to another, as
+   * {@link #handleMove(String, String, String, Identity)} does, but for a node
+   * the Recycle Bin brings back from the trash to the drive it was deleted
+   * from, which does not arrive (481581): each node of it that carries its own
+   * list keeps it, its creator's entry handled by 480367's rule, whoever
+   * restored it.
+   *
+   * @param workspace the workspace of the move
+   * @param sourcePath the node's path before the move
+   * @param destinationPath the node's path after the move
+   * @param mover the user who made the move, the restore included
+   * @param ownDrive true for a node the Recycle Bin names as back in the drive
+   *          it was deleted from ({@link RestoreToOwnDrive}): an item of a
+   *          drive, or any shortcut restored with an item, wherever its folder
+   *          now lies
+   */
+  public void handleMove(String workspace, String sourcePath, String destinationPath, Identity mover, boolean ownDrive) {
     String drive = getDocumentSpaceGuard().getDriveRootOf(destinationPath);
     if (drive == null || isAtOrBelow(sourcePath, drive)) {
       return;
     }
     if (isAtOrBelow(sourcePath, trashStorage.getTrashHomePath()) || isAtOrBelow(sourcePath, TrashStorage.QUARANTINE_ROOT)) {
-      restore(workspace, sourcePath, destinationPath, drive, mover);
+      restore(workspace, sourcePath, destinationPath, drive, mover, ownDrive);
     } else {
       arrive(workspace, sourcePath, destinationPath, drive, mover);
     }
@@ -188,9 +211,13 @@ public class DocumentArrivalHandler {
    * remain, as for any arrival: a change committed between a node's read by
    * the helper and its write, and a node moved elsewhere in the drive between
    * the selection and its turn, which is skipped and keeps its creator's
-   * entry, unrecorded.
+   * entry, unrecorded. A restore the Recycle Bin named as back to the node's
+   * own drive ({@code ownDrive}) is no arrival (481581): every node keeps its
+   * list, its creator's entry handled by 480367's rule, source
+   * {@code restore}, whether the space keeps it or not, and takes no folder's
+   * entries; its records say so, for the retry to decide the same.
    */
-  void restore(String workspace, String sourcePath, String restoredPath, String drive, Identity restorer) {
+  void restore(String workspace, String sourcePath, String restoredPath, String drive, Identity restorer, boolean ownDrive) {
     ArrivalOrigin origin = ArrivalOrigin.of(restorer, workspace, sourcePath);
     String restoredId = null;
     String landingId = null;
@@ -214,13 +241,13 @@ public class DocumentArrivalHandler {
     } catch (Exception e) {
       LOG.error("Node {} restored to {}: its handling could not start, it keeps its access lists", restoredId, restoredPath, e);
       if (restoredId != null) {
-        getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(restoredId, workspace, drive, null, landingId, null, origin));
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(restoredId, workspace, drive, null, landingId, null, origin, ownDrive));
       }
       return;
     } finally {
       systemProvider.close();
     }
-    if (restorer == null) {
+    if (restorer == null && !ownDrive) {
       LOG.warn("Node {} restored from {} to {} in space {} for no identified user: "
           + "each node the space does not keep keeps its own access list, without its owner's entries",
                restoredId,
@@ -229,7 +256,7 @@ public class DocumentArrivalHandler {
                space.getSpaceId());
     }
     for (int i = 0; i < nodes.size(); i++) {
-      handleRestoredNode(workspace, restoredPath, drive, landingId, space, nodes.subList(0, i), nodes.get(i), origin);
+      handleRestoredNode(workspace, restoredPath, drive, landingId, space, nodes.subList(0, i), nodes.get(i), origin, ownDrive);
     }
   }
 
@@ -248,7 +275,8 @@ public class DocumentArrivalHandler {
                                   Space space,
                                   List<RestoredNode> handledBefore,
                                   RestoredNode node,
-                                  ArrivalOrigin origin) {
+                                  ArrivalOrigin origin,
+                                  boolean ownDrive) {
     ArrivalOrigin nodeOrigin = getNodeOrigin(origin, restoredPath, node);
     List<RestoredNode> ancestors = handledBefore.stream()
                                                 .filter(node::isBelow)
@@ -271,7 +299,14 @@ public class DocumentArrivalHandler {
                node.getId(),
                space.getSpaceId(),
                failedParent.getId());
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, null, landingId, keptAncestorId, nodeOrigin));
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(),
+                                                                      workspace,
+                                                                      drive,
+                                                                      null,
+                                                                      landingId,
+                                                                      keptAncestorId,
+                                                                      nodeOrigin,
+                                                                      ownDrive));
       return;
     }
     Map<String, List<String>> list;
@@ -287,7 +322,14 @@ public class DocumentArrivalHandler {
                 space.getSpaceId(),
                 e);
       node.setReadFailed(true);
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, null, landingId, keptAncestorId, nodeOrigin));
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(),
+                                                                      workspace,
+                                                                      drive,
+                                                                      null,
+                                                                      landingId,
+                                                                      keptAncestorId,
+                                                                      nodeOrigin,
+                                                                      ownDrive));
       return;
     }
     for (int attempt = 1;; attempt++) {
@@ -298,21 +340,35 @@ public class DocumentArrivalHandler {
       }
       boolean kept = getDocumentArrival().isKeptBySpace(list, space);
       node.setKept(kept);
-      RestoredNode dependency = kept ? null : getDependency(ancestors);
+      // named by the Recycle Bin as back to its own drive, a node takes no folder's entries: it waits on no kept
+      // ancestor and no ancestor of unknown verdict, only a direct child of a node whose read failed waiting above
+      RestoredNode dependency = kept || ownDrive ? null : getDependency(ancestors);
       NodeArrivalStep step;
-      if (kept) {
+      if (kept || ownDrive) {
         step = NodeArrivalStep.memberKeep();
       } else if (dependency != null) {
         step = NodeArrivalStep.removal();
       } else {
         step = NodeArrivalStep.arrival(getMergedFolderId(ancestors, landingId), nodeOrigin);
       }
-      NodeArrivalOutcome outcome = handleNode(workspace, restoredPath, space, node, step, kept, list);
+      NodeArrivalOutcome outcome = handleNode(workspace, restoredPath, space, node, step, kept || ownDrive, list);
       if (outcome.status() == NodeArrivalStatus.CHANGED && attempt < MAX_ATTEMPTS) {
         list = outcome.listRead();
         continue;
       }
-      conclude(workspace, restoredPath, drive, landingId, space, node, kept, dependency, keptAncestorId, list, outcome, nodeOrigin);
+      conclude(workspace,
+               restoredPath,
+               drive,
+               landingId,
+               space,
+               node,
+               kept,
+               dependency,
+               keptAncestorId,
+               list,
+               outcome,
+               nodeOrigin,
+               ownDrive);
       return;
     }
   }
@@ -328,7 +384,8 @@ public class DocumentArrivalHandler {
                         String keptAncestorId,
                         Map<String, List<String>> list,
                         NodeArrivalOutcome outcome,
-                        ArrivalOrigin origin) {
+                        ArrivalOrigin origin,
+                        boolean ownDrive) {
     switch (outcome.status()) {
     case WRITTEN, UNCHANGED:
       node.setHandled(true);
@@ -337,7 +394,14 @@ public class DocumentArrivalHandler {
                  node.getId(),
                  space.getSpaceId(),
                  dependency.getId());
-        getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, list, landingId, keptAncestorId, origin));
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(),
+                                                                        workspace,
+                                                                        drive,
+                                                                        list,
+                                                                        landingId,
+                                                                        keptAncestorId,
+                                                                        origin,
+                                                                        ownDrive));
       }
       break;
     case GONE, MOVED_OUT, NO_LIST:
@@ -349,7 +413,14 @@ public class DocumentArrivalHandler {
       LOG.warn("Node {} restored in space {}: the folder whose entries it takes left the drive: recorded for the retry",
                node.getId(),
                space.getSpaceId());
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(), workspace, drive, list, landingId, keptAncestorId, origin));
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.restore(node.getId(),
+                                                                      workspace,
+                                                                      drive,
+                                                                      list,
+                                                                      landingId,
+                                                                      keptAncestorId,
+                                                                      origin,
+                                                                      ownDrive));
       break;
     case CHANGED:
       LOG.error("Node {} restored in space {}: its access list kept changing during its handling, it is left as it is: recorded for the retry",
@@ -361,7 +432,8 @@ public class DocumentArrivalHandler {
                                                                       outcome.listRead(),
                                                                       landingId,
                                                                       keptAncestorId,
-                                                                      origin));
+                                                                      origin,
+                                                                      ownDrive));
       break;
     default:
       // FAILED, logged by the helper: a node whose read failed has no verdict, and its children wait
@@ -372,23 +444,30 @@ public class DocumentArrivalHandler {
                                                                       outcome.listRead(),
                                                                       landingId,
                                                                       keptAncestorId,
-                                                                      origin));
+                                                                      origin,
+                                                                      ownDrive));
     }
   }
 
+  /**
+   * @param restoreSource true for a node that keeps its list, the space keeping
+   *          it or its restore named by the Recycle Bin as back to its own
+   *          drive, audited as {@code restore}; false for one that arrives,
+   *          audited as {@code arrival}
+   */
   private NodeArrivalOutcome handleNode(String workspace,
                                         String restoredPath,
                                         Space space,
                                         RestoredNode node,
                                         NodeArrivalStep step,
-                                        boolean kept,
+                                        boolean restoreSource,
                                         Map<String, List<String>> list) {
     return getDocumentArrival().handleNode(new NodeArrivalRequest(workspace,
                                                                   node.getId(),
                                                                   space,
                                                                   restoredPath,
                                                                   List.of(step),
-                                                                  kept ? DocumentArrival.SOURCE_RESTORE
+                                                                  restoreSource ? DocumentArrival.SOURCE_RESTORE
                                                                        : DocumentArrival.SOURCE_ARRIVAL,
                                                                   null,
                                                                   true,

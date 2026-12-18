@@ -244,13 +244,16 @@ public class ArrivalRetryService {
    * below that one the restore could not decide: while such an ancestor is
    * still recorded, its retry having failed in this run or not having run
    * yet, the node loses its creator's entry now and stays recorded, only its
-   * merge waiting; an undecided ancestor this run found the space keeps gives
-   * it its entries, the nearest one, and one found arriving gives none. A node
-   * the space keeps merges nothing and is handled at once, and so is a moved
-   * or copied node, whatever its records' order (#28c). One window remains: a
-   * failure recorded on the ancestor between the query at the node's turn and
-   * the node's write, the merge then taking the ancestor's list as that
-   * failure left it.
+   * merge waiting; an undecided ancestor whose handling succeeded this run
+   * without deferring its merge, with its {@link NodeTurn#keptApplied} set,
+   * gives it its entries, the nearest one, any other such ancestor gives none,
+   * and one whose merge was deferred, recording no verdict, makes it wait. A
+   * node the space keeps merges nothing and is handled at once, and so is a
+   * node whose restore the Recycle Bin named as back to its own drive
+   * (481581), and a moved or copied node, whatever its records' order (#28c).
+   * One window remains: a failure recorded on the ancestor between the query
+   * at the node's turn and the node's write, the merge then taking the
+   * ancestor's list as that failure left it.
    *
    * @param nodeId the node's id
    * @param state what the run knows of the restored nodes it selected
@@ -340,13 +343,15 @@ public class ArrivalRetryService {
   /**
    * Looks, between a restored node and the folder its record names (its kept
    * ancestor, or the folder the restore landed in), for the nearest selected
-   * ancestor the restore could not decide: one this run found kept gives the
-   * node its entries instead; one this run found arriving, or one cleared
-   * with no verdict, is passed; one still recorded makes the merge wait. A
-   * folder gone since is left to the helper, whose merge then finds it outside
-   * the drive and removes the creator's entry alone. A read that fails never
-   * widens the search: an undecided node of the same restore whose path still
-   * cannot be read, read again here, makes the merge wait while it is
+   * ancestor the restore could not decide: one whose handling succeeded this
+   * run without deferring its merge, with its {@link NodeTurn#keptApplied}
+   * set, gives the node its entries instead; one whose verdict this run
+   * recorded false, or one cleared with no verdict, is passed; one still
+   * recorded with no verdict, its merge deferred included, makes the merge
+   * wait. A folder gone since is left to the helper, whose merge then finds it
+   * outside the drive and removes the creator's entry alone. A read that fails
+   * never widens the search: an undecided node of the same restore whose path
+   * still cannot be read, read again here, makes the merge wait while it is
    * recorded, and so does a folder whose path cannot be read while an
    * undecided node lies above the restored node.
    */
@@ -467,8 +472,10 @@ public class ArrivalRetryService {
    * node's current list when the last failure recorded none (480498,
    * 480551): a list that gives the space's managers every right reads as saved
    * and gets 480367's rule, merging nothing; any other gets #28c's rule with the
-   * folder the last arrival or restore record names. Written while the list is
-   * the one read, decided again when it changed.
+   * folder the last arrival or restore record names, unless that record is a
+   * restore the Recycle Bin named as back to the node's own drive, whose list,
+   * any list, gets 480367's rule. Written while the list is the one read,
+   * decided again when it changed.
    */
   private boolean testCurrentList(NodeTurn turn, Map<String, List<String>> current) {
     RecordedNode node = turn.node();

@@ -233,10 +233,10 @@ class DocumentMoveRepositoryTest {
                                         trashParams());
     DocumentArrivalHandler handler = new DocumentArrivalHandler(trashStorage, repositoryService) {
       @Override
-      public void handleMove(String workspace, String sourcePath, String destinationPath, Identity mover) {
+      public void handleMove(String workspace, String sourcePath, String destinationPath, Identity mover, boolean ownDrive) {
         moves.add(List.of(sourcePath, destinationPath));
         movers.add(mover);
-        super.handleMove(workspace, sourcePath, destinationPath, mover);
+        super.handleMove(workspace, sourcePath, destinationPath, mover, ownDrive);
       }
 
       @Override

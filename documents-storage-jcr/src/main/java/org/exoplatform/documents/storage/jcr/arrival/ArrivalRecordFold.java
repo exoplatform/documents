@@ -52,7 +52,11 @@ import org.exoplatform.services.jcr.access.PermissionType;
  * while the node's list is still the one the last failure left: its recorded
  * list, or the list the document held once its version restore's put-back
  * failed, null read as "no list of its own"; for a restore the space does not
- * keep, that list with or without its creator's entries.
+ * keep, that list with or without its creator's entries. A restore the
+ * Recycle Bin named as back to the node's own drive is no arrival (481581):
+ * its record applies 480367's rule whatever the list, and so does
+ * the changed-list or current-list test when such a restore is the last
+ * arrival or restore before it.
  */
 final class ArrivalRecordFold {
 
@@ -104,8 +108,16 @@ final class ArrivalRecordFold {
     boolean versionRestoresOnly = records.stream().allMatch(ArrivalRecordFold::isVersionRestore);
     String testFolderId = getLastArrivalOrRestore(records).map(ArrivalRecordFold::getFolderId).orElse(null);
     ArrivalOrigin testOrigin = getLastArrivalOrRestore(records).map(ArrivalRecordFold::getOrigin).orElse(null);
+    boolean testOwnDrive = getLastArrivalOrRestore(records).map(ArrivalFailureRecord::returnsToItsDrive).orElse(false);
     if (!isVersionRestore(last) && last.accessList() == null) {
-      return new ArrivalRetryPlan(ArrivalRetryPlanKind.CURRENT_LIST_TEST, null, null, null, testFolderId, testOrigin, false);
+      return new ArrivalRetryPlan(ArrivalRetryPlanKind.CURRENT_LIST_TEST,
+                                  null,
+                                  null,
+                                  null,
+                                  testFolderId,
+                                  testOrigin,
+                                  testOwnDrive,
+                                  false);
     }
     int changedAt = getChangedAt(records, owner, keptBySpace);
     Map<String, List<String>> expected = isLeftBy(last, current, owner, keptBySpace) ? current : getLeftList(last);
@@ -122,6 +134,7 @@ final class ArrivalRecordFold {
                                   expected,
                                   testFolderId,
                                   testOrigin,
+                                  testOwnDrive,
                                   versionRestoresOnly);
     }
     Map<String, List<String>> start = getStartingList(startRecord);
@@ -129,6 +142,7 @@ final class ArrivalRecordFold {
     getLastArrivalOrRestore(records.subList(0, changedAt)).ifPresent(record -> steps.add(changedListStep(start,
                                                                                                          getFolderId(record),
                                                                                                          getOrigin(record),
+                                                                                                         record.returnsToItsDrive(),
                                                                                                          keptBySpace)));
     for (ArrivalFailureRecord record : records.subList(changedAt, records.size())) {
       switch (record.failureCase()) {
@@ -139,19 +153,29 @@ final class ArrivalRecordFold {
       }
       }
     }
-    return new ArrivalRetryPlan(ArrivalRetryPlanKind.FOLD, start, steps, expected, testFolderId, testOrigin, versionRestoresOnly);
+    return new ArrivalRetryPlan(ArrivalRetryPlanKind.FOLD,
+                                start,
+                                steps,
+                                expected,
+                                testFolderId,
+                                testOrigin,
+                                testOwnDrive,
+                                versionRestoresOnly);
   }
 
   /**
    * @return the step of the current-list test: a list that gives the space's
    *         managers every right reads as saved since and gets 480367's rule,
-   *         no folder merged; any other #28c's rule with the plan's folder,
-   *         for the origin the plan's last arrival record names
+   *         no folder merged, and so does any list when the plan's last
+   *         arrival or restore record is a restore the Recycle Bin named as
+   *         back to the node's own drive;
+   *         any other #28c's rule with the plan's folder, for the origin the
+   *         plan's last arrival record names
    */
   static NodeArrivalStep currentListStep(ArrivalRetryPlan plan,
                                          Map<String, List<String>> current,
                                          Predicate<Map<String, List<String>>> keptBySpace) {
-    return changedListStep(current, plan.testFolderId(), plan.testOrigin(), keptBySpace);
+    return changedListStep(current, plan.testFolderId(), plan.testOrigin(), plan.testOwnDrive(), keptBySpace);
   }
 
   /**
@@ -165,8 +189,9 @@ final class ArrivalRecordFold {
   private static NodeArrivalStep changedListStep(Map<String, List<String>> list,
                                                  String folderId,
                                                  ArrivalOrigin origin,
+                                                 boolean ownDrive,
                                                  Predicate<Map<String, List<String>>> keptBySpace) {
-    return keptBySpace.test(list) ? NodeArrivalStep.memberKeep() : NodeArrivalStep.arrival(folderId, origin);
+    return ownDrive || keptBySpace.test(list) ? NodeArrivalStep.memberKeep() : NodeArrivalStep.arrival(folderId, origin);
   }
 
   /**
@@ -194,9 +219,10 @@ final class ArrivalRecordFold {
   /**
    * @return whether a list is the one a record left: its recorded list, or the
    *         list the document held once its version restore's put-back failed;
-   *         for a restore whose recorded list the space does not keep, that
-   *         list with its creator's entries taken away too, as a removal
-   *         leaves it
+   *         for any other restore whose recorded list the space does not
+   *         keep, that list with its creator's entries taken away too, as a
+   *         removal leaves it; a restore the Recycle Bin named as back to the
+   *         node's own drive takes nothing away before it records
    */
   private static boolean isLeftBy(ArrivalFailureRecord leaving,
                                   Map<String, List<String>> list,
@@ -206,7 +232,8 @@ final class ArrivalRecordFold {
     if (isSameList(left, list)) {
       return true;
     }
-    if (leaving.failureCase() != ArrivalFailureCase.RESTORE || list == null || keptBySpace.test(left)) {
+    if (leaving.failureCase() != ArrivalFailureCase.RESTORE || leaving.returnsToItsDrive() || list == null
+        || keptBySpace.test(left)) {
       return false;
     }
     Map<String, Set<String>> leftWithoutOwner = asSets(left);
@@ -221,11 +248,16 @@ final class ArrivalRecordFold {
    * @return D-41's verdict on a restore record, decided on its recorded list,
    *         or, for one whose list could not be read, on the list the fold
    *         starts from; a node the space does not keep merges only for the
-   *         restorer the record names, as an arrival does
+   *         restorer the record names, as an arrival does. A restore the
+   *         Recycle Bin named as back to the node's own drive gets 480367's
+   *         rule whatever its list (481581).
    */
   private static NodeArrivalStep getRestoreStep(ArrivalFailureRecord record,
                                                 Map<String, List<String>> start,
                                                 Predicate<Map<String, List<String>>> keptBySpace) {
+    if (record.returnsToItsDrive()) {
+      return NodeArrivalStep.memberKeep();
+    }
     Map<String, List<String>> list = record.accessList() == null ? start : record.accessList();
     return keptBySpace.test(list) ? NodeArrivalStep.memberKeep() : NodeArrivalStep.arrival(getFolderId(record), record.toOrigin());
   }

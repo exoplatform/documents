@@ -32,14 +32,19 @@ import java.util.function.Predicate;
  *          kept ancestor still recorded, or a folder below which an ancestor
  *          the restore could not decide is still recorded
  * @param nearerFolders the folders its records name replaced by a nearer
- *          ancestor this run found the space keeps, whose entries it takes
+ *          ancestor whose handling succeeded this run without deferring its
+ *          merge, with its {@code keptApplied} set, whose entries it takes
  * @param keptAccessCounts true when its records hold a restore from the trash
  *          or the quarantine: its verdicts count the access it keeps for that
  *          restore, which the Recycle Bin gives back after it
  * @param mergeDeferred set when a merge was deferred and the creator's entry
  *          handled: the node stays recorded
- * @param keptApplied set when the space's keep rule (480367) was written:
- *          the node reads as kept
+ * @param keptApplied set when the turn's own handling of the node ends
+ *          written or unchanged with a 480367 step among the steps it
+ *          applied: a step the space keeping the node gives, or one a
+ *          restore the Recycle Bin named as back to its own drive gives
+ *          whatever the list; a turn rewritten without its merges, its
+ *          folder gone, leaves it unset
  */
 public record NodeTurn(RecordedNode node,
                        ArrivalRetryPlan plan,

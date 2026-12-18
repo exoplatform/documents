@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage.jcr.listener;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -32,6 +33,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.Arrays;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 
 import javax.jcr.Node;
@@ -48,6 +50,7 @@ import org.junit.jupiter.api.Test;
 
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.arrival.DocumentArrivalHandler;
+import org.exoplatform.documents.storage.jcr.arrival.RestoreToOwnDrive;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkActionActor;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -144,7 +147,7 @@ class DocumentMoveListenerTest {
       listener.onEvent(events(move(SOURCE, DESTINATION)));
 
       verify(trashStorage).updateRestorePath(SOURCE, DESTINATION);
-      verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION, JOHN);
+      verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION, JOHN, false);
       setUp();
     }
   }
@@ -159,7 +162,7 @@ class DocumentMoveListenerTest {
     listener.onEvent(events(move(SOURCE + "/report.docx", DESTINATION + "/report.docx")));
 
     verify(trashStorage, never()).updateRestorePath(anyString(), anyString());
-    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE + "/report.docx", DESTINATION + "/report.docx", JOHN);
+    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE + "/report.docx", DESTINATION + "/report.docx", JOHN, false);
   }
 
   /**
@@ -173,7 +176,7 @@ class DocumentMoveListenerTest {
 
     verify(session, never()).getItem(anyString());
     verify(trashStorage, never()).updateRestorePath(anyString(), anyString());
-    verify(arrivalHandler).handleMove(WORKSPACE, TRASH_HOME + "/folder", DESTINATION, JOHN);
+    verify(arrivalHandler).handleMove(WORKSPACE, TRASH_HOME + "/folder", DESTINATION, JOHN, false);
   }
 
   /**
@@ -192,8 +195,8 @@ class DocumentMoveListenerTest {
 
     verify(session, never()).getItem(anyString());
     verify(trashStorage, never()).updateRestorePath(any(), any());
-    verify(arrivalHandler, never()).handleMove(any(), isNull(), any(), any());
-    verify(arrivalHandler, never()).handleMove(any(), anyString(), any(), any());
+    verify(arrivalHandler, never()).handleMove(any(), isNull(), any(), any(), anyBoolean());
+    verify(arrivalHandler, never()).handleMove(any(), anyString(), any(), any(), anyBoolean());
   }
 
   /**
@@ -206,14 +209,35 @@ class DocumentMoveListenerTest {
     movedNode(DESTINATION, "nt:folder");
     movedNode("/Groups/spaces/team/Documents/other", "nt:folder");
     doThrow(new RepositoryException("down")).when(trashStorage).updateRestorePath(SOURCE, DESTINATION);
-    doThrow(new IllegalStateException("down")).when(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION, JOHN);
+    doThrow(new IllegalStateException("down")).when(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION, JOHN, false);
 
     assertDoesNotThrow(() -> listener.onEvent(events(move(SOURCE, DESTINATION),
                                                      move(SOURCE + "2", "/Groups/spaces/team/Documents/other"))));
 
-    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION, JOHN);
+    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, DESTINATION, JOHN, false);
     verify(trashStorage).updateRestorePath(SOURCE + "2", "/Groups/spaces/team/Documents/other");
-    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE + "2", "/Groups/spaces/team/Documents/other", JOHN);
+    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE + "2", "/Groups/spaces/team/Documents/other", JOHN, false);
+  }
+
+  /**
+   * A node the Recycle Bin puts back in the drive it was deleted from goes to
+   * the arrival named so, by the path it is put back at; another move of the
+   * same save does not (481581). Mutants: the mark never passed; the mark read
+   * by the source path.
+   */
+  @Test
+  void aNodeTheBinPutsBackInItsOwnDriveGoesToTheArrivalNamedSo() {
+    // the second move's source is held, its destination is not: a mark read by the source would invert both
+    RestoreToOwnDrive.hold(List.of(DESTINATION, TRASH_HOME + "/other"));
+    try {
+      listener.onEvent(events(move(TRASH_HOME + "/folder", DESTINATION),
+                              move(TRASH_HOME + "/other", "/Groups/spaces/team/Documents/other")));
+    } finally {
+      RestoreToOwnDrive.clear();
+    }
+
+    verify(arrivalHandler).handleMove(WORKSPACE, TRASH_HOME + "/folder", DESTINATION, JOHN, true);
+    verify(arrivalHandler).handleMove(WORKSPACE, TRASH_HOME + "/other", "/Groups/spaces/team/Documents/other", JOHN, false);
   }
 
   /**
@@ -229,7 +253,7 @@ class DocumentMoveListenerTest {
 
     listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", "john")));
 
-    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), same(requestIdentity));
+    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), same(requestIdentity), eq(false));
     verifyNoInteractions(userACL);
   }
 
@@ -245,7 +269,7 @@ class DocumentMoveListenerTest {
 
     listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", "john")));
 
-    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, TRASH_HOME + "/folder", JOHN);
+    verify(arrivalHandler).handleMove(WORKSPACE, SOURCE, TRASH_HOME + "/folder", JOHN, false);
   }
 
   /**
@@ -262,7 +286,7 @@ class DocumentMoveListenerTest {
 
     listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", IdentityConstants.SYSTEM)));
 
-    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), same(requestIdentity));
+    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), same(requestIdentity), eq(false));
   }
 
   /**
@@ -278,17 +302,17 @@ class DocumentMoveListenerTest {
     BulkActionActor.set("john");
     try {
       listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", IdentityConstants.SYSTEM)));
-      verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), same(JOHN));
+      verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), same(JOHN), eq(false));
 
       Identity requestIdentity = new Identity("mary");
       ConversationState.setCurrent(new ConversationState(requestIdentity));
       listener.onEvent(events(move(SOURCE, TRASH_HOME + "/other", IdentityConstants.SYSTEM)));
-      verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/other"), same(requestIdentity));
+      verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/other"), same(requestIdentity), eq(false));
 
       ConversationState.setCurrent(null);
       BulkActionActor.set(IdentityConstants.ANONIM);
       listener.onEvent(events(move(SOURCE, TRASH_HOME + "/third", IdentityConstants.SYSTEM)));
-      verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/third"), isNull());
+      verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/third"), isNull(), eq(false));
       verify(userACL, never()).getUserIdentity(IdentityConstants.ANONIM);
     } finally {
       BulkActionActor.clear();
@@ -312,7 +336,7 @@ class DocumentMoveListenerTest {
 
         listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder", eventUser)));
 
-        verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), isNull());
+        verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), isNull(), eq(false));
         verifyNoInteractions(userACL);
         setUp();
       }
@@ -333,14 +357,14 @@ class DocumentMoveListenerTest {
 
     listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder")));
 
-    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), isNull());
+    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), isNull(), eq(false));
 
     setUp();
     when(userACL.getUserIdentity("john")).thenThrow(new IllegalStateException("cache down"));
 
     assertDoesNotThrow(() -> listener.onEvent(events(move(SOURCE, TRASH_HOME + "/folder"))));
 
-    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), isNull());
+    verify(arrivalHandler).handleMove(eq(WORKSPACE), eq(SOURCE), eq(TRASH_HOME + "/folder"), isNull(), eq(false));
   }
 
   private void movedNode(String path, String type) throws Exception {

@@ -103,7 +103,7 @@ import org.exoplatform.social.core.space.spi.SpaceService;
  * verdict is the same whichever of the two runs first; a node of a drive is
  * decided on its list alone. Before
  * that, the retry's records of the node are read: a node holding an arrival's
- * or a D-41 restore's record is read again by its id, and left to the retry
+ * or a restore's record is read again by its id, and left to the retry
  * when it lies, by its own path, in a drive such a record names, whichever
  * unit selected it; a node trashed since its record is the step's. A node
  * whose records, its read or its handling fail is left as it is and recorded
@@ -725,7 +725,7 @@ public class CreatorAccessUpgradeService {
   }
 
   /**
-   * @return the drives the node's arrival and D-41 restore records name, where
+   * @return the drives the node's arrival and restore records name, where
    *         the retry handles it; a version restore's record leaves the node to
    *         the step
    */
