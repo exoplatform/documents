@@ -200,8 +200,10 @@ public class DocumentArrivalHandler {
    * list without its creator's entries, the administrators' entry alone when
    * nothing else is left. The creator's verdict and that read count the access
    * the node keeps for its restore (the all-users read and the space shares
-   * the Recycle Bin kept aside), as part of the list it holds once the restore
-   * gives that access back, after this handling; that access is not written
+   * the Recycle Bin kept aside), as part of the list it holds once the
+   * Recycle Bin's restore gives that access back, after this handling; the
+   * trash's own restores never give it back (EXO-97850), so a node they bring
+   * back is decided on access it does not get. That access is not written
    * here, and the space keeping a node is read on its own list. Its failure
    * records name that restorer and that path, for the retry to decide from.
    * A node is written only while its list is still the
@@ -212,8 +214,8 @@ public class DocumentArrivalHandler {
    * remain, as for any arrival: a change committed between a node's read by
    * the helper and its write, and a node moved elsewhere in the drive between
    * the selection and its turn, which is skipped and keeps its creator's
-   * entry, unrecorded. A restore the Recycle Bin named as back to the node's
-   * own drive ({@code ownDrive}) is no arrival (481581): every node keeps its
+   * entry, unrecorded. A restore named as back to the node's own drive
+   * ({@code ownDrive}) is no arrival (481581, 481621): every node keeps its
    * list, its creator's entry handled by 480367's rule, source
    * {@code restore}, whether the space keeps it or not, and takes no folder's
    * entries; its records say so, for the retry to decide the same.
