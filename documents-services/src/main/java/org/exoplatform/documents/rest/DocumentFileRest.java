@@ -82,16 +82,18 @@ import org.exoplatform.documents.model.DocumentTimelineFilter;
 import org.exoplatform.documents.model.DownloadItem;
 import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.model.ExposedDocumentPage;
+import org.exoplatform.documents.model.NodePermission;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.model.PublicDocumentInfo;
 import org.exoplatform.documents.model.SpaceDocumentsExposure;
 import org.exoplatform.documents.rest.model.AbstractNodeEntity;
 import org.exoplatform.documents.rest.model.ByteRange;
+import org.exoplatform.documents.rest.model.DocumentAccessEntity;
 import org.exoplatform.documents.rest.model.DocumentsUserSettings;
 import org.exoplatform.documents.rest.model.ExposedDocumentEntity;
 import org.exoplatform.documents.rest.model.ExposedDocumentsEntity;
-import org.exoplatform.documents.rest.model.FileNodeEntity;
 import org.exoplatform.documents.rest.model.NodePermissionEntity;
+import org.exoplatform.documents.rest.model.PublicLinkChangeEntity;
 import org.exoplatform.documents.rest.model.PublicDocumentAccessOptionsEntity;
 import org.exoplatform.documents.rest.model.SpaceDocumentsExposureEntity;
 
@@ -1220,11 +1222,15 @@ public class DocumentFileRest implements ResourceContainer {
   @Path("permissions")
   @POST
   @RolesAllowed("users")
-  @Operation(summary = "Undo deleting document if not yet effectively deleted", method = "POST", description = "Undo deleting document if not yet effectively deleted")
-  @ApiResponses(value = {@ApiResponse(responseCode = "400", description = "Invalid query input"),
+  @Operation(summary = "Saves a document's access and, when the request carries it, its public link",
+             method = "POST",
+             description = "Saves a document's access list and, when the request carries it, its public link, as one change")
+  @ApiResponses(value = {@ApiResponse(responseCode = "400", description = "Invalid query input, or a public link password that the password rules refuse"),
+                         @ApiResponse(responseCode = "401", description = "The user cannot edit the document"),
                          @ApiResponse(responseCode = "403", description = "Forbidden operation"), })
-  public Response updatePermissions( @Parameter(description = "Permission object", required = true)
-                                             FileNodeEntity nodeEntity) {
+  public Response updatePermissions(@javax.ws.rs.core.Context HttpServletRequest request,
+                                    @Parameter(description = "Permission object, with the public link's state or without it to leave the link as it is", required = true)
+                                    DocumentAccessEntity nodeEntity) {
 
     if (nodeEntity == null) {
       return Response.status(Response.Status.BAD_REQUEST).entity("node_object_is_mandatory").build();
@@ -1242,10 +1248,26 @@ public class DocumentFileRest implements ResourceContainer {
       //return forbidden response status if the share documents forbidden by the administrators
       return Response.status(Response.Status.FORBIDDEN).build();
     }
+    PublicLinkChangeEntity publicLink = nodeEntity.getPublicLink();
+    if (publicLink != null && publicLink.isEnabled() && publicLink.getPassword() != null) {
+      Locale locale = request == null ? Locale.ENGLISH : request.getLocale();
+      String errorMessage = PASSWORD_VALIDATOR.validate(locale, publicLink.getPassword());
+      if (StringUtils.isNotBlank(errorMessage)) {
+        return Response.status(Response.Status.BAD_REQUEST).entity(errorMessage).build();
+      }
+    }
     long userIdentityId = RestUtils.getCurrentUserIdentityId(identityManager);
 
     try {
-      documentFileService.updatePermissions(nodeEntity.getId(),EntityBuilder.toNodePermission(nodeEntity, documentFileService, spaceService, identityManager), userIdentityId);
+      NodePermission nodePermission = EntityBuilder.toNodePermission(nodeEntity, documentFileService, spaceService, identityManager);
+      if (publicLink == null) {
+        documentFileService.updatePermissions(nodeEntity.getId(), nodePermission, userIdentityId);
+      } else {
+        publicDocumentAccessService.updateDocumentAccess(nodeEntity.getId(),
+                                                         nodePermission,
+                                                         EntityBuilder.toPublicLinkChange(publicLink),
+                                                         userIdentityId);
+      }
     } catch (DocumentSharingRefusedException e) {
       e.audit(RestUtils.getCurrentUser(), DocumentSharingRefusedException.REST_CHANNEL);
       return Response.status(Status.FORBIDDEN).entity(e.getMessageCode()).build();

@@ -1345,12 +1345,12 @@ public class DocumentFileRestTest {
                                                               publicDocumentAccessService,
                                                               externalDownloadService,
                                                               documentWebDavService);
-    FileNodeEntity nodeEntity = new FileNodeEntity();
+    DocumentAccessEntity nodeEntity = new DocumentAccessEntity();
     NodePermission nodePermission = mock(NodePermission.class);
     NodePermissionEntity nodePermissionEntity = new NodePermissionEntity();
-    Response response = documentFileRest1.updatePermissions(null);
+    Response response = documentFileRest1.updatePermissions(null, null);
     assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
-    Response response1 = documentFileRest1.updatePermissions(nodeEntity);
+    Response response1 = documentFileRest1.updatePermissions(null, nodeEntity);
     assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response1.getStatus());
     nodeEntity.setAcl(nodePermissionEntity);
     mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
@@ -1359,17 +1359,17 @@ public class DocumentFileRestTest {
                        .thenReturn(nodePermission);
     nodeEntity.getAcl().setVisibilityChoice(Visibility.COLLABORATORS_AND_PUBLIC_ACCESS.name());
     doNothing().when(documentFileService).updatePermissions("123", nodePermission, 1L);
-    Response response2 = documentFileRest1.updatePermissions(nodeEntity);
+    Response response2 = documentFileRest1.updatePermissions(null, nodeEntity);
     assertEquals(Response.Status.NO_CONTENT.getStatusCode(), response2.getStatus());
     doThrow(new IllegalAccessException()).when(documentFileService).updatePermissions("123", nodePermission, 1L);
-    Response response3 = documentFileRest1.updatePermissions(nodeEntity);
+    Response response3 = documentFileRest1.updatePermissions(null, nodeEntity);
     assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response3.getStatus());
     // assert forbidden response status when the share documents forbidden by
     // administrators
     when(settingService.get(Context.GLOBAL.id("sharedDocumentStatus"),
                             Scope.APPLICATION.id("sharedDocumentStatus"),
                             "exo:sharedDocumentStatus")).thenReturn((SettingValue) SettingValue.create("true"));
-    Response response4 = documentFileRest1.updatePermissions(nodeEntity);
+    Response response4 = documentFileRest1.updatePermissions(null, nodeEntity);
     assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response4.getStatus());
 
   }
@@ -1385,7 +1385,7 @@ public class DocumentFileRestTest {
                                                               publicDocumentAccessService,
                                                               externalDownloadService,
                                                               documentWebDavService);
-    FileNodeEntity nodeEntity = new FileNodeEntity();
+    DocumentAccessEntity nodeEntity = new DocumentAccessEntity();
     nodeEntity.setId("123");
     nodeEntity.setAcl(new NodePermissionEntity());
     NodePermission nodePermission = new NodePermission();
@@ -1400,7 +1400,7 @@ public class DocumentFileRestTest {
     mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
 
     try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
-      Response response = documentFileRest1.updatePermissions(nodeEntity);
+      Response response = documentFileRest1.updatePermissions(null, nodeEntity);
 
       assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
       assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, response.getEntity());
@@ -1410,6 +1410,140 @@ public class DocumentFileRestTest {
                                                           "mary",
                                                           DocumentSharingRefusedException.REST_CHANNEL));
     }
+  }
+
+  /**
+   * The access drawer posts the link's state with the access: both go to the
+   * one service call that decides them before writing either, and the access
+   * is not saved on its own.
+   */
+  @Test
+  public void testUpdatePermissionsWithTheLinkStateSavesBothInOneServiceCall() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = newDocumentFileRest(documentFileService);
+    DocumentAccessEntity nodeEntity = newDocumentAccessEntity(new PublicLinkChangeEntity(true, "Password123456", null, true));
+    NodePermission nodePermission = new NodePermission();
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    mockEntityBuilder().when(() -> EntityBuilder.toNodePermission(nodeEntity, documentFileService, spaceService, identityManager))
+                       .thenReturn(nodePermission);
+    mockEntityBuilder().when(() -> EntityBuilder.toPublicLinkChange(any())).thenCallRealMethod();
+
+    Response response = documentFileRest1.updatePermissions(null, nodeEntity);
+
+    assertEquals(Response.Status.NO_CONTENT.getStatusCode(), response.getStatus());
+    verify(publicDocumentAccessService).updateDocumentAccess("123",
+                                                             nodePermission,
+                                                             new PublicLinkChange(true, "Password123456", 0L, true),
+                                                             1L);
+    verify(documentFileService, never()).updatePermissions(anyString(), any(), anyLong());
+
+    nodeEntity.setPublicLink(new PublicLinkChangeEntity(false, null, null, false));
+    response = documentFileRest1.updatePermissions(null, nodeEntity);
+
+    assertEquals(Response.Status.NO_CONTENT.getStatusCode(), response.getStatus());
+    verify(publicDocumentAccessService).updateDocumentAccess("123", nodePermission, new PublicLinkChange(false, null, 0L, false), 1L);
+    verify(documentFileService, never()).updatePermissions(anyString(), any(), anyLong());
+  }
+
+  /**
+   * A save that does not carry the link's state, as the drawer listing every
+   * collaborator posts it, saves the access alone and leaves the link as it
+   * is.
+   */
+  @Test
+  public void testUpdatePermissionsWithoutTheLinkStateLeavesTheLink() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = newDocumentFileRest(documentFileService);
+    DocumentAccessEntity nodeEntity = newDocumentAccessEntity(null);
+    NodePermission nodePermission = new NodePermission();
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    mockEntityBuilder().when(() -> EntityBuilder.toNodePermission(nodeEntity, documentFileService, spaceService, identityManager))
+                       .thenReturn(nodePermission);
+
+    Response response = documentFileRest1.updatePermissions(null, nodeEntity);
+
+    assertEquals(Response.Status.NO_CONTENT.getStatusCode(), response.getStatus());
+    verify(documentFileService).updatePermissions("123", nodePermission, 1L);
+    verify(publicDocumentAccessService, never()).updateDocumentAccess(anyString(), any(), any(), anyLong());
+    verify(publicDocumentAccessService, never()).revokeDocumentPublicAccess(anyString(), anyLong());
+  }
+
+  /**
+   * A link password the password rules refuse answers 400 before anything is
+   * saved, the access included.
+   */
+  @Test
+  public void testUpdatePermissionsWithARefusedLinkPasswordSavesNothing() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = newDocumentFileRest(documentFileService);
+    HttpServletRequest request = mock(HttpServletRequest.class);
+    when(request.getLocale()).thenReturn(new Locale("en"));
+    DocumentAccessEntity nodeEntity = newDocumentAccessEntity(new PublicLinkChangeEntity(true, "12345678", null, true));
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+
+    Response response = documentFileRest1.updatePermissions(request, nodeEntity);
+
+    assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+    verify(publicDocumentAccessService, never()).updateDocumentAccess(anyString(), any(), any(), anyLong());
+    verify(documentFileService, never()).updatePermissions(anyString(), any(), anyLong());
+  }
+
+  /**
+   * A refusal of the one service call answers as the access save's own: 403
+   * with the rule's code, audited once, and 401 for a user who cannot edit the
+   * document.
+   */
+  @Test
+  public void testUpdatePermissionsWithTheLinkStateAnswersTheServiceRefusals() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = newDocumentFileRest(documentFileService);
+    DocumentAccessEntity nodeEntity = newDocumentAccessEntity(new PublicLinkChangeEntity(false, null, null, false));
+    NodePermission nodePermission = new NodePermission();
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+    mockEntityBuilder().when(() -> EntityBuilder.toNodePermission(nodeEntity, documentFileService, spaceService, identityManager))
+                       .thenReturn(nodePermission);
+    mockEntityBuilder().when(() -> EntityBuilder.toPublicLinkChange(any())).thenCallRealMethod();
+    doThrow(accessManagementRefusal(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION)).when(publicDocumentAccessService)
+                                                                                           .updateDocumentAccess(eq("123"),
+                                                                                                                 eq(nodePermission),
+                                                                                                                 any(),
+                                                                                                                 eq(1L));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = documentFileRest1.updatePermissions(null, nodeEntity);
+
+      assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, response.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "123",
+                                                          DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+
+    doThrow(new IllegalAccessException("cannot edit")).when(publicDocumentAccessService)
+                                                      .updateDocumentAccess(eq("123"), eq(nodePermission), any(), eq(1L));
+    assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), documentFileRest1.updatePermissions(null, nodeEntity).getStatus());
+  }
+
+  private DocumentFileRest newDocumentFileRest(DocumentFileService documentFileService) {
+    return new DocumentFileRest(documentFileService,
+                                spaceService,
+                                identityManager,
+                                metadataService,
+                                settingService,
+                                publicDocumentAccessService,
+                                externalDownloadService,
+                                documentWebDavService);
+  }
+
+  private DocumentAccessEntity newDocumentAccessEntity(PublicLinkChangeEntity publicLink) {
+    DocumentAccessEntity nodeEntity = new DocumentAccessEntity();
+    nodeEntity.setId("123");
+    nodeEntity.setAcl(new NodePermissionEntity());
+    nodeEntity.setPublicLink(publicLink);
+    return nodeEntity;
   }
 
   @Test
@@ -1550,7 +1684,7 @@ public class DocumentFileRestTest {
                                                               publicDocumentAccessService,
                                                               externalDownloadService,
                                                               documentWebDavService);
-    FileNodeEntity nodeEntity = new FileNodeEntity();
+    DocumentAccessEntity nodeEntity = new DocumentAccessEntity();
     nodeEntity.setId("123");
     nodeEntity.setAcl(new NodePermissionEntity());
     NodePermission nodePermission = new NodePermission();
@@ -1567,7 +1701,7 @@ public class DocumentFileRestTest {
     mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
 
     try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
-      Response response = documentFileRest1.updatePermissions(nodeEntity);
+      Response response = documentFileRest1.updatePermissions(null, nodeEntity);
 
       assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
       assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, response.getEntity());
