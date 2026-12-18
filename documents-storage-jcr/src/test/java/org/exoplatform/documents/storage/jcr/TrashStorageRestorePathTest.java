@@ -281,6 +281,23 @@ class TrashStorageRestorePathTest {
     verifyNoInteractions(recycleBinService);
   }
 
+  /**
+   * A node of the quarantine that records the drive it was taken from still
+   * follows its folder out of that drive: its release has no other folder to
+   * go to, and takes the test of the drive where it lands. Mutant: the owner
+   * test applied outside the trash home too (the node keeps a path whose
+   * folder is gone).
+   */
+  @Test
+  void aQuarantinedNodeThatRecordsItsDriveFollowsItsFolderOutOfIt() throws Exception {
+    Item quarantined = binItem("/Quarantine/a", JOHN_ROOT + "/foo/a.txt", "7", 0);
+
+    trashStorage.updateRestorePath(JOHN_ROOT + "/foo", SPACE_ROOT + "/foo");
+
+    assertEquals(SPACE_ROOT + "/foo/a.txt", path(quarantined));
+    assertEquals("7", jcr.find(quarantined.getId()).get("exo:recycleBinOwner"));
+  }
+
   @Test
   void anItemFollowsItsFolderInsideItsDrive() throws Exception {
     Item item = binItem("/Trash/a", JOHN_ROOT + "/foo/a.txt", "7", 5);

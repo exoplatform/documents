@@ -111,19 +111,20 @@ public class DocumentArrivalHandler {
   /**
    * Handles a node moved from a path to another, as
    * {@link #handleMove(String, String, String, Identity)} does, but for a node
-   * the Recycle Bin brings back from the trash to the drive it was deleted
-   * from, which does not arrive (481581): each node of it that carries its own
-   * list keeps it, its creator's entry handled by 480367's rule, whoever
-   * restored it.
+   * a restore brings back from the trash or the quarantine to the drive it was
+   * deleted from, which does not arrive (481581, 481621): each node of it that
+   * carries its own list keeps it, its creator's entry handled by 480367's
+   * rule, whoever restored it.
    *
    * @param workspace the workspace of the move
    * @param sourcePath the node's path before the move
    * @param destinationPath the node's path after the move
    * @param mover the user who made the move, the restore included
-   * @param ownDrive true for a node the Recycle Bin names as back in the drive
-   *          it was deleted from ({@link RestoreToOwnDrive}): an item of a
-   *          drive, or any shortcut restored with an item, wherever its folder
-   *          now lies
+   * @param ownDrive true for a node a restore names as back in the drive it was
+   *          deleted from ({@link RestoreToOwnDrive}): for the Recycle Bin, an
+   *          item of a drive, or any shortcut restored with an item, wherever
+   *          its folder now lies; for the trash's restores and the quarantine's
+   *          release, a node whose recorded drive holds its restore path
    */
   public void handleMove(String workspace, String sourcePath, String destinationPath, Identity mover, boolean ownDrive) {
     String drive = getDocumentSpaceGuard().getDriveRootOf(destinationPath);
