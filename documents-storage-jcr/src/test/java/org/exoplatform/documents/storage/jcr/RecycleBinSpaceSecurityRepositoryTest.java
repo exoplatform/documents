@@ -654,7 +654,7 @@ class RecycleBinSpaceSecurityRepositoryTest {
    * space's entries for john, who read it. Mutants: the owner test applied to
    * the quarantine's restore paths (the release goes to a folder that is
    * gone); the drive mark taking any marked node as back in its own drive
-   * (john keeps his entry, the space's entries are not merged).
+   * (the other space's entries are not merged).
    */
   @Test
   void aDocumentWhoseFolderMovedToAnotherDriveFollowsItOutOfTheQuarantineAndArrives() throws Exception {
