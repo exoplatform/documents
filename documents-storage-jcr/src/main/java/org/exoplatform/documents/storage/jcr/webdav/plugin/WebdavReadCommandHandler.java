@@ -325,8 +325,14 @@ public class WebdavReadCommandHandler {
    * session, as its method resolves it: its node, or, when it names nothing the
    * user reads, the nearest of its folders the user reads, walked up to its
    * drive. Every method is refused when that node lies, by the path the
-   * repository reports for it, in the drive of such a space. A COPY or a MOVE
-   * is refused as well when the folder its Destination lands in, read the same
+   * repository reports for it, in the drive of such a space. A GET or a HEAD,
+   * which downloads, is refused as well when the node is such a space's
+   * document as {@link DocumentSpaceGuard#getDocumentSpace} reads it, a
+   * shortcut decided as its target, and its refusal carries
+   * {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD}; every other
+   * method's carries
+   * {@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT}. A
+   * COPY or a MOVE is refused as well when the folder its Destination lands in, read the same
    * way from the Destination's own folder, lies in such a drive or is a
    * shortcut to one of its folders; and when the node it copies or moves is
    * such a space's document as {@link DocumentSpaceGuard#getDocumentSpace}
@@ -349,7 +355,9 @@ public class WebdavReadCommandHandler {
    * @param action the request's method, lower-cased, reported when the
    *          refusal is logged: {@link DocumentSharingRefusedException#COPY_ACTION}
    *          and {@link DocumentSharingRefusedException#MOVE_ACTION} for a COPY
-   *          and a MOVE
+   *          and a MOVE, {@link DocumentSharingRefusedException#GET_ACTION} and
+   *          {@link DocumentSharingRefusedException#HEAD_ACTION} for a GET
+   *          and a HEAD
    * @throws DocumentSharingRefusedException when the request is refused,
    *           carrying the space and the document the path names: the node's
    *           own identifier when its drive decided, a shortcut's target's
@@ -374,7 +382,9 @@ public class WebdavReadCommandHandler {
       space = getKeptInsideDocumentSpace(guard, destinationFolder, keptInside);
     }
     boolean move = DocumentSharingRefusedException.MOVE_ACTION.equals(action);
-    if (space == null && (move || DocumentSharingRefusedException.COPY_ACTION.equals(action))) {
+    boolean download = DocumentSharingRefusedException.GET_ACTION.equals(action)
+        || DocumentSharingRefusedException.HEAD_ACTION.equals(action);
+    if (space == null && (move || download || DocumentSharingRefusedException.COPY_ACTION.equals(action))) {
       space = getKeptInsideDocumentSpace(guard, node, keptInside);
       // a shortcut kept in the requesting user's own personal drive, as the
       // guard decides it for every move: its setting is read a second time
@@ -387,7 +397,8 @@ public class WebdavReadCommandHandler {
       if (node != null) {
         documentId = refusedByDrive ? ((ExtendedNode) node).getIdentifier() : guard.getDocumentIdentifier(node);
       }
-      throw new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+      throw new DocumentSharingRefusedException(download ? DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD
+                                                         : DocumentSharingRefusedException.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
                                                 space.getSpaceId(),
                                                 documentId,
                                                 action);
