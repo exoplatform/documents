@@ -28,14 +28,14 @@ import java.util.Set;
  * restores and the quarantine's release, moving through the Recycle Bin's
  * drive mark ({@link JCRRecycleBinDriveMark}), name a node whose Recycle Bin
  * owner (exo:recycleBinOwner, the drive it was taken from) is the owner of the
- * drive its restore path lies in (481621). The move listener reads them, since
- * the move carries no mark. A restore into that drive is no arrival
- * (Architects Lead, 481581). The restore sets them just before its save, or
- * its workspace move, and clears them once it is over, whatever its outcome;
- * nothing else on the thread reads them. The listener runs in it, on that
- * thread: the repository defers it to a global JTA transaction's completion
- * only, and no caller restores inside one, since none begins one or opens an
- * XA session of the repository, and the persistence units are not JTA ones.
+ * drive its restore path lies in (481621). The move listener reads them: the
+ * test is the restore's, and the move does not carry its outcome. A restore
+ * into that drive is no arrival (Architects Lead, 481581). The restore sets
+ * them just before its save, or its workspace move, and clears them once it
+ * is over, whatever its outcome; nothing else on the thread reads them. The
+ * listener runs in it, on that thread: the repository defers it to a global
+ * JTA transaction's completion only, and no caller restores inside one: none
+ * begins one, and the persistence units are not JTA ones.
  */
 public final class RestoreToOwnDrive {
 

@@ -1220,8 +1220,8 @@ public class TrashStorageImpl implements TrashStorage {
    * when it lies under a folder that moved, in a save of its own. The Recycle Bin an item
    * is in is the one of the drive it was deleted from, whatever the folder
    * becomes: where it is restored to follows the folder inside that drive,
-   * and an item whose folder left it keeps the path it had, its restore
-   * finding the folder by its id or the drive's root. A node of the quarantine
+   * and an item whose folder left it keeps the path it had, the Recycle Bin's
+   * restore finding the folder by its id or the drive's root. A node of the quarantine
    * follows its folder wherever it goes, its release having no other place to
    * go to, whatever drive it records. A node that
    * cannot be rewritten is reported and left as it was, and the others still
