@@ -23,11 +23,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.annotation.security.RolesAllowed;
 import javax.jcr.AccessDeniedException;
@@ -70,8 +73,11 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.documents.constant.PublicLinkAccess;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.constant.FileListingType;
+import org.exoplatform.documents.exception.DocumentContentRefusedException;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
 import org.exoplatform.documents.model.AbstractNode;
+import org.exoplatform.documents.model.DocumentContentRead;
 import org.exoplatform.documents.model.DocumentFavoriteFilter;
 import org.exoplatform.documents.model.DocumentFileContent;
 import org.exoplatform.documents.model.DocumentSpaceAccess;
@@ -149,6 +155,19 @@ public class DocumentFileRest implements ResourceContainer {
   private static final int                  CACHE_IN_SECONDS       = 7 * 86400;
 
   private static final int                  CACHE_IN_MILLI_SECONDS = CACHE_IN_SECONDS * 1000;
+
+  /**
+   * The largest width and height a thumbnail read may ask: the largest size a
+   * shipped caller asks. The callers of DocumentsUtils.js getThumbnailUrl ask
+   * 250x250 (the documents app, its gadget, the info drawer's thumbnail, the
+   * activity and notes attachments), but for the info drawer's side-by-side
+   * preview, which asks 1200x1200 (DocumentInfoContent.vue PREVIEW_SIZE). The
+   * preview read is computed at 250x250 whatever is asked: the bound limits
+   * the input, not what is stored.
+   */
+  private static final int                  MAX_THUMBNAIL_SIZE     = 1200;
+
+  private static final Pattern              THUMBNAIL_SIZE_PATTERN = Pattern.compile("(\\d{1,9})x(\\d{1,9})");
 
   private static final String               BYTES_UNIT             = "bytes";
 
@@ -1091,6 +1110,7 @@ public class DocumentFileRest implements ResourceContainer {
   @ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Documents downloaded"),
       @ApiResponse(responseCode = "400", description = "Invalid query input"),
       @ApiResponse(responseCode = "401", description = "User not authorized to download the documents"),
+      @ApiResponse(responseCode = "403", description = "A document lies in a space keeping its documents inside: the body is the refusal's code"),
       @ApiResponse(responseCode = "404", description = "None of the documents can be downloaded"),
       @ApiResponse(responseCode = "500", description = "Internal server error") })
   public Response downloadDocuments(@Parameter(description = "action ID", required = true)
@@ -1104,6 +1124,10 @@ public class DocumentFileRest implements ResourceContainer {
     try {
       documentFileService.downloadDocuments(actionId, EntityBuilder.toAbstractNodes(documents), userIdentityId);
       return Response.ok().build();
+    } catch (DocumentSharingRefusedException e) {
+      LOG.debug("The download of documents is refused by the space of document {}", e.getDocumentId(), e);
+      e.audit(RestUtils.getCurrentUser(), DocumentSharingRefusedException.REST_CHANNEL);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessage()).cacheControl(NO_STORE_CACHE_CONTROL).build();
     } catch (IllegalAccessException e) {
       return Response.status(Status.UNAUTHORIZED).entity(e.getMessage()).build();
     } catch (ObjectNotFoundException e) {
@@ -1157,27 +1181,53 @@ public class DocumentFileRest implements ResourceContainer {
   @ApiResponses(value = { 
           @ApiResponse(responseCode = "200", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
+          @ApiResponse(responseCode = "403", description = "The download was refused, or a node it recorded, at its start a selected one or a space's drive a selected folder holds, at its walk a shortcut's target, a space's drive, a deleted or quarantined item or a version, lay then or lies now in a space keeping its documents inside, or in a space deleted since: the body is the refusal's code"),
+          @ApiResponse(responseCode = "409", description = "The download has not ended yet"),
           @ApiResponse(responseCode = "410", description = "Resource no more available") })
-  public Response getDownloadZip(@Parameter(description = "List items", required = true)
-  @PathParam("actionId")
-  int actionId) {
-
+  public Response getDownloadZip(@javax.ws.rs.core.Context
+  Request request,
+                                 @Parameter(description = "List items", required = true)
+                                 @PathParam("actionId")
+                                 int actionId) {
+    String userName = null;
+    java.nio.file.Path archive;
     try {
-      Identity currentUserIdentity = RestUtils.getCurrentUserIdentity(identityManager);
-      byte[] filesBytes = documentFileService.getDownloadZipBytes(actionId,
-              currentUserIdentity.getRemoteId());
-      if (filesBytes.length == 0) {
-        return Response.status(Status.GONE).cacheControl(NO_STORE_CACHE_CONTROL).build();
-      }
-      return Response.ok(filesBytes)
-                     .type("application/zip")
-                     .cacheControl(NO_STORE_CACHE_CONTROL)
-                     .header("Content-Disposition", "attachment; filename=\"documents_Download" + new Date().getTime() + ".zip\"")
-                     .build();
-    } catch (Exception ex) {
-      LOG.warn("Failed to get download file ", ex);
+      userName = RestUtils.getCurrentUserIdentity(identityManager).getRemoteId();
+      archive = documentFileService.takeDownloadArchive(actionId, userName);
+    } catch (ObjectNotFoundException e) {
+      LOG.debug("No archive of download {} for user {}", actionId, userName, e);
+      return Response.status(Status.GONE).cacheControl(NO_STORE_CACHE_CONTROL).build();
+    } catch (DownloadArchiveNotReadyException e) {
+      LOG.debug("The download {} of user {} has not ended", actionId, userName, e);
+      return Response.status(Status.CONFLICT).entity("download_not_ended").cacheControl(NO_STORE_CACHE_CONTROL).build();
+    } catch (DocumentSharingRefusedException e) {
+      LOG.debug("The archive of download {} is refused by the space of document {}", actionId, e.getDocumentId(), e);
+      e.audit(userName, DocumentSharingRefusedException.REST_CHANNEL);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessage()).cacheControl(NO_STORE_CACHE_CONTROL).build();
+    } catch (Exception e) {
+      LOG.warn("Failed to get download file ", e);
       return Response.status(HTTPStatus.INTERNAL_ERROR).cacheControl(NO_STORE_CACHE_CONTROL).build();
     }
+    Response.ResponseBuilder builder;
+    if (HttpMethod.HEAD.equals(request.getMethod())) {
+      // the runtime drops the entity of a HEAD response, which would never delete the archive
+      deleteArchive(archive);
+      builder = Response.ok();
+    } else {
+      // streamed from the file, which its writing deletes, read whole or not
+      StreamingOutput zipBody = output -> {
+        try (InputStream zipStream = Files.newInputStream(archive)) {
+          zipStream.transferTo(output);
+        } finally {
+          deleteArchive(archive);
+        }
+      };
+      builder = Response.ok(zipBody);
+    }
+    return builder.type("application/zip")
+                  .cacheControl(NO_STORE_CACHE_CONTROL)
+                  .header("Content-Disposition", "attachment; filename=\"documents_Download" + new Date().getTime() + ".zip\"")
+                  .build();
   }
 
   @GET
@@ -1913,6 +1963,7 @@ public class DocumentFileRest implements ResourceContainer {
   @ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Request fulfilled"),
       @ApiResponse(responseCode = "400", description = "Invalid query input"),
       @ApiResponse(responseCode = "206", description = "The part of the content the Range header asks for"),
+      @ApiResponse(responseCode = "403", description = "The document's space keeps its documents inside and refuses this read: the body is the refusal's code"),
       @ApiResponse(responseCode = "404", description = "Not found"),
       @ApiResponse(responseCode = "416", description = "The Range header asks for bytes beyond the content"),
       @ApiResponse(responseCode = "500", description = "Internal server error"), })
@@ -1928,10 +1979,14 @@ public class DocumentFileRest implements ResourceContainer {
                                      @Parameter(description = "The value of lastModified parameter will determine whether the query should be cached by browser or not. If not set, no 'expires HTTP Header will be sent'")
                                      @QueryParam("lastModified")
                                      String lastModified,
-                                     @Parameter(description = "Preview size asked, which does not size the preview: it is always computed for 250x250.")
+                                     @Parameter(description = "Preview size asked, <width>x<height>, each between 0 and 1200, which does not size the preview: it is always computed for 250x250.")
                                      @DefaultValue("0x0")
                                      @QueryParam("size")
                                      String size,
+                                     @Parameter(description = "Whether the content is asked as a file to save: answered as an attachment. A document of a space keeping its documents inside is refused.")
+                                     @DefaultValue("false")
+                                     @QueryParam("download")
+                                     boolean download,
                                      @Parameter(description = "A single byte range of the content, as bytes=start-end")
                                      @HeaderParam("Range")
                                      String range,
@@ -1946,11 +2001,28 @@ public class DocumentFileRest implements ResourceContainer {
       return Response.status(Status.BAD_REQUEST).entity("file Type  is mandatory").build();
     }
     FileContent file = null;
+    boolean content = fileType.equals("content");
+    int[] dimension = content ? null : parseThumbnailSize(size);
+    if (!content && dimension == null) {
+      return Response.status(Status.BAD_REQUEST)
+                     .entity("size must be <width>x<height>, each between 0 and " + MAX_THUMBNAIL_SIZE)
+                     .cacheControl(NO_STORE_CACHE_CONTROL)
+                     .build();
+    }
+    // the answer of a document of a space keeping its documents inside is never stored by a cache
+    boolean keptInsideSpace = false;
     try {
-      if (fileType.equals("content")) {
-        file = documentFileService.getDocumentContent(documentId, ConversationState.getCurrent().getIdentity().getUserId());
+      if (content) {
+        DocumentContentRead contentRead = documentFileService.getDocumentContent(documentId,
+                                                                                 ConversationState.getCurrent()
+                                                                                                  .getIdentity()
+                                                                                                  .getUserId(),
+                                                                                 download);
+        if (contentRead != null) {
+          file = contentRead.content();
+          keptInsideSpace = contentRead.keptInsideSpace();
+        }
       } else {
-        int[] dimension = Utils.parseDimension(size);
         file = documentFileService.getImageThumbnailContent(fileType,
                                                             documentId,
                                                             ConversationState.getCurrent().getIdentity().getUserId(),
@@ -1985,16 +2057,32 @@ public class DocumentFileRest implements ResourceContainer {
         // not modified: no content is sent, and the one the storage opened is released
         closeContent(file);
       }
-      builder.cacheControl(CACHE_CONTROL);
+      builder.cacheControl(keptInsideSpace ? NO_STORE_CACHE_CONTROL : CACHE_CONTROL);
       String fileName = URLEncoder.encode(file.getName(), StandardCharsets.UTF_8).replace("+", "%20");
-      builder.header("Content-Disposition", "filename=\"" + fileName + "\"; filename*=UTF-8''" + fileName);
-      if (StringUtils.isNotBlank(lastModified)) {
+      builder.header("Content-Disposition",
+                     (content && download ? "attachment; " : "") + "filename=\"" + fileName + "\"; filename*=UTF-8''" + fileName);
+      if (StringUtils.isNotBlank(lastModified) && !keptInsideSpace) {
         builder.expires(new Date(System.currentTimeMillis() + CACHE_IN_MILLI_SECONDS));
       }
       return builder.build();
+    } catch (DocumentSharingRefusedException e) {
+      LOG.debug("The space of document {} refuses its read", documentId, e);
+      e.audit(RestUtils.getCurrentUser(), DocumentSharingRefusedException.REST_CHANNEL);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessage()).cacheControl(NO_STORE_CACHE_CONTROL).build();
     } catch (IllegalAccessException e) {
       LOG.debug("User is not allowed to read the preview of document {}", documentId, e);
       return Response.status(Status.FORBIDDEN).entity("document_not_accessible").build();
+    } catch (DocumentContentRefusedException e) {
+      // a thumbnail's source refused by a setting turned on since the thumbnail's own decision
+      closeContent(file);
+      LOG.debug("The space of document {} refuses the read of its thumbnail's source", documentId, e);
+      e.getRefusal().audit(RestUtils.getCurrentUser(), DocumentSharingRefusedException.REST_CHANNEL);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessage()).cacheControl(NO_STORE_CACHE_CONTROL).build();
+    } catch (IllegalStateException e) {
+      // the read, or its decision, could not be made: failed closed, and said
+      closeContent(file);
+      LOG.error("Error getting document content with Id {}", documentId, e);
+      return Response.status(Status.INTERNAL_SERVER_ERROR).entity(e.getMessage()).build();
     } catch (Exception e) {
       closeContent(file);
       if (LOG.isDebugEnabled()) {
@@ -2002,6 +2090,31 @@ public class DocumentFileRest implements ResourceContainer {
       }
       return Response.status(Status.INTERNAL_SERVER_ERROR).entity(e.getMessage()).build();
     }
+  }
+
+  private static void deleteArchive(java.nio.file.Path archive) {
+    try {
+      Files.deleteIfExists(archive);
+    } catch (IOException e) {
+      LOG.warn("The archive of a download could not be deleted", e);
+    }
+  }
+
+  /**
+   * Reads the size a thumbnail read asks.
+   *
+   * @param size {@code <width>x<height>}
+   * @return the width and the height, or null when the size does not parse, or
+   *         either is above {@link #MAX_THUMBNAIL_SIZE}
+   */
+  private static int[] parseThumbnailSize(String size) {
+    Matcher matcher = size == null ? null : THUMBNAIL_SIZE_PATTERN.matcher(size);
+    if (matcher == null || !matcher.matches()) {
+      return null;
+    }
+    int width = Integer.parseInt(matcher.group(1));
+    int height = Integer.parseInt(matcher.group(2));
+    return width > MAX_THUMBNAIL_SIZE || height > MAX_THUMBNAIL_SIZE ? null : new int[] { width, height };
   }
 
   /**

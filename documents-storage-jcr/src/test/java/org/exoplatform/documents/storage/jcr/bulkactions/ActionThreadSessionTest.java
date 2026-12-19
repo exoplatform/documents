@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage.jcr.bulkactions;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -207,6 +208,44 @@ class ActionThreadSessionTest {
     verify(bulkStorageActionService).removeActionData(actionData);
     verify(uploadService).removeUploadResource("1");
     requestLifeCycle.verify(RequestLifeCycle::end);
+  }
+
+  /**
+   * A download whose session cannot be opened ends failed with nothing to
+   * fetch: it is marked ended and forgotten before its end is told, so its
+   * fetch answers no download rather than one not ended yet. Mutants: the
+   * branch removed; the end mark not set.
+   */
+  @Test
+  void aDownloadThatCannotOpenItsSessionEndsAndIsForgottenBeforeItsEndIsTold() throws Exception {
+    ActionData actionData = action(ActionType.DOWNLOAD);
+    jcrDocumentsUtil.when(() -> JCRDocumentsUtil.openUserSession(repositoryService, identity))
+                    .thenThrow(new RepositoryException("down"));
+    ListenerService listenerService = mock(ListenerService.class);
+    doAnswer(invocation -> {
+      assertTrue(actionData.isEnded(), "The end is told before the download is marked ended");
+      verify(bulkStorageActionService).removeActionData(actionData);
+      return null;
+    }).when(listenerService).broadcast("bulk_actions_document_event", identity, actionData);
+    ActionThread thread = new ActionThread(mock(DocumentFileStorage.class),
+                                           null,
+                                           bulkStorageActionService,
+                                           listenerService,
+                                           null,
+                                           actionData,
+                                           null,
+                                           null,
+                                           repositoryService,
+                                           null,
+                                           IDENTITY_ID);
+
+    thread.run();
+
+    assertEquals(ActionStatus.FAILED.name(), actionData.getStatus());
+    assertTrue(actionData.isEnded());
+    verify(bulkStorageActionService).removeActionData(actionData);
+    verify(listenerService).broadcast("bulk_actions_document_event", identity, actionData);
+    verify(ownSession, never()).logout();
   }
 
   @Test

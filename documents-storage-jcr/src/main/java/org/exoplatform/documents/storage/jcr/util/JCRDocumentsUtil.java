@@ -1753,10 +1753,12 @@ public class JCRDocumentsUtil {
 
   /**
    * Same as {@link #createFile(Node, String, String, String, Node, DownloadBudget)},
-   * leaving out the shortcuts whose target satisfies {@code skipTarget}.
+   * leaving out the shortcuts whose target {@code filter} accepts, and
+   * deciding with it each node the walk enters.
    *
-   * @param skipTarget tests the target of a shortcut, a target it accepts is not
-   *          copied; null skips none
+   * @param filter tests the target of a shortcut, a target it accepts is not
+   *          copied, and decides each node the walk enters; null skips and
+   *          decides none
    * @param budget what the download may still visit and copy
    * @throws DownloadTooLargeException when the download passes the budget
    */
@@ -1765,12 +1767,12 @@ public class JCRDocumentsUtil {
                                  String sourcePath,
                                  String tempFolderPath,
                                  Node parentNode,
-                                 Predicate<Node> skipTarget,
+                                 DownloadWalkFilter filter,
                                  DownloadBudget budget) throws RepositoryException, IOException {
     if (node == null) {
       return;
     }
-    createFile(node, symlinkPath, sourcePath, tempFolderPath, getPathWithTitles(parentNode), skipTarget, budget);
+    createFile(node, symlinkPath, sourcePath, tempFolderPath, getPathWithTitles(parentNode), filter, budget);
   }
 
   private static void createFile(Node node,
@@ -1778,23 +1780,26 @@ public class JCRDocumentsUtil {
                                  String sourcePath,
                                  String tempFolderPath,
                                  String parentPath,
-                                 Predicate<Node> skipTarget,
+                                 DownloadWalkFilter filter,
                                  DownloadBudget budget) throws RepositoryException, IOException {
     if (node == null) {
       return;
+    }
+    if (filter != null) {
+      filter.enter(node);
     }
     budget.chargeItem();
     if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
       String sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
       Node sourceNode = getNodeByIdentifier(node.getSession(), sourceID);
       String shortcutPath = getDownloadPath(node, symlinkPath, sourcePath);
-      if (sourceNode == null || (skipTarget != null && skipTarget.test(sourceNode))) {
+      if (sourceNode == null || (filter != null && filter.test(sourceNode))) {
         return;
       }
       if (toTempFolderPath(tempFolderPath, getRelativePath(node, symlinkPath, sourcePath, parentPath)) == null) {
         LOG.warn("Shortcut {} left out of the download: its path is not a path in the download folder", node.getPath());
       } else {
-        createFile(sourceNode, shortcutPath, getPathWithTitles(sourceNode), tempFolderPath, parentPath, skipTarget, budget);
+        createFile(sourceNode, shortcutPath, getPathWithTitles(sourceNode), tempFolderPath, parentPath, filter, budget);
       }
       return;
     }
@@ -1871,10 +1876,12 @@ public class JCRDocumentsUtil {
 
   /**
    * Same as {@link #createTempFilesAndFolders(Node, String, String, String, Node, DownloadBudget)},
-   * leaving out the shortcuts whose target satisfies {@code skipTarget}.
+   * leaving out the shortcuts whose target {@code filter} accepts, and
+   * deciding with it each node the walk enters.
    *
-   * @param skipTarget tests the target of a shortcut met in the walk, a target
-   *          it accepts is not copied; null skips none
+   * @param filter tests the target of a shortcut met in the walk, a target
+   *          it accepts is not copied, and decides each node the walk enters;
+   *          null skips and decides none
    * @param budget what the download may still visit and copy
    * @throws DownloadTooLargeException when the download passes the budget
    */
@@ -1883,7 +1890,7 @@ public class JCRDocumentsUtil {
                                                String sourcePath,
                                                String tempFolderPath,
                                                Node parentNode,
-                                               Predicate<Node> skipTarget,
+                                               DownloadWalkFilter filter,
                                                DownloadBudget budget) throws Exception {
     if (node == null) {
       return;
@@ -1893,7 +1900,7 @@ public class JCRDocumentsUtil {
                               sourcePath,
                               tempFolderPath,
                               getPathWithTitles(parentNode),
-                              skipTarget,
+                              filter,
                               budget);
   }
 
@@ -1917,10 +1924,12 @@ public class JCRDocumentsUtil {
 
   /**
    * Same as {@link #createTempFilesAndFolders(Node, String, String, String, String)},
-   * leaving out the shortcuts whose target satisfies {@code skipTarget}.
+   * leaving out the shortcuts whose target {@code filter} accepts, and
+   * deciding with it each node the walk enters.
    *
-   * @param skipTarget tests the target of a shortcut met in the walk, a target
-   *          it accepts is not copied; null skips none
+   * @param filter tests the target of a shortcut met in the walk, a target
+   *          it accepts is not copied, and decides each node the walk enters;
+   *          null skips and decides none
    * @throws DownloadTooLargeException when the walk passes the limits of
    *           {@link DownloadBudget#fromConfiguration()}
    */
@@ -1929,13 +1938,13 @@ public class JCRDocumentsUtil {
                                                String sourcePath,
                                                String tempFolderPath,
                                                String parentPath,
-                                               Predicate<Node> skipTarget) throws Exception {
+                                               DownloadWalkFilter filter) throws Exception {
     createTempFilesAndFolders(node,
                               symlinkPath,
                               sourcePath,
                               tempFolderPath,
                               parentPath,
-                              skipTarget,
+                              filter,
                               DownloadBudget.fromConfiguration());
   }
 
@@ -1944,7 +1953,7 @@ public class JCRDocumentsUtil {
                                                 String sourcePath,
                                                 String tempFolderPath,
                                                 String parentPath,
-                                                Predicate<Node> skipTarget,
+                                                DownloadWalkFilter filter,
                                                 DownloadBudget budget) throws Exception {
     createTempFilesAndFolders(node,
                               symlinkPath,
@@ -1953,7 +1962,7 @@ public class JCRDocumentsUtil {
                               parentPath,
                               new HashSet<>(),
                               new HashSet<>(),
-                              skipTarget,
+                              filter,
                               budget);
   }
 
@@ -1964,9 +1973,10 @@ public class JCRDocumentsUtil {
    * {@code nestedTargets} holds the identifiers of the own targets of the
    * shortcuts met inside another shortcut's target: each one is copied once for
    * each downloaded folder, at the place of the first such shortcut that has a
-   * place in the download. A shortcut whose target {@code skipTarget} accepts
-   * is left out. Every node visited is charged to {@code budget}, a shortcut's
-   * target as well as the shortcut.
+   * place in the download. A shortcut whose target {@code filter} accepts is
+   * left out, and {@code filter} decides each node the walk enters first.
+   * Every node visited is charged to {@code budget}, a shortcut's target as
+   * well as the shortcut.
    */
   private static void createTempFilesAndFolders(Node node,
                                                 String symlinkPath,
@@ -1975,7 +1985,7 @@ public class JCRDocumentsUtil {
                                                 String parentPath,
                                                 Set<String> walkPath,
                                                 Set<String> nestedTargets,
-                                                Predicate<Node> skipTarget,
+                                                DownloadWalkFilter filter,
                                                 DownloadBudget budget) throws Exception {
     if (node == null) {
       return;
@@ -1985,6 +1995,9 @@ public class JCRDocumentsUtil {
       return;
     }
     try {
+      if (filter != null) {
+        filter.enter(node);
+      }
       budget.chargeItem();
       if (JCRDocumentsUtil.isFolder(node)) {
         Path folderPath = toTempFolderPath(tempFolderPath, getRelativePath(node, symlinkPath, sourcePath, parentPath));
@@ -2003,7 +2016,7 @@ public class JCRDocumentsUtil {
                                     parentPath,
                                     walkPath,
                                     nestedTargets,
-                                    skipTarget,
+                                    filter,
                                     budget);
         }
       } else {
@@ -2011,7 +2024,7 @@ public class JCRDocumentsUtil {
           String sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
           Node sourceNode = JCRDocumentsUtil.getNodeByIdentifier(node.getSession(), sourceID);
           String shortcutPath = getDownloadPath(node, symlinkPath, sourcePath);
-          if (sourceNode == null || (skipTarget != null && skipTarget.test(sourceNode))) {
+          if (sourceNode == null || (filter != null && filter.test(sourceNode))) {
             return;
           } else if (toTempFolderPath(tempFolderPath, getRelativePath(node, symlinkPath, sourcePath, parentPath)) == null) {
             LOG.warn("Shortcut {} left out of the download: its path is not a path in the download folder", node.getPath());
@@ -2025,7 +2038,7 @@ public class JCRDocumentsUtil {
                                       parentPath,
                                       walkPath,
                                       nestedTargets,
-                                      skipTarget,
+                                      filter,
                                       budget);
           }
         } else {

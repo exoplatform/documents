@@ -52,6 +52,7 @@ import org.exoplatform.documents.model.RecycleBinItem;
 import org.exoplatform.documents.constant.RecycleBinSortField;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.FakeJcr.Item;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
@@ -107,10 +108,17 @@ class JCRRecycleBinStorageTest {
     TrashStorage trashStorage = mock(TrashStorage.class);
     lenient().when(trashStorage.getTrashHomeNode()).thenAnswer(invocation -> jcr.node(systemSession, jcr.at("/Trash")));
 
+    // No item here comes from a space keeping its documents inside.
+    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
     storage = new JCRRecycleBinStorage(repositoryService, trashStorage, null, null, null) {
       @Override
       SessionProvider createSystemProvider() {
         return systemProvider;
+      }
+
+      @Override
+      DocumentSpaceGuard getDocumentSpaceGuard() {
+        return guard;
       }
     };
   }

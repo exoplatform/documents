@@ -25,6 +25,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.*;
 
 import javax.jcr.AccessDeniedException;
@@ -32,6 +33,7 @@ import javax.jcr.RepositoryException;
 import javax.ws.rs.core.EntityTag;
 import javax.ws.rs.core.Request;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.StreamingOutput;
 import javax.ws.rs.core.UriInfo;
 
 import org.json.JSONObject;
@@ -50,7 +52,10 @@ import org.exoplatform.commons.api.settings.data.Scope;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.constant.FileListingType;
+import org.exoplatform.documents.exception.DocumentContentRefusedException;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
+import org.exoplatform.documents.exception.DownloadEndedRefusedException;
 import org.exoplatform.documents.constant.PublicLinkAccess;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.documents.rest.model.*;
@@ -1244,10 +1249,33 @@ public class DocumentFileRestTest {
                                                                    .downloadDocuments(123456, nodes, userID, currentOwnerId);
     response = documentFileRest.downloadDocuments(123456, nodeEntities);
     assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+
+    // a document of a space keeping its documents inside refuses the download before it starts
+    doThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                7L,
+                                                "2",
+                                                DocumentSharingRefusedException.DOWNLOAD_ACTION)).when(documentFileStorage)
+                                                                                                 .downloadDocuments(123456,
+                                                                                                                    nodes,
+                                                                                                                    userID,
+                                                                                                                    currentOwnerId);
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn(username);
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      response = documentFileRest.downloadDocuments(123456, nodeEntities);
+
+      assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+      assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "2",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          username,
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
   }
 
   @Test
-  public void testGetDownloadZip() throws IOException {
+  public void testGetDownloadZip() throws Exception {
     String username = "testuser";
     long currentOwnerId = 2;
     Identity currentIdentity = new Identity(OrganizationIdentityProvider.NAME, username);
@@ -1260,20 +1288,115 @@ public class DocumentFileRestTest {
     when(identityManager.getIdentity(currentOwnerId)).thenReturn(currentIdentity);
     when(identityManager.getOrCreateUserIdentity(username)).thenReturn(currentIdentity);
     mockRestUtils().when(() -> RestUtils.getCurrentUserIdentity(identityManager)).thenReturn(currentIdentity);
-    when(documentFileStorage.getDownloadZipBytes(123456, username)).thenReturn(new byte[0]);
-    Response response = documentFileRest.getDownloadZip(123456);
+    Request request = mock(Request.class);
+    when(request.getMethod()).thenReturn("GET");
+
+    when(documentFileStorage.takeDownloadArchive(123456, username)).thenThrow(new ObjectNotFoundException("none"));
+    Response response = documentFileRest.getDownloadZip(request, 123456);
     assertEquals(Response.Status.GONE.getStatusCode(), response.getStatus());
     assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
-    when(documentFileStorage.getDownloadZipBytes(123456, username)).thenReturn(new byte[10]);
-    response = documentFileRest.getDownloadZip(123456);
+
+    reset(documentFileStorage);
+    when(documentFileStorage.takeDownloadArchive(123456, username)).thenThrow(new DownloadArchiveNotReadyException("running"));
+    response = documentFileRest.getDownloadZip(request, 123456);
+    assertEquals(Response.Status.CONFLICT.getStatusCode(), response.getStatus());
+    assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+
+    reset(documentFileStorage);
+    when(documentFileStorage.takeDownloadArchive(123456, username)).thenThrow(new IllegalStateException("failure"));
+    response = documentFileRest.getDownloadZip(request, 123456);
+    assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
+    assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+
+    reset(documentFileStorage);
+    java.nio.file.Path archive = java.nio.file.Files.createTempFile("downloadzip", ".zip");
+    java.nio.file.Files.writeString(archive, "zipped");
+    when(documentFileStorage.takeDownloadArchive(123456, username)).thenReturn(archive);
+    response = documentFileRest.getDownloadZip(request, 123456);
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
     javax.ws.rs.core.CacheControl zipCacheControl = (javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control");
     assertTrue(zipCacheControl.isNoStore());
     assertTrue(zipCacheControl.isPrivate());
-    when(documentFileStorage.getDownloadZipBytes(123456, username)).thenThrow(new IOException("failure"));
-    response = documentFileRest.getDownloadZip(123456);
-    assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
-    assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+    assertTrue(String.valueOf(response.getMetadata().getFirst("Content-Disposition")).startsWith("attachment; "));
+    assertTrue("The archive is kept until it is written", java.nio.file.Files.exists(archive));
+    ByteArrayOutputStream written = new ByteArrayOutputStream();
+    ((StreamingOutput) response.getEntity()).write(written);
+    assertEquals("zipped", written.toString());
+    assertFalse("The archive is deleted once written", java.nio.file.Files.exists(archive));
+  }
+
+  /**
+   * The archive is streamed from its file, which the writing deletes whether
+   * it is read whole or not; a HEAD, whose entity the runtime drops, deletes it
+   * at once. Mutants: no deletion when the writing fails; the HEAD's archive
+   * left on disk.
+   */
+  @Test
+  public void testGetDownloadZipDeletesTheArchiveWhateverEndsItsWriting() throws Exception {
+    Identity currentIdentity = new Identity(OrganizationIdentityProvider.NAME, "testuser");
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentity(identityManager)).thenReturn(currentIdentity);
+    Request request = mock(Request.class);
+    when(request.getMethod()).thenReturn("GET");
+    java.nio.file.Path archive = java.nio.file.Files.createTempFile("downloadzip", ".zip");
+    java.nio.file.Files.writeString(archive, "zipped");
+    when(documentFileStorage.takeDownloadArchive(5, "testuser")).thenReturn(archive);
+
+    StreamingOutput body = (StreamingOutput) documentFileRest.getDownloadZip(request, 5).getEntity();
+    OutputStream failing = new OutputStream() {
+      @Override
+      public void write(int b) throws IOException {
+        throw new IOException("client gone");
+      }
+    };
+    assertThrows(IOException.class, () -> body.write(failing));
+    assertFalse(java.nio.file.Files.exists(archive));
+
+    java.nio.file.Path headArchive = java.nio.file.Files.createTempFile("downloadzip", ".zip");
+    when(documentFileStorage.takeDownloadArchive(6, "testuser")).thenReturn(headArchive);
+    when(request.getMethod()).thenReturn("HEAD");
+    Response response = documentFileRest.getDownloadZip(request, 6);
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    assertNull(response.getEntity());
+    assertFalse(java.nio.file.Files.exists(headArchive));
+  }
+
+  /**
+   * A refused archive answers 403 with the code: a refusal its fetch decides,
+   * the space of a document it read keeping its documents inside now, is
+   * logged on the REST channel; the fetch of a download whose walk was
+   * refused, which the walk logged, is not logged again. Mutants: no 403; the
+   * fetch's refusal not logged; the walk's refusal logged twice.
+   */
+  @Test
+  public void testGetDownloadZipAnswersARefusalWithItsCode() throws Exception {
+    Identity currentIdentity = new Identity(OrganizationIdentityProvider.NAME, "testuser");
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentity(identityManager)).thenReturn(currentIdentity);
+    Request request = mock(Request.class);
+    when(request.getMethod()).thenReturn("GET");
+    when(documentFileStorage.takeDownloadArchive(5, "testuser")).thenThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                                                7L,
+                                                                                                                "target",
+                                                                                                                DocumentSharingRefusedException.DOWNLOAD_ACTION));
+    when(documentFileStorage.takeDownloadArchive(6, "testuser")).thenThrow(new DownloadEndedRefusedException());
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = documentFileRest.getDownloadZip(request, 5);
+
+      assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+      assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "target",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          "testuser",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+
+      response = documentFileRest.getDownloadZip(request, 6);
+
+      assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+      audit.verifyNoMoreInteractions();
+    }
   }
 
   @Test
@@ -2810,34 +2933,34 @@ public class DocumentFileRestTest {
             documentWebDavService);
     Request request = mock(Request.class);
     UriInfo uriInfo = mock(UriInfo.class);
-    Response response = documentFileRest.getDocumentContent(uriInfo, request, null, "imageThumbnail", null, null, null, null);
+    Response response = documentFileRest.getDocumentContent(uriInfo, request, null, "imageThumbnail", null, null, false, null, null);
     assertEquals(400, response.getStatus());
-    documentFileRest.getDocumentContent(uriInfo, request, "docId", null, null, null, null, null);
+    documentFileRest.getDocumentContent(uriInfo, request, "docId", null, null, null, false, null, null);
     assertEquals(400, response.getStatus());
     FileContent fileThumbnail = new FileContent(null, "testThumbnail", "image/mpeg", null, new Date());
     String userName = "user";
     org.exoplatform.services.security.Identity root = new org.exoplatform.services.security.Identity(userName);
     ConversationState.setCurrent(new ConversationState(root));
     when(documentFileService.getImageThumbnailContent("imageThumbnail", "docId", userName, 250, 250)).thenReturn(fileThumbnail);
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "imageThumbnail", null, "250x250", null, null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "imageThumbnail", null, "250x250", false, null, null);
     assertEquals(200, response.getStatus());
     javax.ws.rs.core.CacheControl previewCacheControl =
                                                     (javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control");
     assertTrue(previewCacheControl.isPrivate());
     when(request.evaluatePreconditions(any(EntityTag.class))).thenReturn(Response.notModified());
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "imageThumbnail", "1", "250x250", null, null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "imageThumbnail", "1", "250x250", false, null, null);
     assertEquals(304, response.getStatus());
     previewCacheControl = (javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control");
     assertNotNull(previewCacheControl);
     assertTrue(previewCacheControl.isPrivate());
     when(request.evaluatePreconditions(any(EntityTag.class))).thenReturn(null);
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "250x250", null, null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "250x250", false, null, null);
     assertEquals(404, response.getStatus());
-    when(documentFileService.getDocumentContent("docId", userName)).thenReturn(fileThumbnail);
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "250x250", null, null);
+    when(documentFileService.getDocumentContent("docId", userName, false)).thenReturn(new DocumentContentRead(fileThumbnail, false));
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "250x250", false, null, null);
     assertEquals(200, response.getStatus());
     when(documentFileService.getImageThumbnailContent("file", "12", userName, 0, 0)).thenThrow(IllegalAccessException.class);
-    response = documentFileRest.getDocumentContent(uriInfo, request, "12", "file", null, "0x0", null, null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "12", "file", null, "0x0", false, null, null);
     assertEquals(403, response.getStatus());
   }
 
@@ -3035,37 +3158,37 @@ public class DocumentFileRestTest {
     UriInfo uriInfo = mock(UriInfo.class);
     String userName = "user";
     ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity(userName)));
-    when(documentFileService.getDocumentContent("docId", userName)).thenAnswer(invocation -> new DocumentFileContent("docId",
+    when(documentFileService.getDocumentContent("docId", userName, false)).thenAnswer(invocation -> new DocumentContentRead(new DocumentFileContent("docId",
                                                                                                                         "meeting.mp4",
                                                                                                                         "video/mp4",
                                                                                                                         new ByteArrayInputStream("0123456789".getBytes()),
                                                                                                                         new Date(1000L),
-                                                                                                                        10));
+                                                                                                                        10), false));
 
-    Response response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", null, null);
+    Response response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", false, null, null);
     assertEquals(200, response.getStatus());
     assertEquals("bytes", response.getMetadata().getFirst("Accept-Ranges"));
 
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", "bytes=2-5", null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", false, "bytes=2-5", null);
     assertEquals(206, response.getStatus());
     assertEquals("bytes 2-5/10", response.getMetadata().getFirst("Content-Range"));
     assertEquals("2345", new String(((InputStream) response.getEntity()).readAllBytes()));
 
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", "bytes=-3", null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", false, "bytes=-3", null);
     assertEquals(206, response.getStatus());
     assertEquals("789", new String(((InputStream) response.getEntity()).readAllBytes()));
 
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", "bytes=10-", null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", false, "bytes=10-", null);
     assertEquals(416, response.getStatus());
     assertEquals("bytes */10", response.getMetadata().getFirst("Content-Range"));
 
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", "bytes=2-5", "\"1000-0x0\"");
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", false, "bytes=2-5", "\"1000-0x0\"");
     assertEquals(206, response.getStatus());
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", "bytes=2-5", "\"999-0x0\"");
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", false, "bytes=2-5", "\"999-0x0\"");
     assertEquals(200, response.getStatus());
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", "bytes=2-5", "W/\"1000-0x0\"");
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", false, "bytes=2-5", "W/\"1000-0x0\"");
     assertEquals(200, response.getStatus());
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", "bytes=2-5", "Thu, 01 Jan 1970 00:00:01 GMT");
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", false, "bytes=2-5", "Thu, 01 Jan 1970 00:00:01 GMT");
     assertEquals(200, response.getStatus());
   }
 
@@ -3091,47 +3214,261 @@ public class DocumentFileRestTest {
     String userName = "user";
     ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity(userName)));
     List<String> closed = new ArrayList<>();
-    when(documentFileService.getDocumentContent("docId", userName)).thenAnswer(invocation -> contentClosingInto(closed,
+    when(documentFileService.getDocumentContent("docId", userName, false)).thenAnswer(invocation -> new DocumentContentRead(contentClosingInto(closed,
                                                                                                                   "sent",
-                                                                                                                  "meeting.mp4"));
-    when(documentFileService.getDocumentContent("noName", userName)).thenAnswer(invocation -> contentClosingInto(closed,
+                                                                                                                  "meeting.mp4"), false));
+    when(documentFileService.getDocumentContent("noName", userName, false)).thenAnswer(invocation -> new DocumentContentRead(contentClosingInto(closed,
                                                                                                                   "failed",
-                                                                                                                  null));
+                                                                                                                  null), false));
 
     when(request.evaluatePreconditions(any(EntityTag.class))).thenReturn(null);
-    Response response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", null, null);
+    Response response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", false, null, null);
     assertEquals(200, response.getStatus());
     assertTrue("The content is closed while it is sent", closed.isEmpty());
 
     when(request.evaluatePreconditions(any(EntityTag.class))).thenReturn(Response.notModified());
-    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", null, null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "0x0", false, null, null);
     assertEquals(304, response.getStatus());
     assertEquals("The content is not closed when it is not sent", List.of("sent"), closed);
 
     when(request.evaluatePreconditions(any(EntityTag.class))).thenReturn(null);
-    response = documentFileRest.getDocumentContent(uriInfo, request, "noName", "content", null, "0x0", null, null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "noName", "content", null, "0x0", false, null, null);
     assertEquals(500, response.getStatus());
     assertEquals("The content is not closed when the response fails", List.of("sent", "failed"), closed);
 
-    when(documentFileService.getDocumentContent("headDoc", userName)).thenAnswer(invocation -> contentClosingInto(closed,
+    when(documentFileService.getDocumentContent("headDoc", userName, false)).thenAnswer(invocation -> new DocumentContentRead(contentClosingInto(closed,
                                                                                                                    "head",
-                                                                                                                   "meeting.mp4"));
+                                                                                                                   "meeting.mp4"), false));
     when(request.getMethod()).thenReturn("GET");
-    response = documentFileRest.getDocumentContent(uriInfo, request, "headDoc", "content", null, "0x0", null, null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "headDoc", "content", null, "0x0", false, null, null);
     assertEquals(200, response.getStatus());
     assertEquals("The content is closed while it is sent to a GET", List.of("sent", "failed"), closed);
 
     when(request.getMethod()).thenReturn("HEAD");
-    response = documentFileRest.getDocumentContent(uriInfo, request, "headDoc", "content", null, "0x0", null, null);
+    response = documentFileRest.getDocumentContent(uriInfo, request, "headDoc", "content", null, "0x0", false, null, null);
     assertEquals(200, response.getStatus());
     assertEquals("The content is not closed when a HEAD does not send it", List.of("sent", "failed", "head"), closed);
     assertEquals("bytes", response.getMetadata().getFirst("Accept-Ranges"));
     assertEquals(10L, response.getMetadata().getFirst("Content-Length"));
     assertNotNull(response.getMetadata().getFirst("ETag"));
 
-    when(documentFileService.getDocumentContent("down", userName)).thenThrow(new IllegalStateException("down"));
-    response = documentFileRest.getDocumentContent(uriInfo, request, "down", "content", null, "0x0", null, null);
+    when(documentFileService.getDocumentContent("down", userName, false)).thenThrow(new IllegalStateException("down"));
+    response = documentFileRest.getDocumentContent(uriInfo, request, "down", "content", null, "0x0", false, null, null);
     assertEquals("A failure to open the content is answered", 500, response.getStatus());
+  }
+
+  private DocumentFileRest restOn(DocumentFileService documentFileService) {
+    return new DocumentFileRest(documentFileService,
+                                spaceService,
+                                identityManager,
+                                metadataService,
+                                settingService,
+                                publicDocumentAccessService,
+                                externalDownloadService,
+                                documentWebDavService);
+  }
+
+  private static DocumentSharingRefusedException downloadRefusal(String documentId) {
+    return new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                               7L,
+                                               documentId,
+                                               DocumentSharingRefusedException.DOWNLOAD_ACTION);
+  }
+
+  /**
+   * The content asked as a file (download=true) is answered as an attachment;
+   * the plain form inline, as today. Mutant: the attachment form not given.
+   */
+  @Test
+  public void testGetDocumentContentAskedAsAFileIsAnAttachment() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest = restOn(documentFileService);
+    Request request = mock(Request.class);
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("user")));
+    when(documentFileService.getDocumentContent("docId", "user", true)).thenAnswer(invocation -> new DocumentContentRead(contentClosingInto(new ArrayList<>(),
+                                                                                                                                              "file",
+                                                                                                                                              "plan.docx"),
+                                                                                                                           false));
+    when(documentFileService.getDocumentContent("docId", "user", false)).thenAnswer(invocation -> new DocumentContentRead(contentClosingInto(new ArrayList<>(),
+                                                                                                                                               "inline",
+                                                                                                                                               "plan.docx"),
+                                                                                                                            false));
+
+    Response response = documentFileRest.getDocumentContent(null, request, "docId", "content", null, "0x0", true, null, null);
+    assertEquals(200, response.getStatus());
+    assertTrue(String.valueOf(response.getMetadata().getFirst("Content-Disposition")).startsWith("attachment; filename=\"plan.docx\""));
+    assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isPrivate());
+
+    response = documentFileRest.getDocumentContent(null, request, "docId", "content", null, "0x0", false, null, null);
+    assertTrue(String.valueOf(response.getMetadata().getFirst("Content-Disposition")).startsWith("filename=\"plan.docx\""));
+  }
+
+  /**
+   * A refused read answers 403 with the download code, never stored, logged on
+   * the REST channel; it is decided before the request's preconditions, so a
+   * conditional request is refused rather than answered 304 (D-18, TR-S10).
+   * Mutants: the refusal caught as a plain access refusal; not logged; decided
+   * after the preconditions.
+   */
+  @Test
+  public void testGetDocumentContentRefusedByItsSpaceAnswers403WithTheCode() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest = restOn(documentFileService);
+    Request request = mock(Request.class);
+    when(request.evaluatePreconditions(any(EntityTag.class))).thenReturn(Response.notModified());
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("mary")));
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+    when(documentFileService.getDocumentContent("docx", "mary", false)).thenThrow(downloadRefusal("docx"));
+    when(documentFileService.getDocumentContent("docx", "mary", true)).thenThrow(downloadRefusal("docx"));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      for (boolean download : List.of(false, true)) {
+        Response response = documentFileRest.getDocumentContent(null, request, "docx", "content", "1", "0x0", download, null, null);
+
+        assertEquals(403, response.getStatus());
+        assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+        assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+      }
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "docx",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL),
+                   times(2));
+    }
+  }
+
+  /**
+   * Every answer of a document of a space keeping its documents inside, a 200
+   * and a 304, carries no-store and no Expires, even when the request names
+   * its last modification; another document keeps its private, cacheable
+   * answer (TR-S10). Mutants: CACHE_CONTROL kept for the protected 200 or 304;
+   * an Expires sent.
+   */
+  @Test
+  public void testGetDocumentContentOfAProtectedDocumentIsNeverStored() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest = restOn(documentFileService);
+    Request request = mock(Request.class);
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("user")));
+    when(documentFileService.getDocumentContent("image", "user", false)).thenAnswer(invocation -> new DocumentContentRead(contentClosingInto(new ArrayList<>(),
+                                                                                                                                               "image",
+                                                                                                                                               "photo.png"),
+                                                                                                                            true));
+    when(documentFileService.getDocumentContent("free", "user", false)).thenAnswer(invocation -> new DocumentContentRead(contentClosingInto(new ArrayList<>(),
+                                                                                                                                              "free",
+                                                                                                                                              "photo.png"),
+                                                                                                                           false));
+
+    Response response = documentFileRest.getDocumentContent(null, request, "image", "content", "1", "0x0", false, null, null);
+    assertEquals(200, response.getStatus());
+    assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+    assertNull(response.getMetadata().getFirst("Expires"));
+
+    // a builder of its own for each request: building one consumes it
+    when(request.evaluatePreconditions(any(EntityTag.class))).thenAnswer(invocation -> Response.notModified());
+    response = documentFileRest.getDocumentContent(null, request, "image", "content", "1", "0x0", false, null, null);
+    assertEquals(304, response.getStatus());
+    assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+
+    response = documentFileRest.getDocumentContent(null, request, "free", "content", "1", "0x0", false, null, null);
+    assertEquals(304, response.getStatus());
+    javax.ws.rs.core.CacheControl freeCacheControl = (javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control");
+    assertTrue(freeCacheControl.isPrivate());
+    assertFalse(freeCacheControl.isNoStore());
+    assertNotNull(response.getMetadata().getFirst("Expires"));
+  }
+
+  /**
+   * A thumbnail size that does not parse, is negative or is above 1200, the
+   * largest a shipped caller asks (the info drawer's preview), answers 400
+   * before anything is read; 0x0, 250x250 and 1200x1200 are read. Mutants: no
+   * bound; the bound off by one; a non-number answered 500.
+   */
+  @Test
+  public void testGetDocumentThumbnailBoundsTheSizeItIsAsked() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest = restOn(documentFileService);
+    Request request = mock(Request.class);
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("user")));
+    FileContent thumbnail = new FileContent("1", "thumb", "image/png", null, new Date());
+    when(documentFileService.getImageThumbnailContent(eq("imageThumbnail"), eq("docId"), eq("user"), anyInt(), anyInt())).thenReturn(thumbnail);
+
+    for (String size : List.of("1201x10", "10x1201", "-1x0", "0x-1", "axb", "10", "", "10x10x10", "1000000000x1")) {
+      Response response = documentFileRest.getDocumentContent(null, request, "docId", "imageThumbnail", null, size, false, null, null);
+
+      assertEquals(size, 400, response.getStatus());
+      assertTrue(size, ((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+    }
+    verify(documentFileService, never()).getImageThumbnailContent(anyString(), anyString(), anyString(), anyInt(), anyInt());
+
+    assertEquals(200, documentFileRest.getDocumentContent(null, request, "docId", "imageThumbnail", null, "0x0", false, null, null).getStatus());
+    assertEquals(200, documentFileRest.getDocumentContent(null, request, "docId", "imageThumbnail", null, "250x250", false, null, null).getStatus());
+    assertEquals(200, documentFileRest.getDocumentContent(null, request, "docId", "imageThumbnail", null, "1200x1200", false, null, null).getStatus());
+    verify(documentFileService).getImageThumbnailContent("imageThumbnail", "docId", "user", 250, 250);
+    verify(documentFileService).getImageThumbnailContent("imageThumbnail", "docId", "user", 1200, 1200);
+  }
+
+  /**
+   * An image thumbnail its space refuses answers 403 with the download code,
+   * logged on the REST channel, rather than the plain access refusal's
+   * answer. Mutant: the refusal caught as a plain access refusal.
+   */
+  @Test
+  public void testGetDocumentThumbnailRefusedByItsSpaceAnswers403WithTheCode() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest = restOn(documentFileService);
+    Request request = mock(Request.class);
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("mary")));
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+    when(documentFileService.getImageThumbnailContent("imageThumbnail", "docx", "mary", 0, 0)).thenThrow(downloadRefusal("docx"));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = documentFileRest.getDocumentContent(null, request, "docx", "imageThumbnail", null, "0x0", false, null, null);
+
+      assertEquals(403, response.getStatus());
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "docx",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+  }
+
+  /**
+   * A thumbnail whose source its space refuses after the thumbnail's own
+   * decision answers the refusal's 403, never stored, logged on the REST
+   * channel; a read that cannot be decided answers 500. Mutants: the carried
+   * refusal answered as a failure; the refusal not logged.
+   */
+  @Test
+  public void testGetDocumentThumbnailWhoseSourceIsRefusedAnswers403WithTheCode() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest = restOn(documentFileService);
+    Request request = mock(Request.class);
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("mary")));
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+    when(documentFileService.getImageThumbnailContent("imageThumbnail", "docx", "mary", 0, 0))
+      .thenThrow(new DocumentContentRefusedException(downloadRefusal("docx")));
+    when(documentFileService.getImageThumbnailContent("imageThumbnail", "down", "mary", 0, 0))
+      .thenThrow(new IllegalStateException("unreadable"));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = documentFileRest.getDocumentContent(null, request, "docx", "imageThumbnail", null, "0x0", false, null, null);
+
+      assertEquals(403, response.getStatus());
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+      assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "docx",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+    assertEquals(500,
+                 documentFileRest.getDocumentContent(null, request, "down", "imageThumbnail", null, "0x0", false, null, null)
+                                 .getStatus());
   }
 
   private DocumentFileContent contentClosingInto(List<String> closed, String name, String documentName) {

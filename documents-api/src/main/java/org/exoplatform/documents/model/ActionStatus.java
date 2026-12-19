@@ -20,4 +20,9 @@ package org.exoplatform.documents.model;
 
 public enum ActionStatus {
   STARTED, IN_PROGRESS, DONE_SUCCESSFULLY, DONE_WITH_ERRORS, CANCELED, FAILED, ZIP_FILE_CREATION, UNZIPPING, CREATING_DOCUMENTS, CANNOT_UNZIP_FILE, IMPORT_LIMIT_EXCEEDED, IMPORT_LIMIT_NOT_EXCEEDED,
+  /**
+   * A download that met a document of a space keeping its documents inside:
+   * it ended with no archive, and its fetch answers the refusal.
+   */
+  REFUSED,
 }

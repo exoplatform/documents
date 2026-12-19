@@ -18,6 +18,8 @@ package org.exoplatform.documents.model;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.exoplatform.services.security.Identity;
 
@@ -73,6 +75,23 @@ public class ActionData {
   private List<String> updatedFiles       = new ArrayList<>();
 
   private List<String> failedFiles        = new ArrayList<>();
+
+  /**
+   * The nodes a download recorded, each named by its identifier, with the
+   * identifier of the space whose drive held it when it was recorded, 0 for
+   * none: at its start, the selection, or for a selected folder holding the
+   * spaces' drives each of those drives; at its walk, the shortcut targets it
+   * followed and the spaces' drives, deleted or quarantined items and versions
+   * it entered. Its fetch decides them again. Transient: the events that carry
+   * the action to the user's pages leave it out.
+   */
+  private transient Map<String, Long> readSpaces = new ConcurrentHashMap<>();
+
+  /**
+   * Set by the action's thread once it has ended, before it tells it: an
+   * archive is fetched only then.
+   */
+  private volatile boolean ended;
 
   public void addCreatedFile(String fileName) {
     createdFiles.add(fileName);
