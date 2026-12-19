@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage.jcr;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -53,9 +54,11 @@ import org.mockito.MockedStatic;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.ExposedDocument;
 import org.exoplatform.documents.service.RecycleBinService;
 import org.exoplatform.documents.storage.jcr.arrival.DocumentArrivalHandler;
+import org.exoplatform.documents.storage.jcr.bulkactions.DownloadSpaceCheck;
 import org.exoplatform.documents.storage.jcr.listener.DocumentMoveListener;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.cms.documents.TrashService;
@@ -84,6 +87,10 @@ import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
+import io.meeds.portal.thumbnail.model.FileContent;
+import io.meeds.social.space.security.model.SpaceSecuritySettings;
+import io.meeds.social.space.security.service.SpaceSecurityService;
+
 /**
  * A document deleted from a space's drive to its Recycle Bin, then restored, on
  * a real repository with its permissions and its index: the real
@@ -92,7 +99,9 @@ import org.exoplatform.social.core.space.spi.SpaceService;
  * {@link DocumentSpaceGuard} and {@link TrashServiceImpl}. Giving back the
  * access kept is called where {@code RecycleBinServiceImpl} broadcasts the
  * restore, once {@link JCRRecycleBinStorage#restoreItem} has returned. The
- * space, its identity and its members are mocked.
+ * content read from the bin is decided by the space the document was deleted
+ * from, whose "Keep documents inside the space" is mocked. The space, its
+ * identity and its members are mocked.
  */
 class RecycleBinSpaceSecurityRepositoryTest {
 
@@ -157,6 +166,13 @@ class RecycleBinSpaceSecurityRepositoryTest {
   private static JCRSpaceDocumentsExposureStorage exposureStorage;
 
   private static SessionProvider                  systemProvider;
+
+  /** Whether the space keeps its documents inside, as the bin's reading decides it */
+  private static SpaceSecurityService             spaceSecurityService;
+
+  private static SpaceSecuritySettings            teamSettings;
+
+  private static DocumentSpaceGuard               binGuard;
 
   private String                                  documentId;
 
@@ -558,6 +574,73 @@ class RecycleBinSpaceSecurityRepositoryTest {
     assertTrue(pathOfTheDocument().startsWith("/Trash/"), pathOfTheDocument());
   }
 
+  /**
+   * The content of a deleted document is decided by the space it was deleted
+   * from: while that space keeps its documents inside, a document a browser
+   * does not display is not read from the bin, whoever holds it. Mutants: the
+   * decision not called; the space's setting not read.
+   */
+  @Test
+  void aDeletedDocumentOfASpaceKeepingItsDocumentsInsideIsNotReadFromTheBin() throws Exception {
+    when(spaceSecurityService.isDocumentsKeptInside(teamSettings)).thenReturn(true);
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> recycleBinStorage.getItemContent(itemId));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, refusal.getMessageCode());
+    assertEquals(1L, refusal.getSpaceId());
+    assertEquals(documentId, refusal.getDocumentId());
+    assertEquals(DocumentSharingRefusedException.DOWNLOAD_ACTION, refusal.getAction());
+
+    when(spaceSecurityService.isDocumentsKeptInside(teamSettings)).thenReturn(false);
+    FileContent content = recycleBinStorage.getItemContent(itemId);
+    assertNotNull(content);
+    assertEquals("text/plain", content.getMimeType());
+  }
+
+  /**
+   * An image deleted from a space keeping its documents inside is still read
+   * from the bin, for its preview to display it. Mutant: every type refused.
+   */
+  @Test
+  void anImageDeletedFromASpaceKeepingItsDocumentsInsideIsStillReadForItsPreview() throws Exception {
+    when(spaceSecurityService.isDocumentsKeptInside(teamSettings)).thenReturn(true);
+    deleteAsJohn(Map.of("john", EVERY_RIGHT), "image/png");
+
+    FileContent content = recycleBinStorage.getItemContent(itemId);
+
+    assertNotNull(content);
+    assertEquals("image/png", content.getMimeType());
+  }
+
+  /**
+   * A bulk download's walk through the trash decides each deleted item it
+   * enters by the space it was deleted from, and records it; the trash's
+   * folders above the items are left undecided. Mutant: a deleted item not
+   * decided.
+   */
+  @Test
+  void aDownloadsWalkDecidesADeletedItemByTheSpaceItWasDeletedFrom() throws Exception {
+    when(spaceSecurityService.isDocumentsKeptInside(teamSettings)).thenReturn(true);
+    Map<String, Long> readSpaces = new LinkedHashMap<>();
+    DownloadSpaceCheck check = new DownloadSpaceCheck(binGuard, "/Groups/spaces", readSpaces);
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      Node deleted = ((ExtendedSession) session).getNodeByIdentifier(documentId);
+
+      DocumentSharingRefusedException refusal = check.checkEntered(deleted);
+
+      assertNotNull(refusal);
+      assertEquals(1L, refusal.getSpaceId());
+      assertEquals(documentId, refusal.getDocumentId());
+      assertEquals(1L, readSpaces.get(documentId));
+      assertNull(check.checkEntered((Node) session.getItem("/Trash")));
+      assertNull(check.checkEntered(deleted.getParent()));
+    } finally {
+      session.logout();
+    }
+  }
+
   private static void buildServices() throws Exception {
     space = new Space();
     space.setId("1");
@@ -594,7 +677,21 @@ class RecycleBinSpaceSecurityRepositoryTest {
         return mock(RecycleBinService.class);
       }
     };
-    recycleBinStorage = new JCRRecycleBinStorage(repositoryService, trashStorage, nodeHierarchyCreator, identityManager, spaceService);
+    spaceSecurityService = mock(SpaceSecurityService.class);
+    teamSettings = mock(SpaceSecuritySettings.class);
+    when(spaceSecurityService.getSettings(1L)).thenReturn(teamSettings);
+    binGuard = new DocumentSpaceGuard(spaceService,
+                                      spaceSecurityService,
+                                      nodeHierarchyCreator,
+                                      mock(LinkManager.class),
+                                      trashService,
+                                      repositoryService);
+    recycleBinStorage = new JCRRecycleBinStorage(repositoryService, trashStorage, nodeHierarchyCreator, identityManager, spaceService) {
+      @Override
+      DocumentSpaceGuard getDocumentSpaceGuard() {
+        return binGuard;
+      }
+    };
     DocumentSpaceGuard guard = new DocumentSpaceGuard(spaceService,
                                                       null,
                                                       nodeHierarchyCreator,
@@ -635,12 +732,21 @@ class RecycleBinSpaceSecurityRepositoryTest {
    * it as john: it becomes this test's document and item.
    */
   private void deleteAsJohn(Map<String, String[]> permissions) throws Exception {
+    deleteAsJohn(permissions, "text/plain");
+  }
+
+  /**
+   * Creates a document of the space as john, stored with the type and the
+   * list given, and deletes it as john: it becomes this test's document and
+   * item.
+   */
+  private void deleteAsJohn(Map<String, String[]> permissions, String mimeType) throws Exception {
     Session johnSession = UserSessions.of(repository, WORKSPACE, JOHN);
     try {
       Node document = ((Node) johnSession.getItem(DOCUMENTS)).addNode("kept-" + UUID.randomUUID() + ".txt", "nt:file");
       Node content = document.addNode("jcr:content", "nt:resource");
       content.setProperty("jcr:data", new ByteArrayInputStream("text".getBytes(StandardCharsets.UTF_8)));
-      content.setProperty("jcr:mimeType", "text/plain");
+      content.setProperty("jcr:mimeType", mimeType);
       content.setProperty("jcr:lastModified", Calendar.getInstance());
       document.addMixin("mix:referenceable");
       document.addMixin("exo:owneable");

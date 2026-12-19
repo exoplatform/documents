@@ -22,6 +22,7 @@ import java.util.List;
 import javax.jcr.RepositoryException;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.RecycleBinDrive;
 import org.exoplatform.documents.model.RecycleBinFilter;
 import org.exoplatform.documents.model.RecycleBinItem;
@@ -133,8 +134,13 @@ public interface RecycleBinStorage {
    *         item or an item that has no content of its own, as a folder or a
    *         shortcut
    * @throws RepositoryException when the item cannot be read
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD} when
+   *           the space the item was deleted from keeps its documents inside
+   *           and the item is not an image, a video or an audio file; nobody
+   *           is exempt
    */
-  FileContent getItemContent(String itemId) throws RepositoryException;
+  FileContent getItemContent(String itemId) throws RepositoryException, DocumentSharingRefusedException;
 
   /**
    * Lists what the trash holds that was deleted before an instant, whatever

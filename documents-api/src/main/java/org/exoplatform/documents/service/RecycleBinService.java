@@ -234,7 +234,12 @@ public interface RecycleBinService {
    * @throws ObjectNotFoundException when no item carries the id, or when the
    *           item has no content of its own, as a folder
    * @throws IllegalAccessException when the caller does not hold the bin of
-   *           the item
+   *           the item; a
+   *           {@link org.exoplatform.documents.exception.DocumentSharingRefusedException}
+   *           with
+   *           {@link org.exoplatform.documents.exception.DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD}
+   *           when the space the item was deleted from keeps its documents
+   *           inside and the item is not an image, a video or an audio file
    */
   FileContent getItemContent(String itemId, String username) throws ObjectNotFoundException, IllegalAccessException;
 

@@ -101,6 +101,12 @@ class WebdavReadCommandHandlerKeptInsideTest {
                                                                  List.of(new MembershipEntry("/spaces/team", "member"),
                                                                          new MembershipEntry("/spaces/other", "member")));
 
+  /** A platform administrator who is a member of "team" */
+  private static final Identity       ADMIN       = new Identity("root",
+                                                                 List.of(new MembershipEntry("/spaces/team", "member"),
+                                                                         new MembershipEntry("/platform/administrators",
+                                                                                             "*")));
+
   private static ManageableRepository repository;
 
   private String                      root;
@@ -584,6 +590,98 @@ class WebdavReadCommandHandlerKeptInsideTest {
   @Test
   void aCopyBetweenUnprotectedDrivesIsNotRefused() {
     assertDoesNotThrow(() -> handler.checkKeptInside(session, "/other (2)/doc.txt", "/john (5)/doc.txt", "copy"));
+  }
+
+  /**
+   * A GET and a HEAD of a protected drive's file download it: refused with the
+   * download code, never copyMoveShortcut, logged with the file's identifier
+   * and the method as the action (EXO-93225). Mutants: the download code not
+   * chosen for get or for head.
+   */
+  @Test
+  void aGetAndAHeadOfAProtectedFileAreRefusedWithTheDownloadCode() throws Exception {
+    for (String action : List.of(DocumentSharingRefusedException.GET_ACTION, DocumentSharingRefusedException.HEAD_ACTION)) {
+      DocumentSharingRefusedException refusal = refused("/team (1)/folder/plan.txt", null, action);
+
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, refusal.getMessage(), action);
+      assertEquals(1L, refusal.getSpaceId(), action);
+      assertEquals(id(root + "/Groups/spaces/team/Documents/folder/plan.txt"), refusal.getDocumentId(), action);
+      assertEquals(action, refusal.getAction());
+    }
+  }
+
+  /**
+   * A platform administrator who is a member of the space is refused a GET and
+   * a HEAD of its file, as anybody (TR-N1). Mutant: the administrator
+   * exempted.
+   */
+  @Test
+  void aGetAndAHeadByAPlatformAdministratorAreRefused() throws Exception {
+    Session adminSession = UserSessions.of(repository, WORKSPACE, ADMIN);
+    try {
+      for (String action : List.of(DocumentSharingRefusedException.GET_ACTION, DocumentSharingRefusedException.HEAD_ACTION)) {
+        DocumentSharingRefusedException refusal =
+                                                assertThrows(DocumentSharingRefusedException.class,
+                                                             () -> handler.checkKeptInside(adminSession,
+                                                                                           "/team (1)/folder/plan.txt",
+                                                                                           null,
+                                                                                           action));
+
+        assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, refusal.getMessage(), action);
+        assertEquals(1L, refusal.getSpaceId(), action);
+      }
+    } finally {
+      adminSession.logout();
+    }
+  }
+
+  /** A GET of a protected drive's folder, which lists it, and of its root, is refused. */
+  @Test
+  void aGetOfAProtectedFolderIsRefused() throws Exception {
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                 refused("/team (1)/folder", null, "get").getMessage());
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, refused("/team (1)", null, "head").getMessage());
+  }
+
+  /**
+   * A GET of a shortcut in the personal drive to a protected space's document
+   * downloads that document (D-13): refused, logged with the target's
+   * identifier, a HEAD as well. Mutant: the shortcut decided by its own drive
+   * only on a GET.
+   */
+  @Test
+  void aGetOfAPersonalShortcutToAProtectedDocumentIsRefused() throws Exception {
+    for (String action : List.of("get", "head")) {
+      DocumentSharingRefusedException refusal = refused("/john (5)/shortcut.txt", null, action);
+
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, refusal.getMessage(), action);
+      assertEquals(1L, refusal.getSpaceId(), action);
+      assertEquals(id(root + "/Groups/spaces/team/Documents/folder/plan.txt"), refusal.getDocumentId(), action);
+    }
+  }
+
+  /**
+   * A GET of a document of a space that does not keep its documents inside, of
+   * a personal document, and of a shortcut whose target is gone, decided by
+   * its own path, is left to its handler. Mutant: every GET refused.
+   */
+  @Test
+  void aGetOutsideAProtectedSpaceIsNotRefused() {
+    assertDoesNotThrow(() -> handler.checkKeptInside(session, "/other (2)/doc.txt", null, "get"));
+    assertDoesNotThrow(() -> handler.checkKeptInside(session, "/john (5)/report.txt", null, "get"));
+    assertDoesNotThrow(() -> handler.checkKeptInside(session, "/john (5)/gone.txt", null, "head"));
+  }
+
+  /**
+   * A user who reads nothing of a protected drive gets no decision on a GET
+   * either, nor does the drive list: their GET answers as for a path that
+   * does not exist, and as the list does.
+   */
+  @Test
+  void aGetOfWhatTheUserDoesNotReadIsNotDecided() throws Exception {
+    assertDoesNotThrow(() -> handler.checkKeptInside(session, "/secret (3)/x.txt", null, "get"));
+    assertDoesNotThrow(() -> handler.checkKeptInside(session, "/", null, "get"));
+    verify(spaceSecurityService, never()).getSettings(3L);
   }
 
   /**

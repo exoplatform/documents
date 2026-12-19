@@ -44,6 +44,7 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.RecycleBinError;
 import org.exoplatform.documents.constant.RecycleBinScopeType;
 import org.exoplatform.documents.constant.RecycleBinSortField;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.RecycleBinFilter;
 import org.exoplatform.documents.model.RecycleBinScope;
 import org.exoplatform.documents.rest.model.RecycleBinDriveEntity;
@@ -232,12 +233,22 @@ public class RecycleBinRest {
   @Operation(summary = "Reads the content of a deleted document", method = "GET",
              description = "Reads the content of an item of the Recycle Bin of the user or of a space they manage or publish in")
   @ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Request fulfilled"),
-      @ApiResponse(responseCode = "403", description = "The user does not hold the bin of the item"),
+      @ApiResponse(responseCode = "403", description = "The user does not hold the bin of the item, or the space the item was deleted from keeps its documents inside and the item is not an image, a video or an audio file"),
       @ApiResponse(responseCode = "404", description = "The item is no longer in the bin, or has no content"), })
   public ResponseEntity<Object> getItemContent(HttpServletRequest request,
                                                @Parameter(description = "Id of the item in the bin", required = true) @PathVariable("id") String id) {
     return answer(() -> {
-      FileContent file = recycleBinService.getItemContent(id, request.getRemoteUser());
+      FileContent file;
+      try {
+        file = recycleBinService.getItemContent(id, request.getRemoteUser());
+      } catch (DocumentSharingRefusedException e) {
+        // The space the item was deleted from keeps its documents inside: the body is the rule's code
+        e.audit(request.getRemoteUser(), DocumentSharingRefusedException.REST_CHANNEL);
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                             .cacheControl(noStore())
+                             .contentType(MediaType.TEXT_PLAIN)
+                             .body(e.getMessageCode());
+      }
       String fileName = URLEncoder.encode(StringUtils.defaultString(file.getName()), StandardCharsets.UTF_8).replace("+", "%20");
       return ResponseEntity.ok()
                            .cacheControl(noStore())

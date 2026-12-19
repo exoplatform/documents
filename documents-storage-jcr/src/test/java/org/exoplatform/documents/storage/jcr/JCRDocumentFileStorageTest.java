@@ -38,10 +38,14 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.commons.utils.PropertyManager;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.exception.DownloadEndedRefusedException;
+import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
+import org.exoplatform.documents.constant.ContentReadKind;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.bulkactions.ActionThread;
+import org.exoplatform.documents.storage.jcr.bulkactions.DownloadSpaceCheck;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
@@ -3402,7 +3406,9 @@ public class JCRDocumentFileStorageTest {
   public void downloadDocumentsLetsTheActionOpenItsOwnSession() throws Exception {
     SessionImpl session = mockUserSession(SHAREE);
     SessionProvider sessionProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, SHAREE);
-    when(getNodeByIdentifier(session, "doc")).thenReturn(mock(Node.class));
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(node.getIdentifier()).thenReturn("doc");
+    when(getNodeByIdentifier(session, "doc")).thenReturn(node);
     AbstractNode document = mock(AbstractNode.class);
     when(document.getId()).thenReturn("doc");
     List<AbstractNode> documents = List.of(document);
@@ -3415,17 +3421,48 @@ public class JCRDocumentFileStorageTest {
     jcrDocumentFileStorage.downloadDocuments(5, documents, SHAREE, 1L);
 
     ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
+    ArgumentCaptor<ActionData> started = ArgumentCaptor.forClass(ActionData.class);
     verify(bulkStorageActionService, times(1)).executeBulkAction(eq(repositoryService),
                                                                  eq(jcrDocumentFileStorage),
                                                                  isNull(),
                                                                  eq(listenerService),
                                                                  isNull(),
                                                                  eq(documents),
-                                                                 eq(actionData),
+                                                                 started.capture(),
                                                                  isNull(),
                                                                  params.capture(),
                                                                  eq(1L));
+    assertEquals(actionData, started.getValue());
+    // the selection is recorded with its space, none for a personal document
+    assertEquals(Map.of("doc", 0L), started.getValue().getReadSpaces());
     assertTrue(params.getValue().containsKey(ActionThread.DOWNLOAD_SKIP_TARGET));
+    assertTrue(params.getValue().get(ActionThread.DOWNLOAD_SPACE_CHECK) instanceof DownloadSpaceCheck);
+    verify(sessionProvider).close();
+  }
+
+  /**
+   * A selected document whose space cannot be read fails the start closed: no
+   * action is started, the caller is told, and the session that read the
+   * selection is closed. Mutant: the failure swallowed, the start answered as
+   * started.
+   */
+  @Test
+  public void downloadDocumentsFailsClosedWhenASelectedDocumentsSpaceCannotBeRead() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    SessionProvider sessionProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, SHAREE);
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(node.getIdentifier()).thenReturn("doc");
+    when(getNodeByIdentifier(session, "doc")).thenReturn(node);
+    when(spaceGuard.getDocumentSpace(node)).thenThrow(new RepositoryException("unreadable"));
+    AbstractNode document = mock(AbstractNode.class);
+    when(document.getId()).thenReturn("doc");
+    List<AbstractNode> documents = List.of(document);
+
+    IllegalStateException failure = assertThrows(IllegalStateException.class,
+                                                 () -> jcrDocumentFileStorage.downloadDocuments(5, documents, SHAREE, 1L));
+
+    assertTrue(failure.getCause() instanceof RepositoryException);
+    verify(bulkStorageActionService, never()).executeBulkAction(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyLong());
     verify(sessionProvider).close();
   }
 
@@ -6796,75 +6833,320 @@ public class JCRDocumentFileStorageTest {
     assertEquals(22890488L, ((DocumentFileContent) fileContent).getSize());
   }
 
-  @Test
-  public void getDownloadZipBytesReadsOnlyTheCallersOwnArchive() throws Exception {
-    File archive = File.createTempFile("downloadzip", ".zip");
-    java.nio.file.Files.writeString(archive.toPath(), "alice");
-    ActionData alicesDownload = new ActionData();
-    alicesDownload.setActionId("7");
-    alicesDownload.setStatus(ActionStatus.DONE_SUCCESSFULLY.name());
-    alicesDownload.setDownloadZipPath(archive.getPath());
-    when(bulkStorageActionService.getActionData("7", "alice")).thenReturn(alicesDownload);
-
-    assertEquals(0, jcrDocumentFileStorage.getDownloadZipBytes(7, "bob").length);
-    assertTrue(archive.exists());
-
-    assertEquals("alice", new String(jcrDocumentFileStorage.getDownloadZipBytes(7, "alice")));
-    assertFalse(archive.exists());
-    verify(bulkStorageActionService).removeActionData(alicesDownload);
+  /** An ended download of the user, its archive at the path given. */
+  private ActionData endedDownload(String actionId, String userName, String archivePath) {
+    ActionData download = new ActionData();
+    download.setActionId(actionId);
+    download.setActionType(ActionType.DOWNLOAD.name());
+    download.setStatus(ActionStatus.DONE_SUCCESSFULLY.name());
+    download.setDownloadZipPath(archivePath);
+    download.setEnded(true);
+    when(bulkStorageActionService.getActionData(actionId, userName)).thenReturn(download);
+    return download;
   }
 
+  /**
+   * The archive is handed to the user who started the download only, once,
+   * and the download is then forgotten. Mutants: another user's archive
+   * handed; the download kept.
+   */
   @Test
-  public void getDownloadZipBytesAnswersNoArchiveWhenItWasDiscardedBeforeTheRead() throws Exception {
+  public void takeDownloadArchiveHandsOnlyTheCallersOwnArchive() throws Exception {
     File archive = File.createTempFile("downloadzip", ".zip");
-    ActionData discarded = new ActionData();
-    discarded.setActionId("7");
-    discarded.setStatus(ActionStatus.DONE_SUCCESSFULLY.name());
-    discarded.setDownloadZipPath(archive.getPath());
-    when(bulkStorageActionService.getActionData("7", "alice")).thenReturn(discarded);
+    ActionData alicesDownload = endedDownload("7", "alice", archive.getPath());
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.takeDownloadArchive(7, "bob"));
+    assertTrue(archive.exists());
+
+    assertEquals(archive.toPath(), jcrDocumentFileStorage.takeDownloadArchive(7, "alice"));
+    verify(bulkStorageActionService).removeActionData(alicesDownload);
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.takeDownloadArchive(7, "alice"));
+    java.nio.file.Files.deleteIfExists(archive.toPath());
+  }
+
+  /**
+   * Only a download is fetched: another action of the user with the same
+   * identifier is not found. Mutant: the type not checked.
+   */
+  @Test
+  public void takeDownloadArchiveFindsOnlyADownload() throws Exception {
+    File archive = File.createTempFile("downloadzip", ".zip");
+    ActionData move = endedDownload("7", "alice", archive.getPath());
+    move.setActionType(ActionType.MOVE.name());
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.takeDownloadArchive(7, "alice"));
+    assertEquals(archive.getPath(), move.getDownloadZipPath());
+    java.nio.file.Files.deleteIfExists(archive.toPath());
+  }
+
+  /**
+   * A download whose thread has not ended is not fetched yet: answered as
+   * such, kept, its archive untouched. Mutant: the end mark not read.
+   */
+  @Test
+  public void takeDownloadArchiveWaitsForTheDownloadsEnd() throws Exception {
+    ActionData running = endedDownload("7", "alice", null);
+    running.setEnded(false);
+    running.setStatus(ActionStatus.STARTED.name());
+
+    assertThrows(DownloadArchiveNotReadyException.class, () -> jcrDocumentFileStorage.takeDownloadArchive(7, "alice"));
+    verify(bulkStorageActionService, never()).removeActionData(any());
+  }
+
+  /**
+   * An archive discarded before the fetch, by a replacing download, and one
+   * whose file is gone answer as no archive. Mutant: a missing file handed.
+   */
+  @Test
+  public void takeDownloadArchiveAnswersNoArchiveWhenItWasDiscardedBeforeTheFetch() throws Exception {
+    File archive = File.createTempFile("downloadzip", ".zip");
+    ActionData discarded = endedDownload("7", "alice", archive.getPath());
     // what a replacing request does: the path is taken, the file deleted
     assertEquals(archive.getPath(), discarded.takeDownloadZipPath());
     java.nio.file.Files.deleteIfExists(archive.toPath());
 
-    assertEquals(0, jcrDocumentFileStorage.getDownloadZipBytes(7, "alice").length);
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.takeDownloadArchive(7, "alice"));
 
-    // the path is still set but the download thread already deleted the file (a cancelled download)
-    ActionData deletedFile = new ActionData();
-    deletedFile.setActionId("8");
-    deletedFile.setStatus(ActionStatus.DONE_SUCCESSFULLY.name());
-    deletedFile.setDownloadZipPath(archive.getPath());
-    when(bulkStorageActionService.getActionData("8", "alice")).thenReturn(deletedFile);
-
-    assertEquals(0, jcrDocumentFileStorage.getDownloadZipBytes(8, "alice").length);
-    verify(bulkStorageActionService, never()).removeActionData(any());
+    // the path is still set but the file is gone
+    ActionData deletedFile = endedDownload("8", "alice", archive.getPath());
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.takeDownloadArchive(8, "alice"));
+    verify(bulkStorageActionService).removeActionData(deletedFile);
   }
 
+  /**
+   * A download that ended refused answers its refusal, already logged by the
+   * walk, and is forgotten; a cancelled one answers as no archive, its archive
+   * deleted, and is forgotten. Mutants: the refused download served or kept;
+   * the cancelled archive kept.
+   */
   @Test
-  public void getDownloadZipBytesDiscardsTheArchiveItCannotRead() throws Exception {
+  public void takeDownloadArchiveForgetsARefusedOrCancelledDownload() throws Exception {
+    ActionData refused = endedDownload("7", "alice", null);
+    refused.setStatus(ActionStatus.REFUSED.name());
+
+    assertThrows(DownloadEndedRefusedException.class, () -> jcrDocumentFileStorage.takeDownloadArchive(7, "alice"));
+    verify(bulkStorageActionService).removeActionData(refused);
+
+    File archive = File.createTempFile("downloadzip", ".zip");
+    ActionData cancelled = endedDownload("8", "alice", archive.getPath());
+    cancelled.setStatus(ActionStatus.CANCELED.name());
+    doAnswer(invocation -> {
+      ActionData actionData = invocation.getArgument(0);
+      java.nio.file.Files.deleteIfExists(java.nio.file.Path.of(actionData.takeDownloadZipPath()));
+      return null;
+    }).when(bulkStorageActionService).discardDownloadArchive(cancelled);
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.takeDownloadArchive(8, "alice"));
+    assertFalse(archive.exists());
+    verify(bulkStorageActionService).removeActionData(cancelled);
+  }
+
+  /**
+   * A fetch whose re-check cannot read a document's space fails closed: the
+   * failure is thrown, the archive deleted and the download forgotten, and the
+   * system session the re-check opened is closed. Mutants: only the refusal
+   * caught, the archive left on disk and the download listed; the provider
+   * left open.
+   */
+  @Test
+  public void takeDownloadArchiveFailsClosedWhenItsReCheckCannotReadASpace() throws Exception {
+    mockUserSession(SHAREE);
+    ManageableRepository repository = repositoryService.getCurrentRepository();
+    SessionProvider systemProvider = mock(SessionProvider.class);
+    ExtendedSession systemSession = mock(ExtendedSession.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemProvider);
+    when(systemProvider.getSession("collaboration", repository)).thenReturn(systemSession);
+    ExtendedNode read = mock(ExtendedNode.class);
+    when(read.getIdentifier()).thenReturn("read-doc");
+    when(systemSession.getNodeByIdentifier("read-doc")).thenReturn(read);
+    when(spaceGuard.getDocumentSpace(read)).thenThrow(new RepositoryException("unreadable"));
+    File archive = File.createTempFile("downloadzip", ".zip");
+    ActionData download = endedDownload("7", "alice", archive.getPath());
+    download.getReadSpaces().put("read-doc", 0L);
+
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.takeDownloadArchive(7, "alice"));
+
+    assertFalse(archive.exists());
+    verify(bulkStorageActionService).removeActionData(download);
+    verify(systemProvider).close();
+  }
+
+  /**
+   * A fetch whose re-check cannot read a recorded document fails closed, as
+   * when it cannot read its space: a read failure is not taken for a document
+   * deleted since, which only its recorded space would decide. A document
+   * deleted since is decided by its recorded space, and passes when that space
+   * lets its documents go. Mutant: every read failure taken for a deletion.
+   */
+  @Test
+  public void takeDownloadArchiveFailsClosedWhenItsReCheckCannotReadADocument() throws Exception {
+    mockUserSession(SHAREE);
+    ManageableRepository repository = repositoryService.getCurrentRepository();
+    SessionProvider systemProvider = mock(SessionProvider.class);
+    ExtendedSession systemSession = mock(ExtendedSession.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemProvider);
+    when(systemProvider.getSession("collaboration", repository)).thenReturn(systemSession);
+    when(systemSession.getNodeByIdentifier("unreadable-doc")).thenThrow(new RepositoryException("unreadable"));
+    when(systemSession.getNodeByIdentifier("gone-doc")).thenThrow(new ItemNotFoundException("gone"));
+    File archive = File.createTempFile("downloadzip", ".zip");
+    ActionData download = endedDownload("7", "alice", archive.getPath());
+    download.getReadSpaces().put("unreadable-doc", 0L);
+
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.takeDownloadArchive(7, "alice"));
+    assertFalse(archive.exists());
+    verify(bulkStorageActionService).removeActionData(download);
+
+    File served = File.createTempFile("downloadzip", ".zip");
+    served.deleteOnExit();
+    ActionData goneDownload = endedDownload("8", "alice", served.getPath());
+    goneDownload.getReadSpaces().put("gone-doc", 5L);
+    Space recordedSpace = mock(Space.class);
+    when(recordedSpace.getSpaceId()).thenReturn(5L);
+    when(spaceService.getSpaceById(5L)).thenReturn(recordedSpace);
+
+    assertEquals(served.toPath(), jcrDocumentFileStorage.takeDownloadArchive(8, "alice"));
+    verify(spaceGuard).isDocumentsKeptInside(recordedSpace);
+  }
+
+  /**
+   * The decision on a content read closes the user's session provider it
+   * opened, when it lets the read through and when the space cannot be read.
+   * Mutant: the provider left open on either path.
+   */
+  @Test
+  public void checkContentReadClosesItsSessionProvider() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    SessionProvider sessionProvider = JCRDocumentsUtil.getUserSessionProvider(repositoryService, SHAREE);
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(session.getNodeByIdentifier("doc")).thenReturn(node);
+
+    assertFalse(jcrDocumentFileStorage.checkContentRead("doc", SHAREE.getUserId(), ContentReadKind.DOWNLOAD));
+    verify(sessionProvider, times(1)).close();
+
+    when(spaceGuard.getKeptInsideSpace(eq(node), any())).thenThrow(new RepositoryException("unreadable"));
+    assertThrows(IllegalStateException.class,
+                 () -> jcrDocumentFileStorage.checkContentRead("doc", SHAREE.getUserId(), ContentReadKind.DOWNLOAD));
+    verify(sessionProvider, times(2)).close();
+  }
+
+  /**
+   * The decision on a content read fails closed when the document, or whether
+   * it is in the trash, cannot be read: a read failure is not taken for a
+   * document the user does not read, which the content read, a moment later in
+   * a session of its own, could read undecided. A missing document, one the
+   * user may not read and one in the trash are not decided: their read answers
+   * as such. Mutants: a lookup failure taken for "not read"; a trash test that
+   * cannot be told taken for "in the trash".
+   */
+  @Test
+  public void checkContentReadFailsClosedWhenItsDocumentCannotBeRead() throws Exception {
+    SessionImpl session = mockUserSession(SHAREE);
+    when(session.getNodeByIdentifier("unreadable")).thenThrow(new RepositoryException("down"));
+    assertThrows(IllegalStateException.class,
+                 () -> jcrDocumentFileStorage.checkContentRead("unreadable", SHAREE.getUserId(), ContentReadKind.DOWNLOAD));
+
+    ExtendedNode untold = mock(ExtendedNode.class);
+    when(session.getNodeByIdentifier("untold")).thenReturn(untold);
+    when(trashStorage.isInTrash(untold)).thenThrow(new RepositoryException("down"));
+    assertThrows(IllegalStateException.class,
+                 () -> jcrDocumentFileStorage.checkContentRead("untold", SHAREE.getUserId(), ContentReadKind.DOWNLOAD));
+
+    when(session.getNodeByIdentifier("gone")).thenThrow(new ItemNotFoundException("gone"));
+    when(session.getNodeByIdentifier("denied")).thenThrow(new AccessDeniedException("denied"));
+    ExtendedNode trashed = mock(ExtendedNode.class);
+    when(session.getNodeByIdentifier("trashed")).thenReturn(trashed);
+    when(trashStorage.isInTrash(trashed)).thenReturn(true);
+    for (String documentId : List.of("gone", "denied", "trashed")) {
+      assertFalse(jcrDocumentFileStorage.checkContentRead(documentId, SHAREE.getUserId(), ContentReadKind.DOWNLOAD));
+    }
+    verifyNoInteractions(spaceGuard);
+  }
+
+  /**
+   * The decision resolves its document as the read does: a platform
+   * administrator's read of a document in the trash is decided, since the read
+   * serves it to them; a version is told by the file it versions: decided when
+   * that file is out of the trash, answering as not read to anybody else when
+   * it is in the trash, gone or not readable by the user. Mutants: the
+   * administrators' early return dropped; a version told by itself; a version
+   * never decided; a gone file, or one the user may not read, taken for a
+   * failure.
+   */
+  @Test
+  public void checkContentReadResolvesItsDocumentAsTheReadDoes() throws Exception {
+    SessionImpl adminSession = mockUserSession(ADMINISTRATOR);
+    ExtendedNode trashed = mock(ExtendedNode.class);
+    when(adminSession.getNodeByIdentifier("trashed")).thenReturn(trashed);
+    when(trashStorage.isInTrash(trashed)).thenReturn(true);
+    Space space = mock(Space.class);
+    when(space.getSpaceId()).thenReturn(5L);
+    when(spaceGuard.getKeptInsideSpace(eq(trashed), any())).thenReturn(space);
+    when(spaceGuard.getDocumentIdentifier(trashed)).thenReturn("trashed");
+
+    DocumentSharingRefusedException refusal =
+                                            assertThrows(DocumentSharingRefusedException.class,
+                                                         () -> jcrDocumentFileStorage.checkContentRead("trashed",
+                                                                                                       ADMINISTRATOR.getUserId(),
+                                                                                                       ContentReadKind.DOWNLOAD));
+    assertEquals(5L, refusal.getSpaceId());
+    assertEquals("trashed", refusal.getDocumentId());
+
+    SessionImpl session = mockUserSession(SHAREE);
+    ExtendedNode version = mock(ExtendedNode.class);
+    when(session.getNodeByIdentifier("version")).thenReturn(version);
+    when(version.isNodeType(NodeTypeConstants.NT_FROZEN_NODE)).thenReturn(true);
+    Property frozenUuid = mock(Property.class);
+    when(frozenUuid.getString()).thenReturn("versioned");
+    when(version.getProperty(NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn(frozenUuid);
+    when(version.getSession()).thenReturn(session);
+    ExtendedNode versioned = mock(ExtendedNode.class);
+    when(session.getNodeByUUID("versioned")).thenReturn(versioned);
+    when(trashStorage.isInTrash(versioned)).thenReturn(true);
+
+    assertFalse(jcrDocumentFileStorage.checkContentRead("version", SHAREE.getUserId(), ContentReadKind.DOWNLOAD));
+    verify(spaceGuard, never()).getKeptInsideSpace(eq(version), any());
+
+    // the file out of the trash: the version is decided, as the read serves it
+    when(trashStorage.isInTrash(versioned)).thenReturn(false);
+    when(spaceGuard.getKeptInsideSpace(eq(version), any())).thenReturn(space);
+    assertThrows(DocumentSharingRefusedException.class,
+                 () -> jcrDocumentFileStorage.checkContentRead("version", SHAREE.getUserId(), ContentReadKind.DOWNLOAD));
+
+    // the file gone, or one the user may not read: the version answers as not
+    // read, never as a failure
+    when(session.getNodeByUUID("versioned")).thenThrow(new ItemNotFoundException("gone"));
+    assertFalse(jcrDocumentFileStorage.checkContentRead("version", SHAREE.getUserId(), ContentReadKind.DOWNLOAD));
+    doThrow(new AccessDeniedException("denied")).when(session).getNodeByUUID("versioned");
+    assertFalse(jcrDocumentFileStorage.checkContentRead("version", SHAREE.getUserId(), ContentReadKind.DOWNLOAD));
+  }
+
+  /**
+   * The deprecated read of the archive's bytes keeps its contract on top of
+   * the archive's fetch: the bytes of the user's own archive, deleted after
+   * its read; an empty array when there is none to serve, a running or refused
+   * download included; an archive that cannot be read is deleted and its
+   * failure thrown.
+   */
+  @Test
+  @SuppressWarnings("removal")
+  public void getDownloadZipBytesReadsTheArchiveItIsHanded() throws Exception {
+    File archive = File.createTempFile("downloadzip", ".zip");
+    java.nio.file.Files.writeString(archive.toPath(), "alice");
+    endedDownload("7", "alice", archive.getPath());
+
+    assertEquals(0, jcrDocumentFileStorage.getDownloadZipBytes(7, "bob").length);
+    assertEquals("alice", new String(jcrDocumentFileStorage.getDownloadZipBytes(7, "alice")));
+    assertFalse(archive.exists());
+
+    ActionData refused = endedDownload("8", "alice", null);
+    refused.setStatus(ActionStatus.REFUSED.name());
+    assertEquals(0, jcrDocumentFileStorage.getDownloadZipBytes(8, "alice").length);
+
     // a directory cannot be read as an archive: an IOException other than a missing file
     java.nio.file.Path unreadable = java.nio.file.Files.createTempDirectory("downloadzip");
-    ActionData download = new ActionData();
-    download.setActionId("7");
-    download.setStatus(ActionStatus.DONE_SUCCESSFULLY.name());
-    download.setDownloadZipPath(unreadable.toString());
-    when(bulkStorageActionService.getActionData("7", "alice")).thenReturn(download);
-
-    assertThrows(IOException.class, () -> jcrDocumentFileStorage.getDownloadZipBytes(7, "alice"));
-
+    endedDownload("9", "alice", unreadable.toString());
+    assertThrows(IOException.class, () -> jcrDocumentFileStorage.getDownloadZipBytes(9, "alice"));
     assertFalse(java.nio.file.Files.exists(unreadable));
-    assertEquals(0, jcrDocumentFileStorage.getDownloadZipBytes(7, "alice").length);
-    verify(bulkStorageActionService, never()).removeActionData(any());
-  }
-
-  @Test
-  public void getDownloadZipBytesAnswersNoArchiveWhileItIsBuilt() throws Exception {
-    ActionData alicesDownload = new ActionData();
-    alicesDownload.setActionId("7");
-    alicesDownload.setStatus(ActionStatus.STARTED.name());
-    when(bulkStorageActionService.getActionData("7", "alice")).thenReturn(alicesDownload);
-
-    assertEquals(0, jcrDocumentFileStorage.getDownloadZipBytes(7, "alice").length);
-    verify(bulkStorageActionService, never()).removeActionData(any());
   }
 
   @Test
