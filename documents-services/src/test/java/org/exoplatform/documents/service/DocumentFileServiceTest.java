@@ -1113,7 +1113,7 @@ public class DocumentFileServiceTest {
   /**
    * A content the two-argument read hands to a caller is a download: refused
    * for a document of a space keeping its documents inside whatever its type,
-   * before the content is opened, the refusal logged on the REST channel and
+   * before the content is opened, the refusal logged on the MCP channel and
    * carried unchecked; a document its space lets go is read. Mutants: the
    * decision removed; decided as a display; the refusal not logged.
    */
@@ -1132,7 +1132,7 @@ public class DocumentFileServiceTest {
                                                           "image",
                                                           DocumentSharingRefusedException.DOWNLOAD_ACTION,
                                                           "user",
-                                                          DocumentSharingRefusedException.REST_CHANNEL));
+                                                          DocumentSharingRefusedException.MCP_CHANNEL));
     }
     verify(documentFileStorage, never()).getDocumentContent(anyString(), anyString());
 
@@ -1166,7 +1166,7 @@ public class DocumentFileServiceTest {
                                                           "protected",
                                                           DocumentSharingRefusedException.DOWNLOAD_ACTION,
                                                           userName,
-                                                          DocumentSharingRefusedException.REST_CHANNEL));
+                                                          DocumentSharingRefusedException.MCP_CHANNEL));
     }
     verify(documentFileStorage, never()).getFileContentAsStream(eq("protected"), any());
 

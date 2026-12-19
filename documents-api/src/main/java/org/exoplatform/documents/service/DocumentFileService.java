@@ -144,8 +144,8 @@ public interface DocumentFileService {
    * Retrieves a file content by its identifier, handed to a caller that may
    * do anything with it: a download. When the document's space keeps its
    * documents inside, it is refused whatever the document's type, a shortcut
-   * decided as its target, and the refusal is logged on the REST channel,
-   * action download. The returned content's stream holds repository
+   * decided as its target, and the refusal is logged on the MCP channel,
+   * action download: every caller of this read is an MCP tool. The returned content's stream holds repository
    * resources: read it to its end or close it; a refused read opens no
    * content.
    *

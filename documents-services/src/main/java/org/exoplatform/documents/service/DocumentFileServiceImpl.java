@@ -1671,12 +1671,13 @@ public class DocumentFileServiceImpl implements DocumentFileService {
 
   /**
    * Logs the refusal of a content handed to a caller that may do anything with
-   * it, a download, on the REST channel.
+   * it, a download, on the MCP channel: every caller of these reads is an MCP
+   * tool, the e-mail drafts'.
    *
    * @return the refusal to throw, carried unchecked
    */
   private static DocumentContentRefusedException refusedHandedContent(DocumentSharingRefusedException refusal, String username) {
-    refusal.audit(username, DocumentSharingRefusedException.REST_CHANNEL);
+    refusal.audit(username, DocumentSharingRefusedException.MCP_CHANNEL);
     return new DocumentContentRefusedException(refusal);
   }
 
