@@ -56,6 +56,7 @@ import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.jcr.model.DownloadBudget;
+import org.exoplatform.documents.storage.jcr.util.DownloadWalkFilter;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeNameUtil;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -132,6 +133,14 @@ public class ActionThread implements Runnable {
    * tells the target of a shortcut the download leaves out.
    */
   public static final String             DOWNLOAD_SKIP_TARGET   = "skipTarget";
+
+  /**
+   * Key, in the parameters of a download, of the {@link DownloadSpaceCheck}
+   * that decides each shortcut target the walk follows and each node it
+   * enters in another space ({@link DownloadSpaceCheck#checkEntered}), and
+   * records it.
+   */
+  public static final String             DOWNLOAD_SPACE_CHECK   = "spaceCheck";
 
   private static final List<Charset> CHARSETS = Arrays.asList(
           StandardCharsets.ISO_8859_1,
@@ -313,6 +322,13 @@ public class ActionThread implements Runnable {
     } catch (Exception e) {
       log.error("Cannot execute Action {} operation", actionData.getActionType(), e);
       actionData.setStatus(ActionStatus.FAILED.name());
+      if (ActionType.DOWNLOAD.name().equals(actionData.getActionType())) {
+        // a download that could not open its session leaves nothing to fetch
+        actionData.setEnded(true);
+        if (bulkStorageActionService != null) {
+          bulkStorageActionService.removeActionData(actionData);
+        }
+      }
       brodcastEvent();
       // an import that could not open its session or read its folder never starts:
       // it frees its upload and its place in the uploads limit
@@ -758,15 +774,75 @@ public class ActionThread implements Runnable {
     return params == null ? null : (Predicate<Node>) params.get(DOWNLOAD_SKIP_TARGET);
   }
 
+  /** The check of the spaces of what a download's walk follows and enters, null when it gives none. */
+  private DownloadSpaceCheck downloadSpaceCheck() {
+    return params == null ? null : (DownloadSpaceCheck) params.get(DOWNLOAD_SPACE_CHECK);
+  }
+
+  /**
+   * What the walk decides on the nodes it reads: a shortcut target the
+   * download leaves out is not followed; a shortcut target, or a node the walk
+   * enters that may lie in another space than the folder it was reached from
+   * ({@link DownloadSpaceCheck#checkEntered}), ends the walk when its space
+   * keeps its documents inside ({@link DownloadTargetRefusal}); any other is
+   * walked, each one decided being recorded for the fetch.
+   */
+  private DownloadWalkFilter downloadWalkFilter() {
+    Predicate<Node> skipTarget = downloadSkipTarget();
+    DownloadSpaceCheck spaceCheck = downloadSpaceCheck();
+    return new DownloadWalkFilter() {
+      @Override
+      public boolean test(Node target) {
+        if (skipTarget != null && skipTarget.test(target)) {
+          return true;
+        }
+        if (spaceCheck != null) {
+          DocumentSharingRefusedException refusal;
+          try {
+            refusal = spaceCheck.check(target);
+          } catch (RepositoryException e) {
+            throw new IllegalStateException("The space of a shortcut's target could not be read", e);
+          }
+          if (refusal != null) {
+            throw new DownloadTargetRefusal(refusal);
+          }
+        }
+        return false;
+      }
+
+      @Override
+      public void enter(Node node) throws RepositoryException {
+        DocumentSharingRefusedException refusal = spaceCheck == null ? null : spaceCheck.checkEntered(node);
+        if (refusal != null) {
+          throw new DownloadTargetRefusal(refusal);
+        }
+      }
+    };
+  }
+
   private void downloadItems() {
+    try {
+      buildDownload();
+    } finally {
+      // whatever ended the download, an Error included, its fetch no longer waits for it
+      actionData.setEnded(true);
+    }
+  }
+
+  private void buildDownload() {
     List<javax.jcr.Node> nodes = items.stream()
                                       .map(document -> JCRDocumentsUtil.getNodeByIdentifier(session, document.getId()))
                                       .toList();
 
-    Predicate<Node> skipTarget = downloadSkipTarget();
+    DownloadWalkFilter walkFilter = downloadWalkFilter();
     try {
       tempFolderPath = Files.createTempDirectory(BulkStorageActionService.TEMP_DOWNLOAD_FOLDER_PREFIX).toString();
-
+    } catch (IOException e) {
+      log.error("Cannot create temp folder to download documents", e);
+      actionData.setStatus(ActionStatus.FAILED.name());
+      endDownload(true);
+      return;
+    }
     String zipPath = null;
     boolean archiveHandedOver = false;
     try {
@@ -776,17 +852,23 @@ public class ActionThread implements Runnable {
       brodcastEvent();
       try {
         for (Node node : nodes) {
-          if (checkCanceled()) {
+          if (isCanceled()) {
             break;
           }
           parentNode = node.getParent();
           if (hasFolders) {
-            JCRDocumentsUtil.createTempFilesAndFolders(node, "", "", tempFolderPath, parentNode, skipTarget, budget);
+            JCRDocumentsUtil.createTempFilesAndFolders(node, "", "", tempFolderPath, parentNode, walkFilter, budget);
           } else {
-            JCRDocumentsUtil.createFile(node, "", "", tempFolderPath, parentNode, skipTarget, budget);
+            JCRDocumentsUtil.createFile(node, "", "", tempFolderPath, parentNode, walkFilter, budget);
           }
 
         }
+      } catch (DownloadTargetRefusal e) {
+        // a refusal is the normal flow: written to the space security audit, never as a warning
+        e.getRefusal()
+         .audit(actionData.getIdentity() == null ? null : actionData.getIdentity().getUserId(),
+                DocumentSharingRefusedException.REST_CHANNEL);
+        actionData.setStatus(ActionStatus.REFUSED.name());
       } catch (DownloadTooLargeException e) {
         log.warn("Download of the selected items refused: {}", e.getMessage());
         actionData.setStatus(ActionStatus.FAILED.name());
@@ -795,9 +877,10 @@ public class ActionThread implements Runnable {
         actionData.setStatus(ActionStatus.FAILED.name());
       }
 
-      // no archive is built from copies that failed or were cancelled: nothing would fetch it
+      // no archive is built from copies that failed, were refused or were cancelled: nothing would fetch it
       String copyStatus = actionData.getStatus();
-      if (!ActionStatus.FAILED.name().equals(copyStatus) && !ActionStatus.CANCELED.name().equals(copyStatus)) {
+      if (!ActionStatus.FAILED.name().equals(copyStatus) && !ActionStatus.CANCELED.name().equals(copyStatus)
+          && !ActionStatus.REFUSED.name().equals(copyStatus)) {
         try {
           zipPath = Files.createTempFile(Path.of(System.getProperty(TEMP_DIRECTORY_PATH)), ZIP_PREFIX, ZIP_EXTENSION).toString();
           JCRDocumentsUtil.zipFiles(zipPath, tempFolderPath);
@@ -821,10 +904,10 @@ public class ActionThread implements Runnable {
         deleteFile(new File(zipPath));
       }
     }
-    if (checkCanceled()) {
-      if (zipPath != null) {
-        deleteFile(new File(zipPath));
-      }
+    if (isCanceled()) {
+      // the archive of a download cancelled after it was built is deleted as well
+      bulkStorageActionService.discardDownloadArchive(actionData);
+      endDownload(true);
       return;
     }
     if (!bulkStorageActionService.isListed(actionData)) {
@@ -835,13 +918,31 @@ public class ActionThread implements Runnable {
       }
       return;
     }
-    if (!actionData.getStatus().equals(ActionStatus.FAILED.name())) {
+    if (ActionStatus.FAILED.name().equals(actionData.getStatus())) {
+      endDownload(true);
+      return;
+    }
+    if (!ActionStatus.REFUSED.name().equals(actionData.getStatus())) {
       actionData.setStatus(ActionStatus.DONE_SUCCESSFULLY.name());
     }
-    brodcastEvent();
-  } catch (IOException e) {
-    log.error("Cannot create temp folder to download documents", e);
+    // a refused download is kept until its fetch, which answers the refusal
+    endDownload(false);
   }
+
+  private boolean isCanceled() {
+    return ActionStatus.CANCELED.name().equals(actionData.getStatus());
+  }
+
+  /**
+   * Ends a download before it is told: marked ended, and forgotten when it
+   * leaves nothing to fetch, so that the pages it is told to find nothing.
+   */
+  private void endDownload(boolean forget) {
+    actionData.setEnded(true);
+    if (forget) {
+      bulkStorageActionService.removeActionData(actionData);
+    }
+    brodcastEvent();
   }
 
   public void importFromZip() {

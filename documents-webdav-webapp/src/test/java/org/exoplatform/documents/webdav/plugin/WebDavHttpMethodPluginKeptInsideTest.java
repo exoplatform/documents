@@ -16,11 +16,13 @@
  */
 package org.exoplatform.documents.webdav.plugin;
 
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -32,6 +34,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.webdav.plugin.impl.CopyWebDavHandler;
 import org.exoplatform.documents.webdav.plugin.impl.MoveWebDavHandler;
 import org.exoplatform.documents.webdav.service.DocumentWebDavService;
@@ -65,12 +68,15 @@ class WebDavHttpMethodPluginKeptInsideTest {
   }
 
   /**
-   * Every method but GET and HEAD is decided on the request's path, the
-   * method lower-cased as the action. Mutant: a method exempted.
+   * Every method is decided on the request's path, the method lower-cased as
+   * the action, GET and HEAD included, which download (EXO-93225). Mutant: a
+   * method exempted.
    */
   @Test
-  void everyMethodButGetAndHeadIsDecided() throws Exception {
-    for (String method : List.of("PROPFIND",
+  void everyMethodIsDecided() throws Exception {
+    for (String method : List.of("GET",
+                                 "HEAD",
+                                 "PROPFIND",
                                  "PUT",
                                  "DELETE",
                                  "MKCOL",
@@ -104,18 +110,40 @@ class WebDavHttpMethodPluginKeptInsideTest {
   }
 
   /**
-   * GET and HEAD are left to their handlers, whatever their case. Mutant: the
-   * exemption removed.
+   * GET and HEAD are decided whatever their case, as the get and head actions
+   * the storage refuses with the download code. Mutant: GET and HEAD exempted
+   * again, in either case.
    */
   @Test
-  void getAndHeadAreNotDecided() throws Exception {
+  void getAndHeadAreDecided() throws Exception {
     for (String method : List.of("GET", "HEAD", "get", "head")) {
       when(request.getMethod()).thenReturn(method);
 
       plugin.checkKeptInside(request);
     }
 
-    verify(documentWebDavService, never()).checkKeptInside(anyString(), nullable(String.class), anyString(), anyString());
+    verify(documentWebDavService, times(2)).checkKeptInside(PATH, null, "get", "john");
+    verify(documentWebDavService, times(2)).checkKeptInside(PATH, null, "head", "john");
+  }
+
+  /**
+   * A refused GET leaves the handler unrun: the refusal propagates to the
+   * dispatcher, which answers it. Mutant: the refusal swallowed.
+   */
+  @Test
+  void aRefusedGetPropagatesItsRefusal() throws Exception {
+    when(request.getMethod()).thenReturn("GET");
+    DocumentSharingRefusedException refusal =
+                                            new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                3L,
+                                                                                "doc",
+                                                                                DocumentSharingRefusedException.GET_ACTION);
+    doThrow(refusal).when(documentWebDavService).checkKeptInside(PATH, null, "get", "john");
+
+    DocumentSharingRefusedException thrown = assertThrows(DocumentSharingRefusedException.class,
+                                                          () -> plugin.checkKeptInside(request));
+
+    assertSame(refusal, thrown);
   }
 
   /**
@@ -125,7 +153,8 @@ class WebDavHttpMethodPluginKeptInsideTest {
   @Test
   void aRequestWithNoUserIsNotDecided() throws Exception {
     when(request.getRemoteUser()).thenReturn(null);
-    when(request.getMethod()).thenReturn("OPTIONS");
+    // the user is tested first: the method is not read
+    lenient().when(request.getMethod()).thenReturn("OPTIONS");
 
     plugin.checkKeptInside(request);
 

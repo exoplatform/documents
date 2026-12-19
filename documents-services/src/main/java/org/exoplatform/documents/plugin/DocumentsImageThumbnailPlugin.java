@@ -19,15 +19,24 @@ package org.exoplatform.documents.plugin;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
+import org.exoplatform.documents.exception.DocumentContentRefusedException;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.model.DocumentContentRead;
 import org.exoplatform.documents.service.DocumentFileService;
 
 import io.meeds.portal.thumbnail.model.FileContent;
 import io.meeds.portal.thumbnail.plugin.ImageThumbnailPlugin;
+import io.meeds.social.image.plugin.StoredSourceThumbnailPlugin;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
 
-public class DocumentsImageThumbnailPlugin extends ImageThumbnailPlugin {
+/**
+ * The image thumbnails of documents: its source is the document's stored file
+ * itself ({@link StoredSourceThumbnailPlugin}), so a thumbnail the resize
+ * returns unscaled is never stored as a copy of it.
+ */
+public class DocumentsImageThumbnailPlugin extends ImageThumbnailPlugin implements StoredSourceThumbnailPlugin {
 
   public static final String DOCUMENTS_IMAGE = "imageThumbnail";
 
@@ -36,10 +45,25 @@ public class DocumentsImageThumbnailPlugin extends ImageThumbnailPlugin {
     return DOCUMENTS_IMAGE;
   }
 
+  /**
+   * Reads the thumbnail's source as the browser displays it: an image of a
+   * space keeping its documents inside is read, as the thumbnail's own
+   * decision lets it be, never handed as a download.
+   *
+   * @throws DocumentContentRefusedException when the document's space refuses
+   *           the read, its setting turned on since the thumbnail's decision
+   */
   @Override
   public FileContent getImage(String fileId, String userName) throws ObjectNotFoundException {
     DocumentFileService documentFileService = CommonsUtils.getService(DocumentFileService.class);
-    return documentFileService.getDocumentContent(fileId, userName);
+    try {
+      DocumentContentRead read = documentFileService.getDocumentContent(fileId, userName, false);
+      return read == null ? null : read.content();
+    } catch (DocumentSharingRefusedException e) {
+      throw new DocumentContentRefusedException(e);
+    } catch (IllegalAccessException e) {
+      throw new ObjectNotFoundException("Document " + fileId + " is not readable by " + userName);
+    }
   }
 
   @Override

@@ -22,7 +22,8 @@ import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 /**
  * An operation on a document that the document's space refuses: a change to
- * its access, or a copy, a move or a shortcut taking it out of the space. Its
+ * its access, a copy, a move or a shortcut taking it out of the space, or a
+ * download. Its
  * message is the code naming the rule; it carries the space and the document
  * so that the entry point which received the request logs the refusal with its
  * channel.
@@ -43,6 +44,24 @@ public class DocumentSharingRefusedException extends SpaceSecurityRefusedExcepti
    * takes a document out of it is refused.
    */
   public static final String KEPT_INSIDE_COPY_MOVE_SHORTCUT = "documents.space.keptInside.copyMoveShortcut";
+
+  /**
+   * The space keeps its documents inside: its documents are read, never
+   * downloaded.
+   */
+  public static final String KEPT_INSIDE_DOWNLOAD      = "documents.space.keptInside.download";
+
+  /**
+   * A download of the document: its content asked as a file, a read of a type
+   * the browser does not display, an archive holding it.
+   */
+  public static final String DOWNLOAD_ACTION           = "download";
+
+  /** A WebDAV GET of the document, which downloads it. */
+  public static final String GET_ACTION                = "get";
+
+  /** A WebDAV HEAD of the document, which tells what a GET would download. */
+  public static final String HEAD_ACTION               = "head";
 
   /** A copy of the document, a duplicate in its own folder included. */
   public static final String COPY_ACTION               = "copy";

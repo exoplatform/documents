@@ -53,13 +53,17 @@ import org.exoplatform.commons.file.model.FileItem;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.commons.utils.HTMLSanitizer;
 import org.exoplatform.container.ExoContainerContext;
+import org.exoplatform.documents.constant.ContentReadKind;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.constant.FileListingType;
 import org.exoplatform.documents.constant.RecycleBinSortField;
 import org.exoplatform.documents.constant.UploadConflictAction;
+import org.exoplatform.documents.exception.DocumentContentRefusedException;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.documents.plugin.DocumentCategoryPlugin;
+import org.exoplatform.documents.plugin.DocumentsImageThumbnailPlugin;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.RecycleBinStorage;
@@ -259,7 +263,14 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   @Override
   @SneakyThrows
   public InputStream getFileContentAsStream(String docId, long userIdentityId) {
-    return documentFileStorage.getFileContentAsStream(docId, getAclUserIdentity(userIdentityId));
+    org.exoplatform.services.security.Identity aclIdentity = getAclUserIdentity(userIdentityId);
+    // decided for the identity the stream is then read with
+    try {
+      documentFileStorage.checkContentRead(docId, aclIdentity, ContentReadKind.DOWNLOAD);
+    } catch (DocumentSharingRefusedException e) {
+      throw refusedHandedContent(e, aclIdentity.getUserId());
+    }
+    return documentFileStorage.getFileContentAsStream(docId, aclIdentity);
   }
 
   @Override
@@ -1266,8 +1277,17 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   }
 
   @Override
+  @Deprecated(since = "7.3.0", forRemoval = true)
   public byte[] getDownloadZipBytes(int actionId, String userName) throws IOException {
     return documentFileStorage.getDownloadZipBytes(actionId,userName);
+  }
+
+  @Override
+  public Path takeDownloadArchive(int actionId,
+                                  String userName) throws ObjectNotFoundException,
+                                                   DownloadArchiveNotReadyException,
+                                                   IllegalAccessException {
+    return documentFileStorage.takeDownloadArchive(actionId, userName);
   }
   @Override
   public void cancelBulkAction(String actionId, String userName) throws ObjectNotFoundException {
@@ -1640,7 +1660,37 @@ public class DocumentFileServiceImpl implements DocumentFileService {
 
   @Override
   public FileContent getDocumentContent(String documentId, String aclIdentity) throws ObjectNotFoundException {
+    // a content handed to a caller is a download, decided for the user the read is then made for
+    try {
+      documentFileStorage.checkContentRead(documentId, aclIdentity, ContentReadKind.DOWNLOAD);
+    } catch (DocumentSharingRefusedException e) {
+      throw refusedHandedContent(e, aclIdentity);
+    }
     return documentFileStorage.getDocumentContent(documentId, aclIdentity);
+  }
+
+  /**
+   * Logs the refusal of a content handed to a caller that may do anything with
+   * it, a download, on the MCP channel: every caller of these reads is an MCP
+   * tool, the e-mail drafts'.
+   *
+   * @return the refusal to throw, carried unchecked
+   */
+  private static DocumentContentRefusedException refusedHandedContent(DocumentSharingRefusedException refusal, String username) {
+    refusal.audit(username, DocumentSharingRefusedException.MCP_CHANNEL);
+    return new DocumentContentRefusedException(refusal);
+  }
+
+  @Override
+  public DocumentContentRead getDocumentContent(String documentId,
+                                                String aclIdentity,
+                                                boolean download) throws ObjectNotFoundException, IllegalAccessException {
+    // decided before the content is opened: a refused read opens nothing
+    boolean keptInsideSpace = documentFileStorage.checkContentRead(documentId,
+                                                                   aclIdentity,
+                                                                   download ? ContentReadKind.DOWNLOAD : ContentReadKind.DISPLAY);
+    FileContent content = documentFileStorage.getDocumentContent(documentId, aclIdentity);
+    return content == null ? null : new DocumentContentRead(content, keptInsideSpace);
   }
 
   @Override
@@ -1651,6 +1701,11 @@ public class DocumentFileServiceImpl implements DocumentFileService {
                                               int height) throws Exception {
     if (!canAccess(documentId, getViewerAclIdentity(userName))) {
       throw new IllegalAccessException("User " + userName + " can't access document " + documentId);
+    }
+    if (DocumentsImageThumbnailPlugin.DOCUMENTS_IMAGE.equals(fileType)) {
+      // decided before any thumbnail, stored or not, is read: under "Keep
+      // documents inside the space" an image thumbnail serves an image only
+      documentFileStorage.checkContentRead(documentId, userName, ContentReadKind.IMAGE);
     }
     FileItem image = readPreview(fileType, documentId, userName);
     if (image != null) {

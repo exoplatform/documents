@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -47,6 +48,7 @@ import javax.jcr.RepositoryException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.access.annotation.Secured;
@@ -60,6 +62,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.RecycleBinSortField;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.RecycleBinDrive;
 import org.exoplatform.documents.model.RecycleBinFilter;
 import org.exoplatform.documents.model.RecycleBinItem;
@@ -70,6 +73,7 @@ import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
 import io.meeds.portal.thumbnail.model.FileContent;
+import io.meeds.social.space.security.SpaceSecurityAudit;
 
 /**
  * The entries of the Recycle Bin, as the dispatcher serves them: which bin and
@@ -307,6 +311,28 @@ class RecycleBinRestTest {
     assertEquals("", forbidden.getContentAsString());
     assertNotCached(forbidden);
     assertEquals(404, call(get("/recycle-bin/items/" + ITEM_ID + "/content")).getStatus());
+  }
+
+  @Test
+  void aContentTheSpaceKeepsInsideIsRefusedWithItsCodeAndAudited() throws Exception {
+    when(service.getItemContent(ITEM_ID, "john")).thenThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                                 7L,
+                                                                                                 "document-id",
+                                                                                                 DocumentSharingRefusedException.DOWNLOAD_ACTION));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      MockHttpServletResponse refused = call(get("/recycle-bin/items/" + ITEM_ID + "/content"));
+
+      assertEquals(403, refused.getStatus());
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, refused.getContentAsString());
+      assertNotCached(refused);
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "document-id",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          "john",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+      audit.verifyNoMoreInteractions();
+    }
   }
 
   @Test

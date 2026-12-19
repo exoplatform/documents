@@ -28,9 +28,11 @@ import javax.jcr.Session;
 
 import org.exoplatform.commons.ObjectAlreadyExistsException;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.constant.ContentReadKind;
 import org.exoplatform.documents.constant.TranscriptionStatus;
 import org.exoplatform.documents.constant.UploadConflictAction;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.space.model.Space;
@@ -539,15 +541,29 @@ public interface DocumentFileStorage {
 
   /**
    * Starts the download of a list of documents, leaving out those the user
-   * can't download.
+   * can't download. A document the user reads in a space that keeps its
+   * documents inside, a shortcut decided as its target, refuses the whole
+   * download before it starts, and so does a selected folder holding the
+   * spaces' drives (the spaces root or a folder above it) when a drive the
+   * user reads there is such a space's; each space's setting is read once. The
+   * download's walk then refuses the same way the shortcut targets it follows
+   * and the spaces' drives, deleted or quarantined items and versions it
+   * enters, ending the download refused, with no archive.
    *
    * @throws ObjectNotFoundException when none of the documents is one the user
    *           can download, the download is then not started
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD} when
+   *           a document's space refuses the download, its setting failing
+   *           closed
+   * @throws IllegalStateException when the repository, or the space of a
+   *           selected document, cannot be read: the download is then not
+   *           started
    */
   void downloadDocuments(int actionId,
                          List<AbstractNode> documents,
                          Identity identity,
-                         long authenticatedUserId) throws ObjectNotFoundException;
+                         long authenticatedUserId) throws ObjectNotFoundException, DocumentSharingRefusedException;
 
   /**
    * Shares a document with given user or space
@@ -599,6 +615,54 @@ public interface DocumentFileStorage {
    *           fails closed
    */
   Space getDocumentSpace(String documentId);
+
+  /**
+   * Decides a user's read of a document's content on the committed settings of
+   * its space, read once, before any content is opened. When the space keeps
+   * its documents inside, the read is refused unless its kind serves the
+   * document's stored media type: a {@link ContentReadKind#DOWNLOAD} never,
+   * {@link ContentReadKind#DISPLAY} an image, a video or an audio,
+   * {@link ContentReadKind#IMAGE} an image. A shortcut is decided as its
+   * target. Nobody is exempt; a document the user does not read is not
+   * decided, and its read answers as it does today.
+   *
+   * @param documentId the document's identifier
+   * @param aclIdentity the user's name
+   * @param readKind how the content is asked for
+   * @return whether the document's space keeps its documents inside, for a
+   *         read it lets through
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD} and
+   *           {@link DocumentSharingRefusedException#DOWNLOAD_ACTION}, naming
+   *           the space and the document decided, when the space refuses the
+   *           read; a space whose setting cannot be read refuses
+   * @throws IllegalStateException when the document, its shortcut's target,
+   *           whether it is in the trash, or its space cannot be read: the
+   *           caller fails closed
+   */
+  boolean checkContentRead(String documentId,
+                           String aclIdentity,
+                           ContentReadKind readKind) throws DocumentSharingRefusedException;
+
+  /**
+   * Decides a user's read of a document's content as
+   * {@link #checkContentRead(String, String, ContentReadKind)} does, for the
+   * identity the read itself is then made with, so that the administrators'
+   * reading of the trash is the same in the decision and in the read.
+   *
+   * @param documentId the document's identifier
+   * @param identity the identity the content is then read with
+   * @param readKind how the content is asked for
+   * @return whether the document's space keeps its documents inside, for a
+   *         read it lets through
+   * @throws DocumentSharingRefusedException as
+   *           {@link #checkContentRead(String, String, ContentReadKind)}
+   * @throws IllegalStateException as
+   *           {@link #checkContentRead(String, String, ContentReadKind)}
+   */
+  boolean checkContentRead(String documentId,
+                           Identity identity,
+                           ContentReadKind readKind) throws DocumentSharingRefusedException;
 
   /**
    * Reads, through a system session, what a change of a space document's
@@ -1109,8 +1173,54 @@ public interface DocumentFileStorage {
    *
    * @param actionId action id
    * @param userName current user name
+   * @return the archive's bytes, empty when there is none to serve, the
+   *         download refused included
+   * @deprecated use {@link #takeDownloadArchive(int, String)}, which hands the
+   *             archive's file, read as a stream, instead of a whole array, and
+   *             tells a download not ended and a refused one apart; since
+   *             7.3.0, for removal
    */
+  @Deprecated(since = "7.3.0", forRemoval = true)
   byte[] getDownloadZipBytes(int actionId, String userName) throws IOException;
+
+  /**
+   * Hands the archive of a bulk download to its caller, once. Only a download
+   * of the user is found, and only once its thread has ended. A download that
+   * ended refused is refused, and so is one that read a document of a space
+   * keeping its documents inside now: the space of each node it recorded,
+   * the selection at its start (a folder holding the spaces' drives by each of
+   * those drives) and, at its walk, the shortcut targets followed and the
+   * spaces' drives, deleted or quarantined items and versions entered, when
+   * recorded and now,
+   * each setting read once. A cancelled or refused download is
+   * forgotten, its archive deleted. A recorded node, or its space, that cannot
+   * be read fails the fetch, the archive deleted and the download forgotten. Two
+   * windows are left: the decision is the hand-over's, so a setting turned on
+   * while the caller streams the archive does not stop it; and it covers the
+   * documents recorded, each folder walked being decided by its own drive, so
+   * a document moved, between the walk and the fetch, out of a folder the
+   * download walked into a space keeping its documents inside is handed with
+   * the folder, its bytes copied while its space let them go.
+   *
+   * @param actionId the download's identifier
+   * @param userName the user who started it
+   * @return the archive's file, which the caller deletes once it is read
+   * @throws ObjectNotFoundException when the user has no download with this
+   *           identifier, it was cancelled, or its archive was already handed
+   *           over or discarded
+   * @throws DownloadArchiveNotReadyException when the download's thread has
+   *           not ended
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD} when
+   *           the download ended refused, or when the space of a node it
+   *           recorded keeps its documents inside, or was deleted since
+   * @throws IllegalStateException when a node it recorded, or its space,
+   *           cannot be read: the fetch fails closed
+   */
+  Path takeDownloadArchive(int actionId,
+                           String userName) throws ObjectNotFoundException,
+                                            DownloadArchiveNotReadyException,
+                                            DocumentSharingRefusedException;
 
   /**
    * Cancel any bulk action by action ID

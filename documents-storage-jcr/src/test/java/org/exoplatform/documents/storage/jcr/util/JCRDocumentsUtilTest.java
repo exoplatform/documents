@@ -1584,6 +1584,101 @@ public class JCRDocumentsUtilTest {
   }
 
   /**
+   * A download walk has its filter decide each node it enters before it walks
+   * or copies it: the folder, each child, a shortcut; a node it refuses ends
+   * the walk before its copy. Mutant: the entered nodes not decided.
+   */
+  @Test(timeout = 30000)
+  public void createTempFilesAndFoldersDecidesEachNodeItEnters() throws Exception {
+    ExtendedSession session = mock(ExtendedSession.class);
+    ExtendedNode documents = folderNode("documentsId", "Documents", null);
+    ExtendedNode folderA = folderNode("aId", "A", documents);
+    ExtendedNode folderB = folderNode("bId", "B", folderA);
+    ExtendedNode fileA = fileNode("fId", "f.txt", folderA);
+    ExtendedNode fileB = fileNode("gId", "g.txt", folderB);
+    ExtendedNode shortcutToA = shortcutNode("linkId", "toA", folderB, folderA, session);
+    childrenOf(folderA, fileA, folderB);
+    childrenOf(folderB, fileB, shortcutToA);
+    List<String> entered = new ArrayList<>();
+    DownloadWalkFilter recording = new DownloadWalkFilter() {
+      @Override
+      public boolean test(Node target) {
+        return false;
+      }
+
+      @Override
+      public void enter(Node node) throws RepositoryException {
+        entered.add(node.getName());
+      }
+    };
+
+    Path tempFolder = Files.createTempDirectory("walk-test");
+    try {
+      JCRDocumentsUtil.createTempFilesAndFolders(folderA, "", "", tempFolder.toString(), documents, recording,
+                                                 DownloadBudget.fromConfiguration());
+      assertEquals(List.of("A", "f.txt", "B", "g.txt", "toA"), entered);
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+
+    DownloadWalkFilter refusingB = new DownloadWalkFilter() {
+      @Override
+      public boolean test(Node target) {
+        return false;
+      }
+
+      @Override
+      public void enter(Node node) throws RepositoryException {
+        if ("B".equals(node.getName())) {
+          throw new IllegalStateException("refused");
+        }
+      }
+    };
+    Path refusedFolder = Files.createTempDirectory("walk-test");
+    try {
+      assertThrows(IllegalStateException.class,
+                   () -> JCRDocumentsUtil.createTempFilesAndFolders(folderA, "", "", refusedFolder.toString(), documents,
+                                                                    refusingB, DownloadBudget.fromConfiguration()));
+      assertEquals(Set.of("A/f.txt"), filesUnder(refusedFolder));
+    } finally {
+      JCRDocumentsUtil.cleanFiles(refusedFolder.toFile());
+    }
+  }
+
+  /**
+   * A download of a document has its filter decide the document and, for a
+   * shortcut, its target, each before it is copied. Mutant: the entered nodes
+   * not decided.
+   */
+  @Test(timeout = 30000)
+  public void createFileDecidesTheDocumentAndAShortcutsTarget() throws Exception {
+    ExtendedSession session = mock(ExtendedSession.class);
+    ExtendedNode documents = folderNode("documentsId", "Documents", null);
+    ExtendedNode file = fileNode("fId", "f.txt", documents);
+    ExtendedNode shortcut = shortcutNode("linkId", "toF", documents, file, session);
+    List<String> entered = new ArrayList<>();
+    DownloadWalkFilter recording = new DownloadWalkFilter() {
+      @Override
+      public boolean test(Node target) {
+        return false;
+      }
+
+      @Override
+      public void enter(Node node) throws RepositoryException {
+        entered.add(node.getName());
+      }
+    };
+
+    Path tempFolder = Files.createTempDirectory("walk-test");
+    try {
+      JCRDocumentsUtil.createFile(shortcut, "", "", tempFolder.toString(), documents, recording, DownloadBudget.fromConfiguration());
+      assertEquals(List.of("toF", "f.txt"), entered);
+    } finally {
+      JCRDocumentsUtil.cleanFiles(tempFolder.toFile());
+    }
+  }
+
+  /**
    * The walked folder is not copied a second time inside its own copy.
    */
   @Test(timeout = 30000)

@@ -19,19 +19,25 @@ package org.exoplatform.documents.storage.jcr;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -45,10 +51,19 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.function.Executable;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.constant.ContentReadKind;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.model.ActionData;
+import org.exoplatform.documents.model.ActionStatus;
+import org.exoplatform.documents.model.ActionType;
+import org.exoplatform.documents.model.FileNode;
+import org.exoplatform.documents.storage.jcr.bulkactions.ActionThread;
+import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
+import org.exoplatform.documents.storage.jcr.bulkactions.DownloadSpaceCheck;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.services.cms.BasePath;
 import org.exoplatform.services.cms.documents.TrashService;
@@ -159,7 +174,13 @@ class JCRDocumentFileStorageKeptInsideRepositoryTest {
 
   private SpaceSecuritySettings         alphaSettings;
 
+  private DocumentSpaceGuard            guard;
+
   private JCRDocumentFileStorage        storage;
+
+  private BulkStorageActionService      bulkStorageActionService;
+
+  private SpaceService                  spaceService;
 
   private String                        root;
 
@@ -267,9 +288,12 @@ class JCRDocumentFileStorageKeptInsideRepositoryTest {
 
     Space alpha = space("1", "/spaces/alpha");
     Space beta = space("2", "/spaces/beta");
-    SpaceService spaceService = mock(SpaceService.class);
+    spaceService = mock(SpaceService.class);
     when(spaceService.getSpaceByGroupId("/spaces/alpha")).thenReturn(alpha);
     when(spaceService.getSpaceByGroupId("/spaces/beta")).thenReturn(beta);
+    when(spaceService.getSpaceById(ALPHA_ID)).thenReturn(alpha);
+    when(spaceService.getSpaceById(BETA_ID)).thenReturn(beta);
+    bulkStorageActionService = mock(BulkStorageActionService.class);
     spaceSecurityService = mock(SpaceSecurityService.class);
     alphaSettings = mock(SpaceSecuritySettings.class);
     SpaceSecuritySettings betaSettings = mock(SpaceSecuritySettings.class);
@@ -291,12 +315,12 @@ class JCRDocumentFileStorageKeptInsideRepositoryTest {
       String targetId = ((Node) invocation.getArgument(0)).getProperty("exo:uuid").getString();
       return ((ExtendedSession) session).getNodeByIdentifier(targetId);
     });
-    DocumentSpaceGuard guard = new DocumentSpaceGuard(spaceService,
-                                                      spaceSecurityService,
-                                                      nodeHierarchyCreator,
-                                                      linkManager,
-                                                      mock(TrashService.class),
-                                                      repositoryService);
+    guard = new DocumentSpaceGuard(spaceService,
+                                   spaceSecurityService,
+                                   nodeHierarchyCreator,
+                                   linkManager,
+                                   mock(TrashService.class),
+                                   repositoryService);
     storage = new JCRDocumentFileStorage(nodeHierarchyCreator,
                                          repositoryService,
                                          null,
@@ -306,7 +330,7 @@ class JCRDocumentFileStorageKeptInsideRepositoryTest {
                                          null,
                                          identityRegistry,
                                          null,
-                                         null,
+                                         bulkStorageActionService,
                                          null,
                                          mock(TrashStorage.class)) {
       @Override
@@ -596,6 +620,339 @@ class JCRDocumentFileStorageKeptInsideRepositoryTest {
   }
 
   /**
+   * A read of a protected space's document is decided on its stored media
+   * type (D-18): the browser preview's display serves an image, a video and an
+   * audio file, refuses anything else; an image read serves an image only; a
+   * download refuses everything. Each refusal carries the download code, alpha
+   * and the document. Another space's document is not decided. Mutants: the
+   * type filter removed; the download read as a display; the image read as a
+   * display.
+   */
+  @Test
+  void aReadOfAProtectedDocumentServesOnlyWhatTheBrowserDisplays() throws Exception {
+    String image = addFileIn(alphaDocuments, "photo.png", "image/png");
+    String video = addFileIn(alphaDocuments, "clip.mp4", "video/mp4");
+    String audio = addFileIn(alphaDocuments, "song.mp3", "audio/mpeg");
+    String upperCaseImage = addFileIn(alphaDocuments, "scan.PNG", "IMAGE/PNG");
+
+    for (String served : List.of(image, video, audio, upperCaseImage)) {
+      assertTrue(storage.checkContentRead(served, USER.getUserId(), ContentReadKind.DISPLAY), served);
+      assertDownloadRefused(() -> storage.checkContentRead(served, USER.getUserId(), ContentReadKind.DOWNLOAD), served);
+    }
+    assertDownloadRefused(() -> storage.checkContentRead(reportId, USER.getUserId(), ContentReadKind.DISPLAY), reportId);
+    assertTrue(storage.checkContentRead(image, USER.getUserId(), ContentReadKind.IMAGE));
+    assertDownloadRefused(() -> storage.checkContentRead(video, USER.getUserId(), ContentReadKind.IMAGE), video);
+    assertDownloadRefused(() -> storage.checkContentRead(reportId, USER.getUserId(), ContentReadKind.IMAGE), reportId);
+
+    for (ContentReadKind kind : ContentReadKind.values()) {
+      assertFalse(storage.checkContentRead(memoId, USER.getUserId(), kind), kind.name());
+    }
+  }
+
+  /**
+   * A shortcut is read as its target (D-13): a shortcut in the user's own
+   * drive to alpha's text file is refused, naming the target, and one to
+   * alpha's image is served under the setting. Mutant: the shortcut decided by
+   * its own drive.
+   */
+  @Test
+  void aReadThroughAShortcutIsDecidedAsItsTarget() throws Exception {
+    assertDownloadRefused(() -> storage.checkContentRead(privateReportLinkId, USER.getUserId(), ContentReadKind.DISPLAY),
+                          reportId);
+    String image = addFileIn(alphaDocuments, "photo.png", "image/png");
+    String imageLink = addLinkIn(root + "/Users/kept-inside-user/Private", "photo-link", image);
+
+    assertTrue(storage.checkContentRead(imageLink, USER.getUserId(), ContentReadKind.DISPLAY));
+    assertDownloadRefused(() -> storage.checkContentRead(imageLink, USER.getUserId(), ContentReadKind.DOWNLOAD), image);
+  }
+
+  /**
+   * Nobody is exempt, a platform administrator included; a user who reads
+   * nothing of the document gets no decision, never the code, which would tell
+   * the document lies in a protected space; a space whose settings cannot be
+   * read refuses. Mutants: the administrator exempted; the code answered to
+   * the outsider; the unreadable setting served.
+   */
+  @Test
+  void aReadIsRefusedToAnAdministratorAndNeverToAnOutsider() throws Exception {
+    ConversationState.setCurrent(new ConversationState(ADMIN));
+    assertDownloadRefused(() -> storage.checkContentRead(reportId, ADMIN.getUserId(), ContentReadKind.DISPLAY), reportId);
+
+    ConversationState.setCurrent(new ConversationState(OUTSIDER));
+    assertFalse(storage.checkContentRead(reportId, OUTSIDER.getUserId(), ContentReadKind.DOWNLOAD));
+
+    ConversationState.setCurrent(new ConversationState(USER));
+    when(spaceSecurityService.getSettings(BETA_ID)).thenThrow(new IllegalStateException("unreadable"));
+    assertDownloadRefused(() -> storage.checkContentRead(memoId, USER.getUserId(), ContentReadKind.DOWNLOAD), memoId, BETA_ID);
+  }
+
+  /**
+   * A bulk download whose selection holds a document of alpha, or a shortcut
+   * to one, is refused before it starts: no action is executed. A selection of
+   * beta's documents starts, recording each one's space for its fetch, and
+   * hands its walk a check of its own. A selection the user reads nothing of
+   * is not found, never refused. Mutants: the selection not decided; a
+   * shortcut decided by its own drive; nothing recorded; the walk given no
+   * check.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void aBulkDownloadOfAProtectedDocumentIsRefusedBeforeItStarts() throws Exception {
+    assertDownloadRefused(() -> storage.downloadDocuments(1, List.of(fileNode(memoId), fileNode(reportId)), USER, 9L), reportId);
+    assertDownloadRefused(() -> storage.downloadDocuments(2, List.of(fileNode(privateReportLinkId)), USER, 9L), reportId);
+    verify(bulkStorageActionService, never()).executeBulkAction(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyLong());
+
+    storage.downloadDocuments(3, List.of(fileNode(memoId)), USER, 9L);
+
+    ArgumentCaptor<ActionData> action = ArgumentCaptor.forClass(ActionData.class);
+    ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
+    verify(bulkStorageActionService).executeBulkAction(any(), any(), any(), any(), any(), any(), action.capture(), any(), params.capture(), eq(9L));
+    assertEquals(Map.of(memoId, BETA_ID), action.getValue().getReadSpaces());
+    assertTrue(params.getValue().get(ActionThread.DOWNLOAD_SPACE_CHECK) instanceof DownloadSpaceCheck);
+
+    ConversationState.setCurrent(new ConversationState(OUTSIDER));
+    assertThrows(ObjectNotFoundException.class, () -> storage.downloadDocuments(4, List.of(fileNode(reportId)), OUTSIDER, 9L));
+  }
+
+  /**
+   * A platform administrator's bulk download of a protected document is
+   * refused before it starts, as anybody's (TR-N1). Mutant: the administrator
+   * exempted.
+   */
+  @Test
+  void aBulkDownloadOfAProtectedDocumentIsRefusedToAnAdministrator() throws Exception {
+    ConversationState.setCurrent(new ConversationState(ADMIN));
+
+    assertDownloadRefused(() -> storage.downloadDocuments(5, List.of(fileNode(reportId)), ADMIN, 9L), reportId);
+
+    verify(bulkStorageActionService, never()).executeBulkAction(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyLong());
+  }
+
+  /**
+   * A selection of the folder holding the spaces' drives, or of a folder above
+   * it, lies in no space's drive, and its walk would copy every drive the user
+   * reads there: it is refused before it starts while one of them keeps its
+   * documents inside, naming that space and its drive, to a platform
+   * administrator as to anybody, and starts once none does, each drive
+   * recorded with its space for the fetch. Mutants: the drives held not
+   * decided; such a folder refused whatever the spaces' settings; a folder
+   * above the spaces root not taken for one holding them.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void aBulkDownloadOfTheFolderHoldingTheSpacesDrivesIsDecidedByEachDrive() throws Exception {
+    String spacesId = idAt(root + "/Groups/spaces");
+    String groupsId = idAt(root + "/Groups");
+    String alphaDriveId = idAt(root + "/Groups/spaces/alpha");
+    String betaDriveId = idAt(root + "/Groups/spaces/beta");
+    ConversationState.setCurrent(new ConversationState(ADMIN));
+
+    assertDownloadRefused(() -> storage.downloadDocuments(6, List.of(fileNode(spacesId)), ADMIN, 9L), alphaDriveId);
+    assertDownloadRefused(() -> storage.downloadDocuments(7, List.of(fileNode(groupsId)), ADMIN, 9L), alphaDriveId);
+    verify(bulkStorageActionService, never()).executeBulkAction(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyLong());
+
+    when(spaceSecurityService.isDocumentsKeptInside(alphaSettings)).thenReturn(false);
+    storage.downloadDocuments(8, List.of(fileNode(spacesId)), ADMIN, 9L);
+
+    ArgumentCaptor<ActionData> action = ArgumentCaptor.forClass(ActionData.class);
+    verify(bulkStorageActionService).executeBulkAction(any(), any(), any(), any(), any(), any(), action.capture(), any(), any(), eq(9L));
+    assertEquals(Map.of(alphaDriveId, ALPHA_ID, betaDriveId, BETA_ID), action.getValue().getReadSpaces());
+  }
+
+  /**
+   * The check a download runs on each node its start selects and on each
+   * shortcut target its walk follows: the spaces root and every folder above
+   * it are decided by each space's drive under the spaces root, refused as
+   * alpha's drive while alpha keeps its documents inside, passing once it does
+   * not, each drive recorded; alpha's drive is refused as alpha's; beta's
+   * drive, a personal folder, and a folder whose path begins the spaces
+   * root's without holding it pass, each recorded with its space, 0 for none.
+   * Mutants: the drives held not decided; a folder above the spaces root not
+   * taken for one holding them; a path that begins the spaces root's taken for
+   * a folder above it; nothing recorded.
+   */
+  @Test
+  void aDownloadsCheckDecidesAFolderHoldingTheSpacesDrivesByEachDrive() throws Exception {
+    Map<String, Long> readSpaces = new HashMap<>();
+    DownloadSpaceCheck check = new DownloadSpaceCheck(guard, root + "/Groups/spaces", readSpaces);
+    Session system = repository.getSystemSession(WORKSPACE);
+    systemSessions.add(system);
+    Node spaces = (Node) system.getItem(root + "/Groups/spaces");
+    Node groups = (Node) system.getItem(root + "/Groups");
+    Node fixtureRoot = (Node) system.getItem(root);
+    Node spacesPrefix = ((Node) system.getItem(root + "/Groups")).addNode("spa", "nt:folder");
+    system.save();
+    String alphaDriveId = id((Node) system.getItem(root + "/Groups/spaces/alpha"));
+    String betaDriveId = id((Node) system.getItem(root + "/Groups/spaces/beta"));
+    List<Node> holding = List.of(spaces, groups, fixtureRoot, system.getRootNode());
+
+    for (Node folder : holding) {
+      DocumentSharingRefusedException refusal = check.check(folder);
+      assertNotNull(refusal, folder.getPath());
+      assertEquals(ALPHA_ID, refusal.getSpaceId(), folder.getPath());
+      assertEquals(alphaDriveId, refusal.getDocumentId(), folder.getPath());
+    }
+    DocumentSharingRefusedException alphaRefusal = check.check((Node) system.getItem(alphaDocuments));
+    assertNotNull(alphaRefusal);
+    assertEquals(ALPHA_ID, alphaRefusal.getSpaceId());
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, alphaRefusal.getMessageCode());
+    assertNull(check.check((Node) system.getItem(betaDocuments)));
+    assertNull(check.check(spacesPrefix));
+    assertNull(check.check(((ExtendedSession) system).getNodeByIdentifier(privateFolderId)));
+    assertEquals(BETA_ID, readSpaces.get(betaDocumentsId));
+    assertEquals(0L, readSpaces.get(id(spacesPrefix)));
+    assertEquals(0L, readSpaces.get(privateFolderId));
+
+    when(spaceSecurityService.isDocumentsKeptInside(alphaSettings)).thenReturn(false);
+    readSpaces.clear();
+    DownloadSpaceCheck unprotected = new DownloadSpaceCheck(guard, root + "/Groups/spaces", readSpaces);
+    for (Node folder : holding) {
+      assertNull(unprotected.check(folder), folder.getPath());
+    }
+    assertEquals(Map.of(alphaDriveId, ALPHA_ID, betaDriveId, BETA_ID), readSpaces);
+  }
+
+  /**
+   * The walk decides a node it enters only where it may lie in another space
+   * than the folder it came from: a space's drive, refused as alpha's or
+   * passing and recorded as beta's; a version, decided by the document it
+   * versions; any other folder or document is left to the decision of the
+   * folder above it, neither decided nor recorded. Mutants: a drive not
+   * decided; a version not decided; every node decided.
+   */
+  @Test
+  void aDownloadsWalkDecidesTheDrivesAndVersionsItEnters() throws Exception {
+    Map<String, Long> readSpaces = new HashMap<>();
+    DownloadSpaceCheck check = new DownloadSpaceCheck(guard, root + "/Groups/spaces", readSpaces);
+    Session system = repository.getSystemSession(WORKSPACE);
+    systemSessions.add(system);
+    Node alphaDrive = (Node) system.getItem(root + "/Groups/spaces/alpha");
+    Node betaDrive = (Node) system.getItem(root + "/Groups/spaces/beta");
+    Node report = ((ExtendedSession) system).getNodeByIdentifier(reportId);
+    report.addMixin("mix:versionable");
+    system.save();
+    Node reportVersion = report.checkin().getNode("jcr:frozenNode");
+    report.checkout();
+
+    DocumentSharingRefusedException driveRefusal = check.checkEntered(alphaDrive);
+    assertNotNull(driveRefusal);
+    assertEquals(ALPHA_ID, driveRefusal.getSpaceId());
+    assertEquals(id(alphaDrive), driveRefusal.getDocumentId());
+    DocumentSharingRefusedException versionRefusal = check.checkEntered(reportVersion);
+    assertNotNull(versionRefusal);
+    assertEquals(ALPHA_ID, versionRefusal.getSpaceId());
+    assertNull(check.checkEntered(betaDrive));
+    assertEquals(BETA_ID, readSpaces.get(id(betaDrive)));
+
+    readSpaces.clear();
+    assertNull(check.checkEntered((Node) system.getItem(alphaDocuments)));
+    assertNull(check.checkEntered(((ExtendedSession) system).getNodeByIdentifier(alphaSubId)));
+    assertNull(check.checkEntered(report));
+    assertTrue(readSpaces.isEmpty(), readSpaces.toString());
+  }
+
+  /**
+   * The fetch decides again the documents its download recorded, on settings read
+   * now: the space each one lay in when recorded, and the space it lies in now.
+   * beta's memo is served while beta lets its documents go; refused once beta
+   * keeps them inside; a document recorded outside any space that now lies in
+   * alpha is refused; one deleted since is decided by its recorded space, and
+   * a recorded space that no longer exists refuses. Each refusal names the
+   * document decided, a selected shortcut's target. A refused fetch deletes the
+   * archive and forgets the download. Mutants: no re-check; only the recorded
+   * spaces re-checked; only the current ones; the document left out of the
+   * refusal; a shortcut named by its own identifier.
+   */
+  @Test
+  void aFetchDecidesAgainEveryDocumentItsDownloadRecorded() throws Exception {
+    java.nio.file.Path served = archive();
+    ActionData memoDownload = endedDownload(10, served, Map.of(memoId, BETA_ID));
+    assertEquals(served, storage.takeDownloadArchive(10, USER.getUserId()));
+    verify(bulkStorageActionService).removeActionData(memoDownload);
+
+    when(spaceSecurityService.isDocumentsKeptInside(any())).thenReturn(true);
+    java.nio.file.Path refused = archive();
+    ActionData refusedDownload = endedDownload(11, refused, Map.of(memoId, BETA_ID));
+    assertDownloadRefused(() -> storage.takeDownloadArchive(11, USER.getUserId()), memoId, BETA_ID);
+    assertFalse(java.nio.file.Files.exists(refused), "the refused archive is deleted");
+    verify(bulkStorageActionService).removeActionData(refusedDownload);
+    when(spaceSecurityService.isDocumentsKeptInside(any())).thenReturn(false);
+    when(spaceSecurityService.isDocumentsKeptInside(alphaSettings)).thenReturn(true);
+
+    endedDownload(12, archive(), Map.of(reportId, 0L));
+    assertDownloadRefused(() -> storage.takeDownloadArchive(12, USER.getUserId()), reportId);
+
+    endedDownload(15, archive(), Map.of(privateReportLinkId, ALPHA_ID));
+    assertDownloadRefused(() -> storage.takeDownloadArchive(15, USER.getUserId()), reportId);
+
+    endedDownload(13, archive(), Map.of("gone-document", ALPHA_ID));
+    assertDownloadRefused(() -> storage.takeDownloadArchive(13, USER.getUserId()), "gone-document");
+
+    endedDownload(14, archive(), Map.of("gone-document", 99L));
+    assertDownloadRefused(() -> storage.takeDownloadArchive(14, USER.getUserId()), "gone-document", 99L);
+  }
+
+  private ActionData endedDownload(int actionId, java.nio.file.Path archive, Map<String, Long> readSpaces) {
+    ActionData actionData = new ActionData();
+    actionData.setActionId(String.valueOf(actionId));
+    actionData.setActionType(ActionType.DOWNLOAD.name());
+    actionData.setStatus(ActionStatus.DONE_SUCCESSFULLY.name());
+    actionData.setIdentity(USER);
+    actionData.setDownloadZipPath(archive.toString());
+    actionData.getReadSpaces().putAll(readSpaces);
+    actionData.setEnded(true);
+    when(bulkStorageActionService.getActionData(String.valueOf(actionId), USER.getUserId())).thenReturn(actionData);
+    return actionData;
+  }
+
+  private static java.nio.file.Path archive() throws Exception {
+    java.nio.file.Path archive = java.nio.file.Files.createTempFile("downloadzip", ".zip");
+    archive.toFile().deleteOnExit();
+    return archive;
+  }
+
+  private static FileNode fileNode(String id) {
+    FileNode node = new FileNode();
+    node.setId(id);
+    return node;
+  }
+
+  private static void assertDownloadRefused(Executable call, String documentId) {
+    assertDownloadRefused(call, documentId, ALPHA_ID);
+  }
+
+  private static void assertDownloadRefused(Executable call, String documentId, long spaceId) {
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class, call);
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD, refusal.getMessageCode());
+    assertEquals(spaceId, refusal.getSpaceId(), "the space keeping the document inside");
+    assertEquals(documentId, refusal.getDocumentId(), "the document decided, a shortcut's target");
+    assertEquals(DocumentSharingRefusedException.DOWNLOAD_ACTION, refusal.getAction());
+  }
+
+  private static String addFileIn(String folderPath, String name, String mimeType) throws Exception {
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      Node file = addFile((Node) system.getItem(folderPath), name);
+      file.getNode("jcr:content").setProperty("jcr:mimeType", mimeType);
+      system.save();
+      return id(file);
+    } finally {
+      system.logout();
+    }
+  }
+
+  private static String addLinkIn(String folderPath, String name, String targetId) throws Exception {
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      Node link = addLink((Node) system.getItem(folderPath), name, ((ExtendedSession) system).getNodeByIdentifier(targetId));
+      system.save();
+      return id(link);
+    } finally {
+      system.logout();
+    }
+  }
+
+  /**
    * Runs an operation that, past the check, sets a new file's
    * {@code exo:title}: it must fail on that property, which shows the check
    * let it through, and on nothing else.
@@ -639,6 +996,15 @@ class JCRDocumentFileStorageKeptInsideRepositoryTest {
 
   private static String id(Node node) throws Exception {
     return ((ExtendedNode) node).getIdentifier();
+  }
+
+  private static String idAt(String path) throws Exception {
+    Session system = repository.getSystemSession(WORKSPACE);
+    try {
+      return id((Node) system.getItem(path));
+    } finally {
+      system.logout();
+    }
   }
 
   private static Space space(String id, String groupId) {

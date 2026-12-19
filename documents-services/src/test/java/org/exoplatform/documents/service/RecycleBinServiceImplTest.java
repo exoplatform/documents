@@ -55,6 +55,7 @@ import org.mockito.InOrder;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.RecycleBinError;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.ActionData;
 import org.exoplatform.documents.model.RecycleBinDrive;
 import org.exoplatform.documents.model.RecycleBinFilter;
@@ -953,6 +954,18 @@ class RecycleBinServiceImplTest {
     assertEquals(RecycleBinError.ITEM_NOT_FOUND,
                  assertThrows(ObjectNotFoundException.class, () -> service.getItemContent(ITEM_ID, "john")).getMessage());
     assertThrows(RecycleBinUnavailableException.class, () -> service.getItemContent(ITEM_ID, "john"));
+  }
+
+  @Test
+  void aContentTheSpaceKeepsInsideIsRefusedAsTheStorageRefusesIt() throws Exception {
+    DocumentSharingRefusedException refusal = new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                  7L,
+                                                                                  "document-id",
+                                                                                  DocumentSharingRefusedException.DOWNLOAD_ACTION);
+    when(storage.getItem(ITEM_ID)).thenReturn(item(JOHN_ID, 5));
+    when(storage.getItemContent(ITEM_ID)).thenThrow(refusal);
+
+    assertSame(refusal, assertThrows(DocumentSharingRefusedException.class, () -> service.getItemContent(ITEM_ID, "john")));
   }
 
   /** The bulk action the service started: what it is, its items, and what it does to each. */

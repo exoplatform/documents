@@ -48,6 +48,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.RecycleBinError;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.RecycleBinDrive;
 import org.exoplatform.documents.model.RecycleBinFilter;
 import org.exoplatform.documents.model.RecycleBinItem;
@@ -57,6 +58,7 @@ import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.arrival.RestoreToOwnDrive;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -343,8 +345,17 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     }
   }
 
+  /**
+   * {@inheritDoc}
+   * <p>
+   * The item is decided by the space its deletion took it from
+   * ({@link DocumentSpaceGuard#getKeptInsideSpace}, which reads a node of the
+   * bin by where it is restored), before its content is opened, as the
+   * documents content route decides a document: under "Keep documents inside
+   * the space" only an image, a video or an audio file is served.
+   */
   @Override
-  public FileContent getItemContent(String itemId) throws RepositoryException {
+  public FileContent getItemContent(String itemId) throws RepositoryException, DocumentSharingRefusedException {
     if (itemId == null || !ITEM_ID_PATTERN.matcher(itemId).matches()) {
       return null;
     }
@@ -358,6 +369,7 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
       if (!content.hasProperty(NodeTypeConstants.JCR_DATA)) {
         return null;
       }
+      checkKeptInsideRead(node);
       return new FileContent(((ExtendedNode) node).getIdentifier(),
                              JCRDocumentsUtil.getTitle(node),
                              getString(content, NodeTypeConstants.JCR_MIME_TYPE),
@@ -483,6 +495,32 @@ public class JCRRecycleBinStorage implements RecycleBinStorage {
     } finally {
       provider.close();
     }
+  }
+
+  /**
+   * Refuses the read of a deleted document whose space keeps its documents
+   * inside, but for an image, a video or an audio file, which the bin's
+   * preview displays. Nobody is exempt: the caller checked who holds the bin.
+   *
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD},
+   *           naming the space and the document
+   * @throws RepositoryException when the item's space cannot be read: the
+   *           read fails closed
+   */
+  private void checkKeptInsideRead(Node node) throws RepositoryException, DocumentSharingRefusedException {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Space space = guard.getKeptInsideSpace(node, new HashMap<>());
+    if (space != null && !DocumentSpaceGuard.isStoredAs(node, DocumentSpaceGuard.MEDIA_TYPES)) {
+      throw new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                space.getSpaceId(),
+                                                guard.getDocumentIdentifier(node),
+                                                DocumentSharingRefusedException.DOWNLOAD_ACTION);
+    }
+  }
+
+  DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
   }
 
   SessionProvider createSystemProvider() {

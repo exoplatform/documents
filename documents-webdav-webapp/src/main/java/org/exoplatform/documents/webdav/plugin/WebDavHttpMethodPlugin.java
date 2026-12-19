@@ -76,12 +76,6 @@ public abstract class WebDavHttpMethodPlugin {
 
   public static final String      IF_MODIFIED_SINCE_PATTERN      = "EEE, dd MMM yyyy HH:mm:ss z";
 
-  /**
-   * The methods {@link #checkKeptInside} leaves to their handler: what GET and
-   * HEAD may serve from a space keeping its documents inside is their own rule.
-   */
-  public static final Set<String> KEPT_INSIDE_UNCHECKED_METHODS  = Set.of("GET", "HEAD");
-
   public static final String      DEFAULT_XML_ENCODING           = StandardCharsets.UTF_8.name();
 
   protected static final Log      LOG                            = ExoLogger.getLogger(WebDavHttpMethodPlugin.class);
@@ -108,9 +102,9 @@ public abstract class WebDavHttpMethodPlugin {
 
   /**
    * Refuses, before the handler runs, a request on a path of a space that
-   * keeps its documents inside, every method but GET and HEAD
-   * ({@link #KEPT_INSIDE_UNCHECKED_METHODS}): the paths are read as the
-   * handler reads them, a COPY's or a MOVE's Destination included
+   * keeps its documents inside, every method, GET and HEAD included, which
+   * would download its documents: the paths are read as the handler reads
+   * them, a COPY's or a MOVE's Destination included
    * ({@link #getKeptInsideDestinationPath}), and decided by
    * {@link DocumentWebDavService#checkKeptInside}. A request with no user is
    * not decided: nothing is read in its name.
@@ -121,13 +115,12 @@ public abstract class WebDavHttpMethodPlugin {
    */
   public void checkKeptInside(HttpServletRequest httpRequest) throws DocumentSharingRefusedException, WebDavException {
     String username = httpRequest.getRemoteUser();
-    String requestMethod = StringUtils.upperCase(httpRequest.getMethod(), Locale.ROOT);
-    if (StringUtils.isBlank(username) || KEPT_INSIDE_UNCHECKED_METHODS.contains(requestMethod)) {
+    if (StringUtils.isBlank(username)) {
       return;
     }
     documentWebDavService.checkKeptInside(getResourcePath(httpRequest),
                                           getKeptInsideDestinationPath(httpRequest),
-                                          StringUtils.lowerCase(requestMethod, Locale.ROOT),
+                                          StringUtils.lowerCase(httpRequest.getMethod(), Locale.ROOT),
                                           username);
   }
 

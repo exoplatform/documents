@@ -26,15 +26,21 @@ import java.util.*;
 
 import io.meeds.analytics.api.service.AnalyticsService;
 import io.meeds.portal.thumbnail.model.FileContent;
+import org.exoplatform.documents.exception.DocumentContentRefusedException;
+import io.meeds.social.space.security.SpaceSecurityAudit;
+import org.mockito.MockedStatic;
 import io.meeds.social.space.security.model.SpaceSecuritySettings;
 import io.meeds.social.space.security.service.SpaceSecurityService;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.InOrder;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.exception.DownloadEndedRefusedException;
 import org.exoplatform.commons.file.model.FileInfo;
 import org.exoplatform.commons.file.model.FileItem;
+import org.exoplatform.documents.constant.ContentReadKind;
 import org.exoplatform.documents.constant.FileListingType;
 import org.exoplatform.documents.listener.AttachmentsActivityCacheUpdater;
 import org.exoplatform.documents.model.*;
@@ -1021,6 +1027,168 @@ public class DocumentFileServiceTest {
     when(imageThumbnailService.getOrCreateThumbnail("imageThumbnail", "docId", "user", 250, 250)).thenReturn(fileItem);
     FileContent thumbnail = documentFileService.getImageThumbnailContent("imageThumbnail", "docId", "user", 250, 250);
     assertEquals("image.png", thumbnail.getName());
+  }
+
+  /**
+   * Under "Keep documents inside the space" an image thumbnail serves an image
+   * only: the space's decision on the document (ContentReadKind.IMAGE) runs
+   * after the access check and before any thumbnail is read, stored or not,
+   * and only for the imageThumbnail type. Mutants: the check removed; run
+   * after the thumbnail read; run for every type.
+   */
+  @Test
+  public void testGetImageThumbnailContentIsDecidedByItsSpaceBeforeAnyThumbnailIsRead() throws Exception {
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("user");
+    when(identityRegistry.getIdentity("user")).thenReturn(aclIdentity);
+    when(documentFileStorage.canAccess("docx", aclIdentity)).thenReturn(true);
+    DocumentSharingRefusedException refusal = new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                  7L,
+                                                                                  "docx",
+                                                                                  DocumentSharingRefusedException.DOWNLOAD_ACTION);
+    when(documentFileStorage.checkContentRead("docx", "user", ContentReadKind.IMAGE)).thenThrow(refusal);
+
+    assertSame(refusal,
+               assertThrows(DocumentSharingRefusedException.class,
+                            () -> documentFileService.getImageThumbnailContent("imageThumbnail", "docx", "user", 0, 0)));
+    verify(imageThumbnailService, never()).getOrCreateThumbnail(anyString(), anyString(), anyString(), anyInt(), anyInt());
+    verify(imageThumbnailService, never()).getThumbnail(anyString(), anyInt(), anyInt());
+
+    when(documentFileStorage.canAccess("docId", aclIdentity)).thenReturn(true);
+    FileItem fileItem = mock(FileItem.class);
+    FileInfo fileInfo = new FileInfo(3L, "image.png", "image/png", "documents", 10, new Date(), "user", null, false);
+    when(fileItem.getFileInfo()).thenReturn(fileInfo);
+    when(imageThumbnailService.getOrCreateThumbnail(anyString(), eq("docId"), eq("user"), eq(250), eq(250))).thenReturn(fileItem);
+    assertNotNull(documentFileService.getImageThumbnailContent("imageThumbnail", "docId", "user", 0, 0));
+    InOrder inOrder = inOrder(documentFileStorage, imageThumbnailService);
+    inOrder.verify(documentFileStorage).canAccess("docId", aclIdentity);
+    inOrder.verify(documentFileStorage).checkContentRead("docId", "user", ContentReadKind.IMAGE);
+    inOrder.verify(imageThumbnailService).getOrCreateThumbnail("imageThumbnail", "docId", "user", 250, 250);
+
+    // an office or a video thumbnail is a derived image, read under the setting
+    assertNotNull(documentFileService.getImageThumbnailContent("officeThumbnail", "docId", "user", 0, 0));
+    assertNotNull(documentFileService.getImageThumbnailContent("videoThumbnail", "docId", "user", 0, 0));
+    verify(documentFileStorage, times(1)).checkContentRead(eq("docId"), anyString(), any());
+  }
+
+  /**
+   * The documents REST's read of a content is decided by its space before the
+   * content is opened: a refused read opens nothing; a read it lets through is
+   * answered with whether the space keeps its documents inside; download=true
+   * is decided as a download, the plain form as a display. Mutants: the kind
+   * swapped; the content opened before the decision; the flag dropped.
+   */
+  @Test
+  public void testGetDocumentContentIsDecidedByItsSpaceBeforeItIsOpened() throws Exception {
+    DocumentSharingRefusedException refusal = new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                  7L,
+                                                                                  "docx",
+                                                                                  DocumentSharingRefusedException.DOWNLOAD_ACTION);
+    when(documentFileStorage.checkContentRead("docx", "user", ContentReadKind.DISPLAY)).thenThrow(refusal);
+    assertSame(refusal,
+               assertThrows(DocumentSharingRefusedException.class,
+                            () -> documentFileService.getDocumentContent("docx", "user", false)));
+    verify(documentFileStorage, never()).getDocumentContent(anyString(), anyString());
+
+    FileContent image = new FileContent("image", "photo.png", "image/png", null, new Date());
+    when(documentFileStorage.checkContentRead("image", "user", ContentReadKind.DISPLAY)).thenReturn(true);
+    when(documentFileStorage.getDocumentContent("image", "user")).thenReturn(image);
+    DocumentContentRead read = documentFileService.getDocumentContent("image", "user", false);
+    assertSame(image, read.content());
+    assertTrue(read.keptInsideSpace());
+
+    when(documentFileStorage.checkContentRead("image", "user", ContentReadKind.DOWNLOAD)).thenThrow(refusal);
+    assertThrows(DocumentSharingRefusedException.class, () -> documentFileService.getDocumentContent("image", "user", true));
+    verify(documentFileStorage, times(1)).getDocumentContent("image", "user");
+
+    FileContent free = new FileContent("free", "plan.docx", "application/msword", null, new Date());
+    when(documentFileStorage.getDocumentContent("free", "user")).thenReturn(free);
+    read = documentFileService.getDocumentContent("free", "user", true);
+    assertSame(free, read.content());
+    assertFalse(read.keptInsideSpace());
+    verify(documentFileStorage).checkContentRead("free", "user", ContentReadKind.DOWNLOAD);
+
+    assertNull(documentFileService.getDocumentContent("missing", "user", false));
+  }
+
+  /**
+   * A content the two-argument read hands to a caller is a download: refused
+   * for a document of a space keeping its documents inside whatever its type,
+   * before the content is opened, the refusal logged on the MCP channel and
+   * carried unchecked; a document its space lets go is read. Mutants: the
+   * decision removed; decided as a display; the refusal not logged.
+   */
+  @Test
+  public void testGetDocumentContentHandedToACallerIsDecidedAsADownload() throws Exception {
+    DocumentSharingRefusedException refusal = new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                  7L,
+                                                                                  "image",
+                                                                                  DocumentSharingRefusedException.DOWNLOAD_ACTION);
+    when(documentFileStorage.checkContentRead("image", "user", ContentReadKind.DOWNLOAD)).thenThrow(refusal);
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      DocumentContentRefusedException refused = assertThrows(DocumentContentRefusedException.class,
+                                                             () -> documentFileService.getDocumentContent("image", "user"));
+      assertSame(refusal, refused.getRefusal());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "image",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          "user",
+                                                          DocumentSharingRefusedException.MCP_CHANNEL));
+    }
+    verify(documentFileStorage, never()).getDocumentContent(anyString(), anyString());
+
+    FileContent free = new FileContent("free", "plan.docx", "application/msword", null, new Date());
+    when(documentFileStorage.getDocumentContent("free", "user")).thenReturn(free);
+    assertSame(free, documentFileService.getDocumentContent("free", "user"));
+    verify(documentFileStorage).checkContentRead("free", "user", ContentReadKind.DOWNLOAD);
+  }
+
+  /**
+   * The stream another addon reads a document's bytes through is a download
+   * too: refused for a document of a space keeping its documents inside,
+   * before the stream is opened, and decided for the very identity the stream
+   * is then read with, the one built for a user the registry does not hold
+   * included, so that an administrator's reading of the trash is the same in
+   * both. Mutants: the stream handed undecided; decided for another identity.
+   */
+  @Test
+  public void testGetFileContentAsStreamIsDecidedAsADownload() throws Exception {
+    org.exoplatform.services.security.Identity registered = identityRegistry.getIdentity(userName);
+    DocumentSharingRefusedException refusal = new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_DOWNLOAD,
+                                                                                  7L,
+                                                                                  "protected",
+                                                                                  DocumentSharingRefusedException.DOWNLOAD_ACTION);
+    when(documentFileStorage.checkContentRead("protected", registered, ContentReadKind.DOWNLOAD)).thenThrow(refusal);
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      assertSame(refusal,
+                 assertThrows(DocumentContentRefusedException.class,
+                              () -> documentFileService.getFileContentAsStream("protected", currentOwnerId)).getRefusal());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "protected",
+                                                          DocumentSharingRefusedException.DOWNLOAD_ACTION,
+                                                          userName,
+                                                          DocumentSharingRefusedException.MCP_CHANNEL));
+    }
+    verify(documentFileStorage, never()).getFileContentAsStream(eq("protected"), any());
+
+    // a user the registry does not hold: the identity built for the read is the one decided
+    org.exoplatform.services.security.Identity built = new org.exoplatform.services.security.Identity(userName);
+    when(identityRegistry.getIdentity(userName)).thenReturn(null);
+    when(authenticator.createIdentity(userName)).thenReturn(built);
+    java.io.InputStream stream = new java.io.ByteArrayInputStream(new byte[0]);
+    when(documentFileStorage.getFileContentAsStream("free", built)).thenReturn(stream);
+    assertSame(stream, documentFileService.getFileContentAsStream("free", currentOwnerId));
+    verify(documentFileStorage).checkContentRead("free", built, ContentReadKind.DOWNLOAD);
+  }
+
+  /** The archive of a download is handed by the storage, whose refusals reach the caller. */
+  @Test
+  public void testTakeDownloadArchiveIsTheStorages() throws Exception {
+    java.nio.file.Path archive = java.nio.file.Path.of("downloadzip1.zip");
+    when(documentFileStorage.takeDownloadArchive(5, "user")).thenReturn(archive);
+    assertSame(archive, documentFileService.takeDownloadArchive(5, "user"));
+
+    when(documentFileStorage.takeDownloadArchive(6, "user")).thenThrow(new DownloadEndedRefusedException());
+    assertThrows(DownloadEndedRefusedException.class, () -> documentFileService.takeDownloadArchive(6, "user"));
   }
 
   @Test

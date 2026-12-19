@@ -445,7 +445,9 @@ public interface DocumentWebDavService {
    * Refuses a request on a path of a space that keeps its documents inside
    * ("Keep documents inside the space"), every method: a path whose node lies
    * in that space's drive, a path not written yet decided by its nearest
-   * existing folder. A COPY or a MOVE is refused as well when the folder its
+   * existing folder. A GET or a HEAD, which downloads, is refused as well when
+   * the document it names is such a space's, a shortcut decided as its target.
+   * A COPY or a MOVE is refused as well when the folder its
    * Destination lands in lies in such a space, and when the document it copies
    * or moves is such a space's, a shortcut decided as its target, save a MOVE
    * that keeps that shortcut in the user's own personal drive. Only what the
@@ -460,7 +462,10 @@ public interface DocumentWebDavService {
    * @param username the user making the request
    * @throws DocumentSharingRefusedException when the path or the destination
    *           lies in a space keeping its documents inside, carrying
-   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT},
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD} for a
+   *           GET or a HEAD,
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_COPY_MOVE_SHORTCUT}
+   *           for every other method,
    *           the space, the document the path names, a shortcut's target's
    *           when the target or the Destination decided, null for a path not
    *           written yet, and the action
