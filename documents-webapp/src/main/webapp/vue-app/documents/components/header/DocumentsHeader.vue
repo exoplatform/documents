@@ -41,7 +41,7 @@
             :selected-documents="selectedDocuments" />
         </template>
         <template #right>
-          <div v-if="!filterDispalyed" class="d-flex ms-auto">
+          <div v-if="!filterDispalyed" class="d-flex align-center ms-auto">
             <v-btn
               v-if="$root.canEdit"
               id="documentSettingsButton"
@@ -65,7 +65,7 @@
               tooltip
               small />
           </div>
-          <div v-if="!$root.isMobile" class="d-flex">
+          <div v-if="!$root.isMobile" class="d-flex align-center">
             <v-menu v-model="menu" offset-y>
               <template #activator="{ on, attrs }">
                 <v-btn
