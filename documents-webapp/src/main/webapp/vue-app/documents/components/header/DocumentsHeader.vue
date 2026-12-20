@@ -42,26 +42,16 @@
         </template>
         <template #right>
           <div v-if="!filterDispalyed" class="d-flex ms-auto">
-            <v-tooltip
+            <v-btn
               v-if="$root.canEdit"
-              max-width="300"
-              bottom>
-              <template #activator="{ on }">
-                <v-btn
-                  id="documentSettingsButton"
-                  :aria-label="$t('documents.settings.button.tooltip')"
-                  class="hover-reveal"
-                  small
-                  icon
-                  v-on="on"
-                  @click="$root.$emit('open-document-settings')">
-                  <v-icon size="20">fa-cog</v-icon>
-                </v-btn>
-              </template>
-              <span>
-                {{ $t('documents.settings.button.tooltip') }}
-              </span>
-            </v-tooltip>
+              id="documentSettingsButton"
+              :aria-label="$t('documents.settings.button.tooltip')"
+              :title="$t('documents.settings.button.tooltip')"
+              class="hover-reveal"
+              icon
+              @click="$root.$emit('open-document-settings')">
+              <v-icon size="20">fa-cog</v-icon>
+            </v-btn>
             <extension-registry-components
               :params="params"
               name="DocumentsHeader"
@@ -75,7 +65,7 @@
               tooltip
               small />
           </div>
-          <div v-if="!$root.isMobile" class="d-flex ms-5">
+          <div v-if="!$root.isMobile" class="d-flex">
             <v-menu v-model="menu" offset-y>
               <template #activator="{ on, attrs }">
                 <v-btn
