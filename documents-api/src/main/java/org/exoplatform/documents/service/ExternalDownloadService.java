@@ -87,7 +87,10 @@ public interface ExternalDownloadService {
    * @throws IOException when the zip cannot be built or read
    * @throws org.exoplatform.documents.model.DownloadTooLargeException when the
    *           download passes the limits of the platform
+   * @deprecated use {@link #openDocumentDownload(String, String)}, which
+   *             decides the link before it builds a folder's zip
    */
+  @Deprecated(forRemoval = true, since = "7.3.0")
   InputStream downloadZippedFolder(String folderId) throws IOException, ObjectNotFoundException;
 
   /**

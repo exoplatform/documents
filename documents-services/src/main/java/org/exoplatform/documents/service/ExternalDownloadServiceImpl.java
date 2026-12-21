@@ -115,6 +115,7 @@ public class ExternalDownloadServiceImpl implements ExternalDownloadService {
    * {@inheritDoc}
    */
   @Override
+  @Deprecated(forRemoval = true, since = "7.3.0")
   public InputStream downloadZippedFolder(String folderId) throws IOException, ObjectNotFoundException {
     return deletingStream(buildZip(folderId));
   }
