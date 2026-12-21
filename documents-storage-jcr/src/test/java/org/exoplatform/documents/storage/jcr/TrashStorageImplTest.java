@@ -66,6 +66,8 @@ import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
+import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
@@ -111,6 +113,8 @@ public class TrashStorageImplTest {
 
   private TrashStorageImpl trashStorage;
 
+  private TrashService trashService;
+
 
   @Before
   public void setUp() throws PortletInvokerException {
@@ -122,7 +126,8 @@ public class TrashStorageImplTest {
     repositoryEntry = mock(RepositoryEntry.class);
     sessionProvider = mock(SessionProvider.class);
     session = mock(ExtendedSession.class);
-    trashStorage = new TrashStorageImpl(repositoryService, sessionProviderService, listenerService, mock(org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator.class), identityManager, mock(org.exoplatform.social.core.space.spi.SpaceService.class), mock(org.exoplatform.services.cms.documents.TrashService.class), getParams());
+    trashService = mock(TrashService.class);
+    trashStorage = new TrashStorageImpl(repositoryService, sessionProviderService, listenerService, mock(org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator.class), identityManager, mock(org.exoplatform.social.core.space.spi.SpaceService.class), trashService, getParams());
   }
   @Test
   public void testMoveToTrashDeniedOutsideOwnPrivateSpace() throws Exception {
@@ -209,6 +214,83 @@ public class TrashStorageImplTest {
 
     verify(sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository), times(3)).save();
     verify(sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getWorkspace(), times(1)).move(anyString(), anyString());
+  }
+
+  /**
+   * A node cloned back to another workspace than the trash's may have another
+   * id there: the access it kept is given back to the clone, read after the
+   * clone (481664). Mutant: the id read before the clone (the trashed id).
+   */
+  @Test
+  public void testACloneBackToAnotherWorkspaceGivesTheKeptAccessToTheClone() throws Exception {
+    String username = "testuser";
+    String currentRepository = "Collaboration";
+    String path = "/document/name123";
+    long currentOwnerId = 2;
+    Identity currentIdentity = new Identity(OrganizationIdentityProvider.NAME, username);
+    currentIdentity.setId(String.valueOf(currentOwnerId));
+    Profile currentProfile = new Profile();
+    currentProfile.setProperty(Profile.FULL_NAME, username);
+    currentIdentity.setProfile(currentProfile);
+
+    Node node = Mockito.mock(NodeImpl.class);
+    Workspace workspace = Mockito.mock(WorkspaceImpl.class);
+    NodeIterator nodeIterator = Mockito.mock(NodeIterator.class);
+    Session session1 = Mockito.mock(SessionImpl.class);
+    NodeType nodeType = Mockito.mock(NodeType.class);
+
+    lenient().when(identityManager.getIdentity(eq(String.valueOf(currentOwnerId)))).thenReturn(currentIdentity);
+    lenient().when(sessionProviderService.getSystemSessionProvider(any())).thenReturn(sessionProvider);
+    lenient().when(sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository)).thenReturn(session);
+    lenient().when(sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getWorkspace()).thenReturn(workspace);
+    lenient().when((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).thenReturn(node);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getNodes(anyString())).thenReturn(nodeIterator);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getSession()).thenReturn(session1);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getSession().getItem(anyString())).thenReturn(node);
+    Property property = Mockito.mock(Property.class);
+    Property pathProperty = Mockito.mock(Property.class);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getProperty(NodeTypeConstants.RESTORE_WORKSPACE)).thenReturn(property);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getProperty(NodeTypeConstants.RESTORE_WORKSPACE).getString()).thenReturn("otherWorkspace");
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getProperty(RESTORE_PATH)).thenReturn(pathProperty);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getProperty(RESTORE_PATH).getString()).thenReturn(path);
+    lenient().when(sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getWorkspace().getName()).thenReturn(currentRepository);
+    lenient().when(sessionProviderService.getSessionProvider(any())).thenReturn(sessionProvider);
+    lenient().when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    lenient().when(repository.getConfiguration()).thenReturn(repositoryEntry);
+    lenient().when(repositoryEntry.getDefaultWorkspaceName()).thenReturn(currentRepository);
+    lenient().when(sessionProvider.getSession(any(), any())).thenReturn(session);
+    SessionActionInterceptor sessionActionInterceptor = Mockito.mock(SessionActionInterceptor.class);
+    lenient().when(node.getUUID()).thenReturn("id123");
+    lenient().when(node.getName()).thenReturn("name123");
+    lenient().when(node.getPath()).thenReturn(path);
+    lenient().when(node.getSession()).thenReturn(session1);
+    lenient().when(node.getSession().getWorkspace()).thenReturn(workspace);
+    lenient().when(session1.getWorkspace().getName()).thenReturn(currentRepository);
+    lenient().when(node.getParent()).thenReturn(node);
+    lenient().when(((SessionImpl)node.getSession()).getActionHandler()).thenReturn(sessionActionInterceptor);
+    lenient().when(session.getNodeByUUID(eq("id123"))).thenReturn(node);
+    lenient().when(((ExtendedSession) session).getNodeByIdentifier(any())).thenReturn(node);
+    lenient().when(session.itemExists(anyString())).thenReturn(true);
+    lenient().when(session.getItem(anyString())).thenReturn(node);
+    lenient().when(node.isNodeType(NodeTypeConstants.RESTORE_WORKSPACE)).thenReturn(true);
+    lenient().when(node.isNodeType(RESTORE_PATH)).thenReturn(true);
+    lenient().when(node.isNodeType(NodeTypeConstants.MIX_REFERENCEABLE)).thenReturn(true);
+    lenient().when(node.isNodeType(NodeTypeConstants.EXO_RESTORE_LOCATION)).thenReturn(true);
+    lenient().when(node.getNodes()).thenReturn(nodeIterator);
+    lenient().when(node.getPrimaryNodeType()).thenReturn(nodeType);
+    lenient().when(node.getPrimaryNodeType().getName()).thenReturn(NodeTypeConstants.NT_FILE);
+
+
+    lenient().when(((ExtendedNode) node).getIdentifier()).thenReturn("trashed-id");
+    Node cloned = Mockito.mock(NodeImpl.class);
+    lenient().when(((ExtendedNode) cloned).getIdentifier()).thenReturn("cloned-id");
+    lenient().when(cloned.getParent()).thenReturn(node);
+    lenient().when(cloned.getName()).thenReturn("name123");
+    lenient().when(session.getItem(path)).thenReturn(cloned);
+
+    trashStorage.restoreFromTrash("/trash/document/name123", sessionProvider);
+
+    verify(trashService).giveKeptAccess("otherWorkspace", "cloned-id");
   }
 
   private InitParams getParams() {

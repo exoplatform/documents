@@ -521,9 +521,9 @@ public class TrashStorageImpl implements TrashStorage {
   /**
    * The all-users read access the item and what it holds give of their own is
    * withdrawn as they enter a bin, and kept for their restore, which the
-   * Recycle Bin's restore gives back ({@link TrashService#keepReadAccess}); a
-   * give-back that fails and any other way out of the trash, the trash's own
-   * restores included (EXO-97850), give it nothing back.
+   * Recycle Bin's restore and the trash's own restores give back
+   * ({@link TrashService#keepReadAccess}, 481664); a give-back that fails and
+   * any other way out of the trash give it nothing back.
    */
   void withdrawAllUsersAccess(Node item, List<String> relativePaths) throws RepositoryException {
     for (String relativePath : relativePaths) {
@@ -1105,15 +1105,17 @@ public class TrashStorageImpl implements TrashStorage {
     ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
     Session restoreSession = sessionProvider.getSession(restoreWorkspace,  manageableRepository);
 
+    String nodeId = ((ExtendedNode) trashNode).getIdentifier();
     if (restoreWorkspace.equals(trashWorkspaceName)) {
       // Back into the drive it was deleted from, the node is no arrival (481621).
-      String nodeId = ((ExtendedNode) trashNode).getIdentifier();
       driveMark.moveBack(trashNodeSession, trashNodePath, restorePath);
       // Taken off once the node is back, since the move's test reads it.
       driveMark.unmark(((ExtendedSession) restoreSession).getNodeByIdentifier(nodeId));
     } else {
       //clone node
       restoreSession.getWorkspace().clone(trashWorkspaceName, trashNodePath, restorePath, true);
+      // A node that is not referenceable has another id in the clone.
+      nodeId = ((ExtendedNode) restoreSession.getItem(restorePath)).getIdentifier();
       trashNodeSession.getItem(trashNodePath).remove();
     }
 
@@ -1176,6 +1178,8 @@ public class TrashStorageImpl implements TrashStorage {
 
     trashNodeSession.save();
     restoreSession.save();
+    // The access the trash kept aside comes back, as the Recycle Bin's restore gives it (481664).
+    trashService.giveKeptAccess(restoreWorkspace, nodeId);
   }
 
   @Override

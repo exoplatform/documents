@@ -59,10 +59,10 @@ import org.exoplatform.social.core.space.model.Space;
  * (D-41), for the user who restored it, a node the space does not keep taking
  * the space's entries only when that user could read it in the trash or the
  * quarantine. A restored node is decided on its list plus the access it keeps
- * for its restore, which the Recycle Bin's restore gives back once this
- * handling is done (EXO-95007), and nothing gives back on a give-back that
- * fails, a space share the share service cannot make, or any other way out
- * of the trash, the trash's own restores included (EXO-97850): such a node is
+ * for its restore, which the Recycle Bin's restore and the trash's own
+ * restores give back once this handling is done (EXO-95007, 481664), and
+ * nothing gives back on a give-back that fails, a space share the share
+ * service cannot make, or any other way out of the trash: such a node is
  * decided on access it does not get. A node a restore names as back in the
  * drive it was deleted from ({@link RestoreToOwnDrive}: for the trash's
  * restores and the quarantine's release, a node whose recorded drive holds
