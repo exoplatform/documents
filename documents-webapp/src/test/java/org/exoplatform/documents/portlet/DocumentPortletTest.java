@@ -95,12 +95,12 @@ class DocumentPortletTest {
   }
 
   /**
-   * The stub answers true for any identity, null included, so that a view
-   * asking {@link UserACL#isAdministrator} without a signed-in user fails this
-   * test.
+   * No conversation state is set: the stub answers true for any identity, null
+   * included, so that a view asking {@link UserACL#isAdministrator} without an
+   * identity fails this test.
    */
   @Test
-  void viewTellsTheAppThatAnUnidentifiedVisitorIsNotAnAdministrator() throws Exception {
+  void viewTellsTheAppThatARequestWithNoConversationStateIsNotAnAdministrator() throws Exception {
     when(userAcl.isAdministrator(any())).thenReturn(true);
 
     render();
