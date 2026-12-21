@@ -49,6 +49,7 @@ import org.exoplatform.documents.storage.jcr.bulkactions.DownloadSpaceCheck;
 import org.exoplatform.documents.storage.jcr.bulkactions.BulkStorageActionService;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
+import org.exoplatform.documents.storage.jcr.util.DownloadWalkFilter;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.documents.storage.jcr.util.Utils;
@@ -3945,6 +3946,190 @@ public class JCRDocumentFileStorageTest {
     verify(systemSessionProvider, times(2)).close();
   }
 
+  /**
+   * A public link's file is handed with its content open, read as it is sent,
+   * and the system session it is read through is closed with it, once.
+   */
+  @Test
+  public void openDocumentDownloadHandsTheContentOpenAndClosesTheSessionWithIt() throws Exception {
+    SessionProvider systemSessionProvider = mockSystemSessionProvider();
+    Session session = systemSessionProvider.getSession("collaboration", repositoryService.getCurrentRepository());
+    NodeImpl node = mock(NodeImpl.class);
+    Node contentNode = mock(Node.class);
+    when(node.getIdentifier()).thenReturn("123");
+    when(node.hasNode(NodeTypeConstants.JCR_CONTENT)).thenReturn(true);
+    when(node.getNode(NodeTypeConstants.JCR_CONTENT)).thenReturn(contentNode);
+    when(contentNode.hasProperty(NodeTypeConstants.JCR_DATA)).thenReturn(true);
+    Property dataProperty = mock(Property.class);
+    when(dataProperty.getStream()).thenReturn(new ByteArrayInputStream("content".getBytes()));
+    when(dataProperty.getLength()).thenReturn(7L);
+    when(contentNode.getProperty(NodeTypeConstants.JCR_DATA)).thenReturn(dataProperty);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "123")).thenReturn(node);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getTitle(node)).thenReturn("report.pdf");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toDownloadInfo(node)).thenCallRealMethod();
+    UTILS.when(() -> Utils.getStringProperty(contentNode, NodeTypeConstants.JCR_MIME_TYPE)).thenReturn("application/pdf");
+
+    DownloadContent download = jcrDocumentFileStorage.openDocumentDownload("123");
+
+    assertEquals("123", download.itemId());
+    assertEquals("report.pdf", download.itemName());
+    assertEquals("application/pdf", download.mimeType());
+    assertEquals("the length is read from the stored content", 7, download.size());
+    verify(systemSessionProvider, never()).close();
+    assertEquals("content", new String(download.content().readAllBytes()));
+    download.close();
+    verify(systemSessionProvider, times(1)).close();
+    JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.toDownloadItem(node), never());
+  }
+
+  /**
+   * A folder is handed with no content, and a node in the trash, a missing
+   * node or one that cannot be read as no document; the session is closed
+   * each time.
+   */
+  @Test
+  public void openDocumentDownloadOfAFolderOpensNothingAndOfATrashedNodeAnswersNone() throws Exception {
+    SessionProvider systemSessionProvider = mockSystemSessionProvider();
+    Session session = systemSessionProvider.getSession("collaboration", repositoryService.getCurrentRepository());
+    NodeImpl folder = mock(NodeImpl.class);
+    when(folder.getIdentifier()).thenReturn("456");
+    when(folder.hasNode(NodeTypeConstants.JCR_CONTENT)).thenReturn(false);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "456")).thenReturn(folder);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getTitle(folder)).thenReturn("Folder");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toDownloadInfo(folder)).thenCallRealMethod();
+
+    DownloadContent download = jcrDocumentFileStorage.openDocumentDownload("456");
+    assertEquals("Folder", download.itemName());
+    assertNull(download.mimeType());
+    assertNull(download.content());
+    assertEquals(-1, download.size());
+    verify(systemSessionProvider, times(1)).close();
+
+    when(trashStorage.isInTrash(folder)).thenReturn(true);
+    assertNull(jcrDocumentFileStorage.openDocumentDownload("456"));
+    verify(systemSessionProvider, times(2)).close();
+
+    assertNull(jcrDocumentFileStorage.openDocumentDownload("789"));
+    verify(systemSessionProvider, times(3)).close();
+
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "broken")).thenThrow(new IllegalStateException("broken"));
+    assertNull(jcrDocumentFileStorage.openDocumentDownload("broken"));
+    verify(systemSessionProvider, times(4)).close();
+
+    // A version is told by the file it versions: a version of a trashed file
+    // is answered as a missing node, and served once the file is restored
+    NodeImpl version = mock(NodeImpl.class);
+    Node versionedFile = mock(Node.class);
+    org.exoplatform.services.jcr.impl.core.SessionImpl versionSession = mock(org.exoplatform.services.jcr.impl.core.SessionImpl.class);
+    when(version.isNodeType(NodeTypeConstants.NT_FROZEN_NODE)).thenReturn(true);
+    Property frozenUuid = mock(Property.class);
+    when(frozenUuid.getString()).thenReturn("file-id");
+    when(version.getProperty(NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn(frozenUuid);
+    when(version.getSession()).thenReturn(versionSession);
+    when(versionSession.getNodeByUUID("file-id")).thenReturn(versionedFile);
+    when(version.getIdentifier()).thenReturn("version-id");
+    when(version.hasNode(NodeTypeConstants.JCR_CONTENT)).thenReturn(false);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "version-id")).thenReturn(version);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getTitle(version)).thenReturn("1");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toDownloadInfo(version)).thenCallRealMethod();
+    when(trashStorage.isInTrash(versionedFile)).thenReturn(true);
+    assertNull(jcrDocumentFileStorage.openDocumentDownload("version-id"));
+    // The check of a download and the link page's information judge it alike
+    assertNull(jcrDocumentFileStorage.getDocumentDownloadInfo("version-id"));
+    when(trashStorage.isInTrash(versionedFile)).thenReturn(false);
+    assertEquals("1", jcrDocumentFileStorage.openDocumentDownload("version-id").itemName());
+    assertEquals("1", jcrDocumentFileStorage.getDocumentDownloadInfo("version-id").getItemName());
+  }
+
+  /**
+   * A public link's archive leaves out every shortcut target outside the node
+   * the link names, a sibling sharing its name's start and an ancestor
+   * included, a target whose path cannot be read, and a target in the trash;
+   * it keeps a target inside, the node itself included, whose second walk the
+   * walk's own cycle stop ends.
+   */
+  @Test
+  public void aPublicArchiveLeavesOutEveryShortcutTargetOutsideTheLinkedFolder() throws Exception {
+    DownloadWalkFilter filter = jcrDocumentFileStorage.publicArchiveFilter("/space1/Shared");
+
+    assertFalse(filter.test(nodeAt("/space1/Shared/Sub/inside.txt")));
+    assertFalse(filter.test(nodeAt("/space1/Shared")));
+    assertTrue(filter.test(nodeAt("/space1/Elsewhere/outside.txt")));
+    assertTrue(filter.test(nodeAt("/space1/Shared2/sibling.txt")));
+    assertTrue(filter.test(nodeAt("/space1/Shared[2]/same-name-sibling.txt")));
+    assertTrue(filter.test(nodeAt("/space1")));
+    assertTrue(filter.test(nodeAt("/space2/protected.txt")));
+
+    Node unreadable = mock(Node.class);
+    when(unreadable.getPath()).thenThrow(new RepositoryException("cannot read the path"));
+    assertTrue(filter.test(unreadable));
+
+    Node trashed = nodeAt("/space1/Shared/trashed.txt");
+    when(trashStorage.isInTrash(trashed)).thenReturn(true);
+    assertTrue(filter.test(trashed));
+    Node untellable = nodeAt("/space1/Shared/untellable.txt");
+    when(trashStorage.isInTrash(untellable)).thenThrow(new RepositoryException("cannot tell"));
+    assertTrue(filter.test(untellable));
+  }
+
+  /**
+   * The bound of a link that names a shortcut, which the REST accepts and no
+   * screen creates, is the shortcut's target; one whose target is gone keeps
+   * its own path, under which its walk finds nothing to archive.
+   */
+  @Test
+  public void theLinkedPathOfAShortcutIsItsTarget() throws Exception {
+    assertEquals("/space1/Shared", JCRDocumentFileStorage.linkedPath(nodeAt("/space1/Shared")));
+
+    Session session = mock(Session.class);
+    Node shortcut = nodeAt("/space2/link");
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    when(shortcut.getSession()).thenReturn(session);
+    Property uuid = mock(Property.class);
+    when(uuid.getString()).thenReturn("target-id");
+    when(shortcut.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(uuid);
+    Node target = nodeAt("/space1/Shared");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "target-id")).thenReturn(target, (Node) null);
+
+    assertEquals("/space1/Shared", JCRDocumentFileStorage.linkedPath(shortcut));
+    assertEquals("/space2/link", JCRDocumentFileStorage.linkedPath(shortcut));
+  }
+
+  /**
+   * A version is in the trash while the file it versions is, as the reads of a
+   * public link judge it, and so is a version whose file is gone: a link on it
+   * is then reported as absent.
+   */
+  @Test
+  public void aVersionIsInTheTrashWhileTheFileItVersionsIs() throws Exception {
+    SessionProvider systemSessionProvider = mockSystemSessionProvider();
+    org.exoplatform.services.jcr.core.ExtendedSession session = mock(org.exoplatform.services.jcr.core.ExtendedSession.class);
+    when(systemSessionProvider.getSession("collaboration", repositoryService.getCurrentRepository())).thenReturn(session);
+    NodeImpl version = mock(NodeImpl.class);
+    Node versionedFile = mock(Node.class);
+    org.exoplatform.services.jcr.impl.core.SessionImpl versionSession = mock(org.exoplatform.services.jcr.impl.core.SessionImpl.class);
+    when(version.isNodeType(NodeTypeConstants.NT_FROZEN_NODE)).thenReturn(true);
+    Property frozenUuid = mock(Property.class);
+    when(frozenUuid.getString()).thenReturn("file-id");
+    when(version.getProperty(NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn(frozenUuid);
+    when(version.getSession()).thenReturn(versionSession);
+    when(versionSession.getNodeByUUID("file-id")).thenReturn(versionedFile);
+    when(session.getNodeByIdentifier("version-id")).thenReturn(version);
+
+    when(trashStorage.isInTrash(versionedFile)).thenReturn(true);
+    assertTrue(jcrDocumentFileStorage.isDocumentInTrash("version-id"));
+    when(trashStorage.isInTrash(versionedFile)).thenReturn(false);
+    assertFalse(jcrDocumentFileStorage.isDocumentInTrash("version-id"));
+    when(versionSession.getNodeByUUID("file-id")).thenThrow(new ItemNotFoundException("gone"));
+    assertTrue(jcrDocumentFileStorage.isDocumentInTrash("version-id"));
+  }
+
+  private static Node nodeAt(String path) throws RepositoryException {
+    Node node = mock(Node.class);
+    when(node.getPath()).thenReturn(path);
+    return node;
+  }
+
   private SessionProvider mockSystemSessionProvider() throws RepositoryException {
     SessionProvider systemSessionProvider = mock(SessionProvider.class);
     SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
@@ -3964,12 +4149,25 @@ public class JCRDocumentFileStorageTest {
     Session session = mock(Session.class);
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.openUserSession(repositoryService, identity)).thenReturn(session);
     Node node = mock(Node.class);
+    when(node.getPath()).thenReturn("/space1/Shared");
     Node parentNode = mock(Node.class);
     when(parentNode.getPath()).thenReturn("parentPath");
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "123")).thenReturn(node);
     when(node.getParent()).thenReturn(parentNode);
+    JCR_DOCUMENTS_UTIL.clearInvocations();
     String zipPath = jcrDocumentFileStorage.downloadFolder("123", identity);
     assertNotNull(zipPath);
+    new File(zipPath).delete();
+    // The walk is given the bound of the linked folder
+    org.mockito.ArgumentCaptor<DownloadWalkFilter> filter = org.mockito.ArgumentCaptor.forClass(DownloadWalkFilter.class);
+    JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.createTempFilesAndFolders(eq(node),
+                                                                              eq(""),
+                                                                              eq(""),
+                                                                              anyString(),
+                                                                              nullable(String.class),
+                                                                              filter.capture()));
+    assertTrue("a target outside the linked folder is left out", filter.getValue().test(nodeAt("/space1/Elsewhere/doc.txt")));
+    assertFalse("a target inside the linked folder is kept", filter.getValue().test(nodeAt("/space1/Shared/doc.txt")));
     assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.downloadFolder("456", identity));
     verify(session, times(2)).logout();
     assertThrows(IllegalArgumentException.class, () -> jcrDocumentFileStorage.downloadFolder("123", null));
@@ -3984,6 +4182,7 @@ public class JCRDocumentFileStorageTest {
     Session session = mock(Session.class);
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.openUserSession(repositoryService, identity)).thenReturn(session);
     Node node = mock(Node.class);
+    when(node.getPath()).thenReturn("/space1/Failing");
     when(node.getParent()).thenReturn(mock(Node.class));
     JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "failing")).thenReturn(node);
     String[] zipPath = new String[1];

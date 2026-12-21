@@ -169,6 +169,7 @@ public class PublicDocumentAccessServiceImplTest {
     verify(publicDocumentAccessStorage, times(1)).getPublicDocumentAccessByNodeId("123");
     verify(codec, never()).decode(anyString());
     verify(documentFileStorage, never()).getDocumentDownloadItem(anyString());
+    verify(documentFileStorage, never()).openDocumentDownload(anyString());
   }
 
   @Test
