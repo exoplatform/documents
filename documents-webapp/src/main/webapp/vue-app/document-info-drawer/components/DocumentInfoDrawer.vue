@@ -42,19 +42,24 @@
         @removed="favoriteRemoved" />
       <v-tooltip
         v-if="!$downloadDocumentSuspended"
+        :content-class="keptInside ? 'keptInsideDownloadTooltip' : null"
         bottom>
-        <template #activator="{on, bind}">
-          <v-btn
-            :href="downloadUrl"
-            :aria-label="$t('documents.label.download')"
-            icon
-            v-on="on"
-            v-bind="bind"
-            download>
-            <v-icon size="18">fas fa-download</v-icon>
-          </v-btn>
+        <template #activator="{on}">
+          <!-- a disabled button receives no hover: the wrapper carries its tooltip;
+            an enabled one keeps it, so that a keyboard focus opens it (focus does not bubble) -->
+          <div class="documentInfoDownload d-inline-block" v-on="keptInside ? on : {}">
+            <v-btn
+              :href="keptInside ? null : downloadLinkUrl"
+              :download="keptInside ? null : ''"
+              :disabled="keptInside"
+              :aria-label="$t(downloadTitleKey)"
+              icon
+              v-on="keptInside ? {} : on">
+              <v-icon size="18">fas fa-download</v-icon>
+            </v-btn>
+          </div>
         </template>
-        <span>{{ $t('documents.label.download') }}</span>
+        <span>{{ $t(downloadTitleKey) }}</span>
       </v-tooltip>
       <document-info-menu
         :file="file"
@@ -361,6 +366,17 @@ export default {
     },
     downloadUrl() {
       return this.$documentsUtils.getDownloadUrl(this.fileId, this.modifiedDate);
+    },
+    // the Download link's request, marked as a download
+    downloadLinkUrl() {
+      return this.$documentsUtils.getDownloadUrl(this.fileId, this.modifiedDate, true);
+    },
+    // the document's space keeps its documents inside: its download controls are disabled
+    keptInside() {
+      return !!this.file?.acl?.keptInsideSpace;
+    },
+    downloadTitleKey() {
+      return this.keptInside ? 'documents.tooltip.keptInsideSpace.download' : 'documents.label.download';
     },
     /**
      * Lays the content beside the tabs once the drawer is expanded on a wide
@@ -958,7 +974,8 @@ export default {
           readable: this.isFileReadable,
           path: (this.fileInDrive || this.file).path,
           ownerId: this.contextOwnerId,
-          source: 'documents'
+          source: 'documents',
+          downloadDisabled: this.keptInside,
         });
         document.dispatchEvent(new CustomEvent('open-attachments-preview', {detail: {'attachments': attachments,'id': this.fileId }}));
       }

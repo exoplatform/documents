@@ -649,6 +649,7 @@ export default {
             downloadUrl: this.$documentsUtils.getDownloadUrl(documentId, details.modifiedDate),
             source: 'documents',
             startSeconds: seconds,
+            downloadDisabled: !!details.acl?.keptInsideSpace,
           }],
           id: documentId,
         }}));

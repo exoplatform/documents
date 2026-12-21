@@ -180,16 +180,28 @@
             <p class="text-truncate-3">{{ playErrorDescription }}</p>
           </v-card-text>
           <v-card-actions>
-            <v-btn
+            <v-tooltip
               v-if="showDownloadButton"
-              :href="downloadUrl"
-              :download="fileName"
-              :title="$t('attachments.label.download')"
-              medium
-              icon
-              class="my-auto">
-              <v-icon size="20">fa-download</v-icon>
-            </v-btn>
+              :disabled="!keptInside"
+              content-class="keptInsideDownloadTooltip"
+              bottom>
+              <template #activator="{on}">
+                <!-- a disabled button receives no hover: the wrapper carries the tooltip -->
+                <div class="documentVideoErrorDownload my-auto" v-on="on">
+                  <v-btn
+                    :href="keptInside ? null : downloadUrl"
+                    :download="keptInside ? null : fileName"
+                    :disabled="keptInside"
+                    :title="keptInside ? null : $t('attachments.label.download')"
+                    :aria-label="$t(keptInside ? 'documents.tooltip.keptInsideSpace.download' : 'attachments.label.download')"
+                    medium
+                    icon>
+                    <v-icon size="20">fa-download</v-icon>
+                  </v-btn>
+                </div>
+              </template>
+              <span>{{ $t('documents.tooltip.keptInsideSpace.download') }}</span>
+            </v-tooltip>
             <v-spacer />
             <v-btn
               text
@@ -299,6 +311,10 @@ export default {
     },
     downloadUrl() {
       return this.file?.downloadUrl;
+    },
+    // the document's space keeps its documents inside: its download controls are disabled
+    keptInside() {
+      return !!this.file?.acl?.keptInsideSpace;
     },
     id() {
       return `PreviewDoc_${this.fileId}_${this.index}`;

@@ -460,6 +460,13 @@ export function downloadFiles(attachments, fileName) {
   }).then(resp => {
     if (resp && resp.ok) {
       return resp.blob();
+    } else if (resp?.status === 403) {
+      // the body names the rule that refused the download, when one did
+      return resp.text().then(code => {
+        const error = new Error(`Download of '${fileName}' refused`);
+        error.refusalCode = code;
+        throw error;
+      });
     } else {
       throw new Error(`Error downloading file '${fileName}' from server`);
     }
