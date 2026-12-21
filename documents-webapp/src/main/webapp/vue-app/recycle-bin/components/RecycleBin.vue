@@ -101,6 +101,9 @@ export default {
     total: 0,
     // Whether the bin waits the end of a bulk action
     busy: false,
+    // Whether the space of the bin keeps its documents inside: a user's own
+    // bin never does, and an administrator's bin of a drive opens no item
+    keptInside: false,
   }),
   computed: {
     bin() {
@@ -134,6 +137,8 @@ export default {
       this.$spaceService.getSpaceById(this.spaceId)
         .then(space => this.space = space)
         .catch(() => this.space = null);
+      this.$recycleBinService.isKeepingDocumentsInside(this.spaceId)
+        .then(keptInside => this.keptInside = keptInside);
     }
     this.$recycleBinService.getSettings()
       .then(settings => this.retentionDays = settings?.retentionDays || null)
@@ -141,7 +146,7 @@ export default {
   },
   methods: {
     view(item) {
-      this.$recycleBinService.viewItem(item);
+      this.$recycleBinService.viewItem(item, this.keptInside);
     },
     // Reads the list again; resolved once it holds what the bin now has.
     refresh() {

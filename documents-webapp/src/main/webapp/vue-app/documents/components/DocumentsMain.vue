@@ -156,6 +156,7 @@ export default {
       'documents.space.keptInside.share',
       'documents.space.keptInside.publicLink',
       'documents.space.keptInside.copyMoveShortcut',
+      'documents.space.keptInside.download',
     ],
     canAdd: false,
     spaceCanAdd: false,
@@ -298,6 +299,10 @@ export default {
     // without opening that drive) goes to its own drive's bin while the
     // message names the one shown.
     this.bulkDeleteMessageKeys = new Map();
+    // The downloads this page started: every open Documents page of the user
+    // is told how a download ends, and only the one that started it ends its
+    // drawer and shows why it was refused.
+    this.downloadActionIds = new Set();
     this.viewType = this.$documentsUtils.getViewType(this.$root.appId);
     document.addEventListener('categories-updated', this.refreshDocument);
     document.addEventListener('categories-drawer-closed', this.resetMultiSelection);
@@ -670,7 +675,10 @@ export default {
       const actionName = actionData.actionType.toLowerCase();
       const actionStatus = actionData.status.toLowerCase();
       if (actionName === 'download'){
-        if (actionStatus === 'done_successfully') {
+        if (actionStatus === 'refused') {
+          this.handleRefusedDownload(actionData);
+        } else if (actionStatus === 'done_successfully') {
+          this.downloadActionIds.delete(String(actionData.actionId));
           this.$root.$emit('set-download-status','zip_file_created');
           this.setMultiActionLoading(false);
           this.resetSelections();
@@ -767,6 +775,11 @@ export default {
       }).catch(e => {
         if (e.status === 410) {
           this.$root.$emit('set-download-status',actionData.status);
+        } else if (e.status === 403) {
+          // the archive was refused when fetched: its space now keeps its documents inside
+          e.text()
+            .catch(() => null)
+            .then(code => this.endRefusedDownload(actionData.actionId, this.spaceRefusalCodes.includes(code) ? code : 'documents.space.keptInside.download'));
         } else {
           console.error('Error when export note page', e);
           this.$root.$emit('show-alert', {
@@ -774,6 +787,29 @@ export default {
             message: this.$t(`documents.bulk.${actionData.actionType.toLowerCase()}.failed`)
           });
         }
+      });
+    },
+    // A download refused by what it met: it ended with no archive, and its
+    // fetch, made once from any page, forgets it on the server. Its 403 says
+    // nothing more, and a 410 (another page fetched first) nothing at all.
+    handleRefusedDownload(actionData) {
+      this.$documentFileService.getDownloadZip(actionData.actionId).catch(() => null);
+      if (this.downloadActionIds.has(String(actionData.actionId))) {
+        this.endRefusedDownload(actionData.actionId, 'documents.space.keptInside.download');
+      }
+    },
+    // Ends a refused download: its drawer closes without asking a cancel, the
+    // loading ends, the selection it downloaded is cleared, as a download that
+    // ends otherwise clears it, and the refusal's label is shown
+    endRefusedDownload(actionId, refusalCode) {
+      this.downloadActionIds.delete(String(actionId));
+      localStorage.removeItem(`bulkDownloadSourceName${actionId}`);
+      this.$root.$emit('set-download-status', 'refused');
+      this.setMultiActionLoading(false);
+      this.resetSelections();
+      this.$root.$emit('show-alert', {
+        type: 'error',
+        message: this.$t(refusalCode),
       });
     },
     handleConflicts(action) {
@@ -1036,11 +1072,17 @@ export default {
       const random = crypto.getRandomValues(new Uint32Array(1))[0];
       const actionId =random % max; 
       this.$root.$emit('open-download-drawer',actionId);
+      this.downloadActionIds.add(String(actionId));
       localStorage.setItem(`bulkDownloadSourceName${actionId}`, eXo?.env?.portal?.spaceDisplayName || 'My Drive');
       return this.$documentFileService
         .bulkDownloadDocument(actionId,this.selectedDocuments)
         .catch(e => {
+          if (this.spaceRefusalCodes.includes(e?.message)) {
+            this.endRefusedDownload(actionId, e.message);
+            return;
+          }
           console.error(e);
+          this.downloadActionIds.delete(String(actionId));
           this.setMultiActionLoading(false);
           this.$root.$emit('close-download-drawer');
           this.$root.$emit('show-alert', {
@@ -1874,7 +1916,8 @@ export default {
                 this.$documentsUtils.openLink(url, '_self');
               });
           } else {
-            const file = {'id': attachment.id,'filename': attachment.name,'mimetype': attachment.mimeType,'source': 'documents','downloadUrl': `/rest/v1/documents/content/${attachment.id}`, 'icon': this.getFileIcon(attachment), 'startSeconds': startSeconds};
+            const file = {'id': attachment.id,'filename': attachment.name,'mimetype': attachment.mimeType,'source': 'documents','downloadUrl': `/rest/v1/documents/content/${attachment.id}`, 'icon': this.getFileIcon(attachment), 'startSeconds': startSeconds,
+              'downloadDisabled': !!attachment.acl?.keptInsideSpace};
             document.dispatchEvent(new CustomEvent('open-attachments-preview', {detail: {'attachments': [file],'id': documentPreviewId }}));
             return attachment;
           }
@@ -1955,7 +1998,8 @@ export default {
       const files = [];
       this.files.forEach((item) => {
         if (!item.folder && Vue.prototype?.$supportedDocuments.filter(doc =>doc.mimeType === item.mimeType).length === 0){
-          files.push({'id': item.id,'filename': item.name,'mimetype': item.mimeType,'source': 'documents','downloadUrl': `/rest/v1/documents/content/${item.id}`, 'icon': this.getFileIcon(item)});}
+          files.push({'id': item.id,'filename': item.name,'mimetype': item.mimeType,'source': 'documents','downloadUrl': `/rest/v1/documents/content/${item.id}`, 'icon': this.getFileIcon(item),
+            'downloadDisabled': !!item.acl?.keptInsideSpace});}
       }
       );
       document.dispatchEvent(new CustomEvent('open-attachments-preview', {detail: {'attachments': files,'id': file.id }}));

@@ -423,8 +423,13 @@ export function bulkDownloadDocument(actionId,documents) {
     },
     body: JSON.stringify(documents),
   }).then((resp) => {
-    if (resp && !resp.ok) {
-      throw new Error('Error when deleting document');
+    if (resp?.status === 403) {
+      // the body names the rule that refused the download, when one did
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
+    } else if (resp && !resp.ok) {
+      throw new Error('Error when downloading documents');
     }
   });
 }

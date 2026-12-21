@@ -66,8 +66,21 @@ export function installExtensions() {
         workspace: workspaces[i],
       }));
       const fileName = attachments.length === 1 ? attachments[0].docPath.replaceAll(/(.*)\//g, '') : `Activity_${activity.id}_${activity.createDate.substring(0, 10)}.zip`;
-      return Vue.prototype.$attachmentService.downloadFiles(attachments, fileName);
+      return Vue.prototype.$attachmentService.downloadFiles(attachments, fileName)
+        .catch(error => {
+          // a refusal of the space's settings shows its code's label
+          if (!error?.refusalCode || !exoi18n.i18n.te(error.refusalCode)) {
+            throw error;
+          }
+          document.dispatchEvent(new CustomEvent('alert-message', {detail: {
+            alertType: 'error',
+            alertMessage: exoi18n.i18n.t(error.refusalCode),
+          }}));
+        });
     },
+    // a file of a space keeping its documents inside: shown disabled, with the reason
+    disabled: activity => !!activity?.files?.some(file => file?.keptInsideSpace),
+    disabledTitleKey: 'documents.tooltip.keptInsideSpace.download',
   };
 
   Vue.prototype.$transferRulesService.getTransfertRulesDownloadDocumentStatus()
