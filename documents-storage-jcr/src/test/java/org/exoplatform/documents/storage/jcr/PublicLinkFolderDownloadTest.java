@@ -71,7 +71,8 @@ import org.exoplatform.services.security.MembershipEntry;
 /**
  * The public-link folder download against a real JCR repository, whose engine
  * applies the nodes' permissions: the archive holds what the given user may
- * read, and nothing else (EXO-91530). A mocked session cannot show it, since
+ * read inside the folder, and nothing else (EXO-91530, EXO-93225). A mocked
+ * session cannot show it, since
  * the filtering is the engine's. The closure of the folders of the Recycle Bin
  * to the sessions of users is the engine's too, and is shown here as well.
  */
@@ -186,6 +187,9 @@ class PublicLinkFolderDownloadTest {
     addShortcut(sharedWithMember, "inner-link.txt", inner);
     addShortcut(shared, "other-space.txt", unreadableTarget);
     addShortcut(shared, "readable-target.txt", readableTarget);
+    // a document of space2 shared with mary, its shortcut put in space1's
+    // folder: no access entry of the folder's link reaches it
+    addShortcut(shared, "shared-with-mary.txt", sharedWithMember.getNode("for-mary.txt"));
     systemSession.save();
     // the trash, holding a document only mary reads, which a live folder of
     // space1 links to; and a space1 folder the test sends to the trash
@@ -227,12 +231,30 @@ class PublicLinkFolderDownloadTest {
     ConversationState.setCurrent(null);
   }
 
+  /**
+   * The archive holds what the folder holds and its creator reads: a
+   * sub-folder the creator cannot read is left out, and so is every shortcut
+   * target outside the folder, whether the creator reads it or not, in the
+   * folder's space or in another one, a share made to the creator included
+   * (TR-S8: a shortcut is no access entry of its target).
+   */
   @Test
-  void aMemberLinkLeavesOutTheRestrictedSubFolderAndTheUnreadableShortcutTarget() throws Exception {
+  void aMemberLinkLeavesOutTheRestrictedSubFolderAndEveryShortcutTargetOutsideTheFolder() throws Exception {
+    org.exoplatform.services.jcr.core.ExtendedSession memberSession = sessionOf(MEMBER);
+    try {
+      memberSession.getItem("/space1/Elsewhere/readable-target.txt");
+      memberSession.getItem("/space2/SharedWithMary/for-mary.txt");
+    } finally {
+      memberSession.logout();
+    }
+
     List<String> entries = zipEntries(storage.downloadFolder(sharedFolderId, MEMBER));
 
     assertTrue(entries.contains("Shared/public.txt"), "readable content stays in the zip: " + entries);
-    assertTrue(entries.contains("Shared/readable-target.txt"), "a readable shortcut target stays in the zip: " + entries);
+    assertFalse(entries.stream().anyMatch(entry -> entry.contains("readable-target")),
+                "a shortcut target of the folder's space outside the folder is left out, though the member reads it: " + entries);
+    assertFalse(entries.stream().anyMatch(entry -> entry.contains("shared-with-mary")),
+                "a document of another space shared with the member is left out, though she reads it: " + entries);
     assertTrue(entries.contains("Shared/ForMary/for-mary.txt"),
                "a sub-folder shared with the member by her name stays in the zip: " + entries);
     assertFalse(entries.stream().anyMatch(entry -> entry.contains("Restricted") || entry.contains("hosts-only")),
@@ -556,12 +578,14 @@ class PublicLinkFolderDownloadTest {
   }
 
   /**
-   * A public folder archive leaves out a shortcut while its target is in the
-   * trash, and holds it again once the target is back. The trash is simulated
-   * by a raw move under the trash home: the real delete also sends a direct
-   * shortcut to the trash, so the skip guards the shortcuts that stay in place
-   * (a target in a trashed folder its deleter could not read, a failed
-   * cascade, a shortcut restored while its target is still in the trash).
+   * A link that names a shortcut gives nothing while the shortcut's target is
+   * in the trash, and gives it again once the target is back: the target is
+   * then the link's own bound, so that only the trash can leave it out. The
+   * trash is simulated by a raw move under the trash home: the real delete
+   * also sends a direct shortcut to the trash, so the skip guards the shortcuts
+   * that stay in place (a target in a trashed folder its deleter could not
+   * read, a failed cascade, a shortcut restored while its target is still in
+   * the trash).
    */
   @Test
   void aShortcutIsLeftOutOfThePublicArchiveWhileItsTargetIsInTheTrash() throws Exception {
@@ -571,31 +595,72 @@ class PublicLinkFolderDownloadTest {
     // readable by the members, so that only the trash can leave the target out
     setPermissions(trashHome, Map.of("*:/spaces/space1", PermissionType.ALL));
     Node space1 = root.getNode("space1");
-    Node folder = space1.addNode("WithShortcuts", "nt:folder");
     Node target = addFile(space1.getNode("Elsewhere"), "to-trash.txt", "trashed then restored");
     systemSession.save();
-    addShortcut(folder, "to-trash-link.txt", target);
+    addShortcut(space1, "LinkToTrash", target);
     systemSession.save();
-    String folderId = ((ExtendedNode) folder).getIdentifier();
+    String linkedShortcutId = ((ExtendedNode) space1.getNode("LinkToTrash")).getIdentifier();
     try {
-      assertTrue(zipEntries(storage.downloadFolder(folderId, MEMBER)).contains("WithShortcuts/to-trash-link.txt"),
+      assertTrue(zipEntries(storage.downloadFolder(linkedShortcutId, MEMBER)).stream().anyMatch(entry -> entry.contains("LinkToTrash")),
                  "the fixture: the shortcut's target is archived while it lives");
 
       systemSession.move("/space1/Elsewhere/to-trash.txt", TRASH_HOME + "/to-trash.txt");
       systemSession.save();
-      List<String> trashedEntries = zipEntries(storage.downloadFolder(folderId, MEMBER));
-      assertFalse(trashedEntries.stream().anyMatch(entry -> entry.contains("to-trash")),
-                  "a shortcut to a trashed document is left out: " + trashedEntries);
+      List<String> trashedEntries = zipEntries(storage.downloadFolder(linkedShortcutId, MEMBER));
+      assertTrue(trashedEntries.isEmpty(), "a shortcut to a trashed document is left out: " + trashedEntries);
 
       systemSession.move(TRASH_HOME + "/to-trash.txt", "/space1/Elsewhere/to-trash.txt");
       systemSession.save();
-      assertTrue(zipEntries(storage.downloadFolder(folderId, MEMBER)).contains("WithShortcuts/to-trash-link.txt"),
+      assertTrue(zipEntries(storage.downloadFolder(linkedShortcutId, MEMBER)).stream().anyMatch(entry -> entry.contains("LinkToTrash")),
                  "the restored target is archived again");
     } finally {
-      removeIfExists("/space1/WithShortcuts", "/space1/Elsewhere/to-trash.txt", TRASH_HOME + "/to-trash.txt");
+      removeIfExists("/space1/LinkToTrash", "/space1/Elsewhere/to-trash.txt", TRASH_HOME + "/to-trash.txt");
       if (trashHomeCreated) {
         removeIfExists(TRASH_HOME);
       }
+    }
+  }
+
+  /**
+   * A shortcut to the linked folder itself, or to a folder above it, adds
+   * nothing to the archive: the one is walked once, the walk's own cycle stop
+   * ending its second visit, the other lies outside the folder.
+   */
+  @Test
+  void aShortcutToTheLinkedFolderOrAboveItIsArchivedOnce() throws Exception {
+    Node space1 = systemSession.getRootNode().getNode("space1");
+    Node looping = space1.addNode("Looping", "nt:folder");
+    addFile(looping, "a.txt", "every space1 member");
+    systemSession.save();
+    addShortcut(looping, "to-itself", looping);
+    addShortcut(looping, "to-its-space", space1);
+    systemSession.save();
+    try {
+      assertEquals(List.of("Looping/a.txt"), zipEntries(storage.downloadFolder(((ExtendedNode) looping).getIdentifier(), MEMBER)));
+    } finally {
+      removeIfExists("/space1/Looping");
+    }
+  }
+
+  /**
+   * A link that names a shortcut, which the REST accepts and no screen creates,
+   * archives the shortcut's target folder, bounded by that folder: the
+   * targets outside it are left out as for a link on the folder itself.
+   */
+  @Test
+  void aLinkNamingAFolderShortcutArchivesItsTargetBoundedByIt() throws Exception {
+    Node space1 = systemSession.getRootNode().getNode("space1");
+    Node shortcut = space1.addNode("LinkToShared", "exo:symlink");
+    shortcut.setProperty("exo:workspace", systemSession.getWorkspace().getName());
+    shortcut.setProperty("exo:uuid", sharedFolderId);
+    systemSession.save();
+    try {
+      List<String> entries = zipEntries(storage.downloadFolder(((ExtendedNode) shortcut).getIdentifier(), MEMBER));
+      assertTrue(entries.stream().anyMatch(entry -> entry.endsWith("/public.txt")), "the target's content is archived: " + entries);
+      assertFalse(entries.stream().anyMatch(entry -> entry.contains("readable-target") || entry.contains("shared-with-mary")),
+                  "the target's shortcuts to outside it are left out: " + entries);
+    } finally {
+      removeIfExists("/space1/LinkToShared");
     }
   }
 

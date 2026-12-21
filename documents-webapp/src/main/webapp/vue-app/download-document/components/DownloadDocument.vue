@@ -103,6 +103,14 @@
 </template>
 
 <script>
+// The errors the server sends the page back with; a failure has no message.
+// Kept out of the component's data, which Vue gives an own __ob__ member
+const DOWNLOAD_ERROR_MESSAGES = {
+  password: 'documents.public.access.password.wrong',
+  expired: 'download.public.link.expired.message',
+  inactive: 'download.public.link.notAvailable.message',
+};
+
 export default {
   data: () => ({
     isDownloading: false,
@@ -117,6 +125,7 @@ export default {
     documentType: null,
     hasPublicLink: false,
     loading: true,
+    downloadProgressDelay: 5000,
   }),
   computed: {
     isMobile() {
@@ -147,27 +156,23 @@ export default {
         return;
       }
       this.isDownloading = true;
-      this.$documentFileService.downloadPublicDocument(this.nodeId, this.password).then((response) => {
-        return response.blob();
-      }).then(blob => {
-        const element = document.createElement('a');
-        element.href = URL.createObjectURL(blob);
-        element.setAttribute('download', this.documentName);
-        element.click();
-        element.remove();
-      }).catch((error) => {
-        if (error.status === 401) {
-          this.$root.$emit('alert-message', this.$t('documents.public.access.password.wrong'), 'error');
-        } else if (error.status === 404) {
-          this.$root.$emit('alert-message', this.$t('download.public.link.notAvailable.message'), 'error');
-        }
-      }).finally(() => {
+      // The browser saves the answer itself: the page cannot tell when the
+      // download ends, so the progress shows a while, against a second submit
+      this.$documentFileService.submitPublicDocumentDownload(this.nodeId, this.password);
+      window.setTimeout(() => {
         this.isDownloading = false;
         if (this.$refs.form) {
           this.$refs.form.reset();
           this.$refs.form.resetValidation();
         }
-      });
+      }, this.downloadProgressDelay);
+    },
+    showDownloadError(error) {
+      // The error comes from the address: only the page's own reasons are read
+      const messageKey = Object.prototype.hasOwnProperty.call(DOWNLOAD_ERROR_MESSAGES, error) && DOWNLOAD_ERROR_MESSAGES[error];
+      if (messageKey) {
+        this.$root.$emit('alert-message', this.$t(messageKey), 'error');
+      }
     },
     toggleShow() {
       this.showPassword = !this.showPassword;
@@ -189,8 +194,16 @@ export default {
   },
   created() {
     this.loading = true;
-    const segments = new URL(window.location).pathname.split('/');
+    const url = new URL(window.location);
+    const segments = url.pathname.split('/');
     this.nodeId = segments.pop() || segments.pop(); // Handle potential trailing slash
+    // A download the server refused sends the page back here with its reason,
+    // read once: a reload of the page does not tell it again
+    const downloadError = url.searchParams.get('error');
+    if (downloadError) {
+      url.searchParams.delete('error');
+      window.history.replaceState(window.history.state, '', url.toString());
+    }
     if (this.nodeId) {
       this.$documentFileService.getPublicAccessLink(this.nodeId).then((resp) => {
         this.hasPublicLink=resp.hasPublicLink;
@@ -200,11 +213,16 @@ export default {
         this.documentType=resp.documentType;
         this.getFileIcon(this.documentType);
         this.loading = false;
-        if (!this.requirePassword && !this.isLinkExpired) {
+        if (downloadError) {
+          // Not downloaded again on its own: a link that keeps failing would
+          // send the page back here without end
+          this.showDownloadError(downloadError);
+        } else if (!this.requirePassword && !this.isLinkExpired) {
           this.downloadDocument();
         }
       }, () => {
         this.loading = false;
+        this.showDownloadError(downloadError);
       });
     } else {
       this.loading = false;

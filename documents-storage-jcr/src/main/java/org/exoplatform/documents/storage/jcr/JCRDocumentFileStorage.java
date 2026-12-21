@@ -75,6 +75,7 @@ import org.exoplatform.documents.storage.jcr.search.DocumentPagedTextExtractor;
 import org.exoplatform.documents.storage.jcr.search.DocumentSearchServiceConnector;
 import org.exoplatform.documents.storage.jcr.search.DocumentTextExtractor;
 import org.exoplatform.documents.storage.jcr.util.ContentSource;
+import org.exoplatform.documents.storage.jcr.util.DownloadWalkFilter;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.JCRSQLUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeNameUtil;
@@ -5353,6 +5354,46 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     return getDownloadItem(documentId, false);
   }
 
+  /**
+   * {@inheritDoc} Through a system session, which the content's stream owns
+   * once it is opened.
+   */
+  @Override
+  public DownloadContent openDocumentDownload(String documentId) {
+    SessionProvider sessionProvider = null;
+    boolean handedToTheStream = false;
+    try {
+      sessionProvider = SessionProvider.createSystemProvider();
+      ManageableRepository repository = repositoryService.getCurrentRepository();
+      Session systemSession = sessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(), repository);
+      // A node in the trash, at any depth, a version told by the file it
+      // versions, is answered as a missing one: its public link serves again
+      // once it is restored, under the same id.
+      Node node = getNodeOutsideTrash(systemSession, documentId);
+      if (node == null) {
+        return null;
+      }
+      DownloadItem info = toDownloadInfo(node);
+      if (!node.hasNode(NodeTypeConstants.JCR_CONTENT)
+          || !node.getNode(NodeTypeConstants.JCR_CONTENT).hasProperty(NodeTypeConstants.JCR_DATA)) {
+        return new DownloadContent(info.getItemId(), info.getItemName(), info.getMimeType(), -1, null);
+      }
+      Property data = node.getNode(NodeTypeConstants.JCR_CONTENT).getProperty(NodeTypeConstants.JCR_DATA);
+      long size = data.getLength();
+      // Nothing that can fail comes after the stream is opened: it is the last read of the session
+      InputStream stream = new SessionBoundInputStream(data.getStream(), sessionProvider);
+      handedToTheStream = true;
+      return new DownloadContent(info.getItemId(), info.getItemName(), info.getMimeType(), size, stream);
+    } catch (Exception e) {
+      LOG.error("Error while opening the download of document {}", documentId, e);
+      return null;
+    } finally {
+      if (sessionProvider != null && !handedToTheStream) {
+        sessionProvider.close();
+      }
+    }
+  }
+
   @Override
   public boolean isDocumentInTrash(String documentId) {
     SessionProvider sessionProvider = null;
@@ -5366,7 +5407,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       } catch (ItemNotFoundException e) {
         return false;
       }
-      return trashStorage.isInTrash(node);
+      // A version is told by the file it versions, as the reads of a public
+      // link tell it
+      return isInTrashOrUnresolved(node);
     } catch (Exception e) {
       LOG.error("Error while checking whether document {} is in the trash", documentId, e);
       return true;
@@ -5514,10 +5557,11 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       sessionProvider = SessionProvider.createSystemProvider();
       ManageableRepository repository = repositoryService.getCurrentRepository();
       Session systemSession = sessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(), repository);
-      Node node = getNodeByIdentifier(systemSession, documentId);
-      // A node in the trash, at any depth, is answered as a missing one: its
-      // public link serves again once it is restored, under the same id.
-      if (node != null && !trashStorage.isInTrash(node)) {
+      // A node in the trash, at any depth, a version told by the file it
+      // versions, is answered as a missing one: its public link serves again
+      // once it is restored, under the same id.
+      Node node = getNodeOutsideTrash(systemSession, documentId);
+      if (node != null) {
         return withContent ? toDownloadItem(node) : toDownloadInfo(node);
       }
     } catch (Exception e) {
@@ -5594,8 +5638,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   /**
    * Copies a folder's tree into a temp folder of its own and zips it into a
    * file of its own, so that two downloads of the same folder at once never
-   * share either. The temp folder is deleted whatever happens, and so is the
-   * zip when it is not built.
+   * share either, leaving out what {@link #publicArchiveFilter(String)} leaves
+   * out. The temp folder is deleted whatever happens, and so is the zip when it
+   * is not built.
    *
    * @return the zip's path, for the caller to delete once it is sent
    */
@@ -5617,9 +5662,14 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         parentPath = "";
         walkFolderPath = tempFolderPath + "/";
       }
-      // A shortcut whose target is in the trash is left out: the archive is
-      // only built for a public link, which must not give a trashed document
-      JCRDocumentsUtil.createTempFilesAndFolders(node, "", "", walkFolderPath, parentPath, this::isInTrashFailClosed);
+      // The archive is only built for a public link, which gives what the
+      // linked folder holds and nothing else
+      JCRDocumentsUtil.createTempFilesAndFolders(node,
+                                                 "",
+                                                 "",
+                                                 walkFolderPath,
+                                                 parentPath,
+                                                 publicArchiveFilter(linkedPath(node)));
       zip = Files.createTempFile(ZIP_PREFIX, ZIP_EXTENSION); // NOSONAR
       zipFiles(zip.toString(), tempFolderPath);
       built = true;
@@ -5630,6 +5680,49 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         Files.deleteIfExists(zip);
       }
     }
+  }
+
+  /**
+   * What the archive of a public link leaves out: a shortcut target outside
+   * the linked node, whatever its space and whoever may read it, and a target
+   * in the trash. A shortcut grants no access entry on its target, so a target
+   * outside the link would give what the link does not name: a document of a
+   * space that keeps its documents inside, through a shortcut made before the
+   * space turned it on, a share not yet revoked or a task's attachment. A
+   * target whose path cannot be read is left out.
+   *
+   * @param linkedPath the path of the node the link names, see
+   *          {@link #linkedPath(Node)}
+   */
+  DownloadWalkFilter publicArchiveFilter(String linkedPath) {
+    String linkedPrefix = linkedPath.endsWith("/") ? linkedPath : linkedPath + "/";
+    return target -> {
+      try {
+        String targetPath = target.getPath();
+        if (!targetPath.equals(linkedPath) && !targetPath.startsWith(linkedPrefix)) {
+          return true;
+        }
+      } catch (RepositoryException e) {
+        LOG.debug("A shortcut target is left out of a public link's archive: its path cannot be read", e);
+        return true;
+      }
+      return isInTrashFailClosed(target);
+    };
+  }
+
+  /**
+   * @return the path of the node a public link names, or of its target when it
+   *         names a shortcut: no screen creates a link on a shortcut, the REST
+   *         accepts one, and its archive then holds the shortcut's target
+   */
+  static String linkedPath(Node node) throws RepositoryException {
+    if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
+      Node target = getNodeByIdentifier(node.getSession(), node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
+      if (target != null) {
+        return target.getPath();
+      }
+    }
+    return node.getPath();
   }
 
   /**
