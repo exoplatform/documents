@@ -112,7 +112,8 @@ export default {
           editable: this.isFileEditable,
           readable: this.isFileReadable,
           path: this.attachment.path,
-          source: 'documents'
+          source: 'documents',
+          downloadDisabled: !!this.attachment.acl?.keptInsideSpace,
         });
         document.dispatchEvent(new CustomEvent('open-attachments-preview', {detail: {'attachments': attachments,'id': this.attachment.id }}));
       }

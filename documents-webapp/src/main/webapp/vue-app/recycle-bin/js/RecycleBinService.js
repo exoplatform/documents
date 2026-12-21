@@ -15,6 +15,7 @@
  * along with this program. If not, see <gnu.org/licenses>.
  */
 import {openLink} from '../../../js/DocumentsUtils.js';
+import {getSpaceSecuritySettings} from '../../../js/SpaceSecuritySettingsService.js';
 
 const CODE_PREFIX = 'recycleBin.';
 const SIZE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -114,9 +115,20 @@ export function getContentUrl(itemId) {
   return `${baseUrl()}/items/${encodeURIComponent(itemId)}/content`;
 }
 
+// Resolved with true when the space keeps its documents inside: the
+// documents of its bin are previewed with their download disabled. A failed
+// read is false: the control stays enabled, and the server refuses every type
+// it does not serve for reading (D-18).
+export function isKeepingDocumentsInside(spaceId) {
+  return getSpaceSecuritySettings(spaceId)
+    .then(settings => !!settings?.keepDocumentsInside)
+    .catch(() => false);
+}
+
 // Opens a deleted document: in the office editor, read-only and in a new
-// tab, when the editor handles its type, else in the preview.
-export function viewItem(item) {
+// tab, when the editor handles its type, else in the preview, with its
+// download disabled when downloadDisabled is true.
+export function viewItem(item, downloadDisabled) {
   const officeTypes = extensionRegistry.loadExtensions('documents', 'supported-document-types') || [];
   if (item.documentId && officeTypes.some(type => type.mimeType === item.mimeType)) {
     openLink(`${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}/oeditor?docId=${item.documentId}&mode=view&backTo=${window.location.pathname}`, '_blank');
@@ -128,6 +140,7 @@ export function viewItem(item) {
         mimetype: item.mimeType,
         source: 'documents-recycle-bin',
         downloadUrl: getContentUrl(item.id),
+        downloadDisabled: !!downloadDisabled,
       }],
       id: item.id,
     }}));
