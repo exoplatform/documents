@@ -54,6 +54,7 @@ import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.constant.FileListingType;
 import org.exoplatform.documents.exception.DocumentContentRefusedException;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.exception.PublicLinkRefusedException;
 import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
 import org.exoplatform.documents.exception.DownloadEndedRefusedException;
 import org.exoplatform.documents.constant.PublicLinkAccess;
@@ -2668,40 +2669,54 @@ public class DocumentFileRestTest {
     verifyNoInteractions(externalDownloadService, publicDocumentAccessService);
   }
 
+  /**
+   * A file of a public link is sent as it is read, never held whole in memory:
+   * the answer is a stream that closes the file's content once it is sent.
+   */
   @Test
-  public void downloadDocument() {
-    DownloadItem downloadItem = new DownloadItem();
-    downloadItem.setItemName("test.pdf");
-    downloadItem.setItemId("123");
-    byte[] bytes = "test".getBytes();
-    ByteArrayOutputStream outputStream = new ByteArrayOutputStream(bytes.length);
-    outputStream.write(bytes, 0, bytes.length);
-    downloadItem.setItemContent(outputStream);
-    downloadItem.setMimeType("application/pdf");
+  public void downloadDocument() throws Exception {
     Response response = documentFileRest.downloadDocument(null, null);
     assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
     assertNoStore(response);
-    when(publicDocumentAccessService.getLinkAccess("123", null)).thenReturn(PublicLinkAccess.EXPIRED,
-                                                                          PublicLinkAccess.INVALID_PASSWORD,
-                                                                          PublicLinkAccess.GRANTED);
-    response = documentFileRest.downloadDocument("123", null);
+    when(externalDownloadService.openDocumentDownload("123", "late")).thenThrow(new PublicLinkRefusedException("123", PublicLinkAccess.EXPIRED));
+    when(externalDownloadService.openDocumentDownload("123", "wrong")).thenThrow(new PublicLinkRefusedException("123",
+                                                                                                                 PublicLinkAccess.INVALID_PASSWORD));
+    response = documentFileRest.downloadDocument("123", "late");
     assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
+    assertEquals("access expired", response.getEntity());
     assertNoStore(response);
-    response = documentFileRest.downloadDocument("123", null);
+    response = documentFileRest.downloadDocument("123", "wrong");
     assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
+    assertEquals("access is not valid", response.getEntity());
     assertNoStore(response);
-    when(externalDownloadService.getDocumentDownloadItem("123")).thenReturn(null, downloadItem);
+    java.util.concurrent.atomic.AtomicBoolean contentClosed = new java.util.concurrent.atomic.AtomicBoolean();
+    DownloadContent file = new DownloadContent("123", "test file.pdf", "application/pdf", 4, new java.io.ByteArrayInputStream("test".getBytes()) {
+      @Override
+      public void close() {
+        contentClosed.set(true);
+      }
+    });
+    when(externalDownloadService.openDocumentDownload("123", null)).thenThrow(new ObjectNotFoundException("gone")).thenReturn(file);
     response = documentFileRest.downloadDocument("123", null);
     assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
     assertNoStore(response);
     response = documentFileRest.downloadDocument("123", null);
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
     assertNoStore(response);
-    when(externalDownloadService.getDocumentDownloadItem("123")).thenThrow(RuntimeException.class);
+    assertEquals("application/pdf", String.valueOf(response.getMetadata().getFirst("Content-Type")));
+    assertEquals("attachment; filename=\"test%20file.pdf\"; filename*=UTF-8''test%20file.pdf",
+                 response.getMetadata().getFirst("Content-Disposition"));
+    assertEquals("the browser shows the download's size", "4", String.valueOf(response.getMetadata().getFirst("Content-Length")));
+    assertTrue("the file is sent as it is read", response.getEntity() instanceof javax.ws.rs.core.StreamingOutput);
+    assertFalse("the content stays open until it is sent", contentClosed.get());
+    ByteArrayOutputStream sent = new ByteArrayOutputStream();
+    ((javax.ws.rs.core.StreamingOutput) response.getEntity()).write(sent);
+    assertEquals("test", sent.toString());
+    assertTrue("the content, and the session it is read through, are closed once sent", contentClosed.get());
+    when(externalDownloadService.openDocumentDownload("123", null)).thenThrow(RuntimeException.class);
     response = documentFileRest.downloadDocument("123", null);
     assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
     assertNoStore(response);
-
   }
 
   /**
@@ -2711,10 +2726,7 @@ public class DocumentFileRestTest {
    */
   @Test
   public void downloadFolderOfAPublicLinkPastTheLimitsAnswersAnErrorAndLogsOneWarning() throws Exception {
-    DownloadItem folderItem = new DownloadItem("456", "folder", null, null);
-    when(publicDocumentAccessService.getLinkAccess("456", null)).thenReturn(PublicLinkAccess.GRANTED);
-    when(externalDownloadService.getDocumentDownloadItem("456")).thenReturn(folderItem);
-    when(externalDownloadService.downloadZippedFolder("456")).thenThrow(new DownloadTooLargeException("The download visits more than 5 items"));
+    when(externalDownloadService.openDocumentDownload("456", null)).thenThrow(new DownloadTooLargeException("The download visits more than 5 items"));
     ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(DocumentFileRest.class);
     ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
                                                                                              new ch.qos.logback.core.read.ListAppender<>();
@@ -2745,11 +2757,14 @@ public class DocumentFileRestTest {
   /**
    * A protected document's link is answered on every endpoint as a node with
    * no link: the downloads as an expired link, the public link page as 404,
-   * each private and no-store, and nothing of the document is read.
+   * each private and no-store, and the document is neither checked for a
+   * download nor opened.
    */
   @Test
   public void aProtectedDocumentLinkIsAnsweredAsNoLinkOnEveryEndpoint() throws Exception {
     when(publicDocumentAccessService.getLinkAccess("123", "password")).thenReturn(PublicLinkAccess.NONE);
+    when(externalDownloadService.openDocumentDownload("123", "password")).thenThrow(new PublicLinkRefusedException("123",
+                                                                                                                   PublicLinkAccess.NONE));
     when(publicDocumentAccessService.getPublicDocumentInfo("123")).thenThrow(new ObjectNotFoundException("no link"));
 
     Response response = documentFileRest.downloadDocument("123", "password");
@@ -2766,9 +2781,8 @@ public class DocumentFileRestTest {
     assertNull(response.getEntity());
     assertNoStore(response);
 
-    verify(externalDownloadService, never()).getDocumentDownloadItem(anyString());
     verify(externalDownloadService, never()).checkDocumentDownload(anyString());
-    verify(publicDocumentAccessService, times(2)).getLinkAccess("123", "password");
+    verify(publicDocumentAccessService, times(1)).getLinkAccess("123", "password");
   }
 
   private static void assertNoStore(Response response) {
@@ -2823,52 +2837,46 @@ public class DocumentFileRestTest {
     response = documentFileRest.checkDocumentDownload("", null);
     assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
     assertNoStore(response);
-    verify(externalDownloadService, never()).getDocumentDownloadItem(anyString());
+    verify(externalDownloadService, never()).openDocumentDownload(anyString(), nullable(String.class));
     verify(externalDownloadService, never()).downloadZippedFolder(anyString());
   }
 
   /**
    * A folder link the creator's rights cannot archive (no creator recorded,
-   * creator gone or disabled, folder unreadable by the creator) answers 404; a
-   * file link never asks for the creator (EXO-91530).
+   * creator gone or disabled, folder unreadable by the creator) answers 404;
+   * a folder's zip is sent as it is read from its file, whose stream closing
+   * deletes it (EXO-91530).
    */
   @Test
   public void downloadFolderOfAPublicLinkTheCreatorCannotArchiveIsNotFound() throws Exception {
-    DownloadItem folderItem = new DownloadItem("456", "folder", null, null);
-    when(publicDocumentAccessService.getLinkAccess("456", null)).thenReturn(PublicLinkAccess.GRANTED);
-    when(externalDownloadService.getDocumentDownloadItem("456")).thenReturn(folderItem);
-    when(externalDownloadService.downloadZippedFolder("456")).thenThrow(ObjectNotFoundException.class);
+    when(externalDownloadService.openDocumentDownload("456", null)).thenThrow(ObjectNotFoundException.class);
 
     Response response = documentFileRest.downloadDocument("456", null);
     assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
     assertNoStore(response);
 
     reset(externalDownloadService);
-    when(externalDownloadService.getDocumentDownloadItem("456")).thenReturn(folderItem);
     java.util.concurrent.atomic.AtomicBoolean zipClosed = new java.util.concurrent.atomic.AtomicBoolean();
-    when(externalDownloadService.downloadZippedFolder("456")).thenReturn(new java.io.ByteArrayInputStream("zip".getBytes()) {
-      @Override
-      public void close() {
-        zipClosed.set(true);
-      }
-    });
+    when(externalDownloadService.openDocumentDownload("456", null)).thenReturn(new DownloadContent("456",
+                                                                                             "folder.zip",
+                                                                                             "application/zip",
+                                                                                             3,
+                                                                                             new java.io.ByteArrayInputStream("zip".getBytes()) {
+                                                                                               @Override
+                                                                                               public void close() {
+                                                                                                 zipClosed.set(true);
+                                                                                               }
+                                                                                             }));
     response = documentFileRest.downloadDocument("456", null);
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
     assertEquals("application/zip", String.valueOf(response.getMetadata().getFirst("Content-Type")));
+    assertEquals("attachment; filename=\"folder.zip\"; filename*=UTF-8''folder.zip",
+                 response.getMetadata().getFirst("Content-Disposition"));
     ByteArrayOutputStream zipSent = new ByteArrayOutputStream();
     ((javax.ws.rs.core.StreamingOutput) response.getEntity()).write(zipSent);
     assertEquals("zip", zipSent.toString());
     assertTrue("the zip's stream, whose closing deletes the zip, is closed once sent", zipClosed.get());
     assertTrue("a zip is never kept by a cache", String.valueOf(response.getMetadata().getFirst("Cache-Control")).contains("no-store"));
-
-    ByteArrayOutputStream content = new ByteArrayOutputStream();
-    content.write(1);
-    DownloadItem fileItem = new DownloadItem("789", "file.txt", content, "text/plain");
-    when(publicDocumentAccessService.getLinkAccess("789", null)).thenReturn(PublicLinkAccess.GRANTED);
-    when(externalDownloadService.getDocumentDownloadItem("789")).thenReturn(fileItem);
-    response = documentFileRest.downloadDocument("789", null);
-    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
-    verify(externalDownloadService, never()).downloadZippedFolder("789");
   }
 
   @Test

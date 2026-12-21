@@ -1,6 +1,9 @@
 package org.exoplatform.documents.service;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.constant.PublicLinkAccess;
+import org.exoplatform.documents.exception.PublicLinkRefusedException;
+import org.exoplatform.documents.model.DownloadContent;
 import org.exoplatform.documents.model.DownloadItem;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.storage.DocumentFileStorage;
@@ -35,6 +38,8 @@ public class ExternalDownloadServiceImplTest {
 
   private IdentityManager             identityManager;
 
+  private PublicDocumentAccessService publicDocumentAccessService;
+
   private ExternalDownloadService     externalDownloadService;
 
   @Before
@@ -43,10 +48,13 @@ public class ExternalDownloadServiceImplTest {
     publicDocumentAccessStorage = mock(PublicDocumentAccessStorage.class);
     documentFileService = mock(DocumentFileService.class);
     identityManager = mock(IdentityManager.class);
+    publicDocumentAccessService = mock(PublicDocumentAccessService.class);
+    when(publicDocumentAccessService.getLinkAccess(anyString(), nullable(String.class))).thenReturn(PublicLinkAccess.GRANTED);
     externalDownloadService = new ExternalDownloadServiceImpl(documentFileStorage,
                                                               publicDocumentAccessStorage,
                                                               documentFileService,
-                                                              identityManager);
+                                                              identityManager,
+                                                              publicDocumentAccessService);
   }
 
   @Test
@@ -210,6 +218,72 @@ public class ExternalDownloadServiceImplTest {
     assertThrows(ObjectNotFoundException.class, () -> externalDownloadService.downloadZippedFolder(FOLDER_ID));
     verify(documentFileStorage, never()).getDocumentDownloadItem(anyString());
     verify(documentFileStorage, never()).getDocumentDownloadInfo(anyString());
+    verify(documentFileStorage, never()).downloadFolder(anyString(), nullable(org.exoplatform.services.security.Identity.class));
+  }
+
+  /**
+   * A file of a public link is handed as the storage opened it, read as it is
+   * sent, with its length, and never asks for the link's creator; a folder is
+   * handed as its zip, named after it, with the zip's length, built with the
+   * creator's rights.
+   */
+  @Test
+  public void openDocumentDownloadHandsAFileAsItIsReadAndAFolderAsItsZip() throws Exception {
+    assertThrows(IllegalArgumentException.class, () -> externalDownloadService.openDocumentDownload(null, null));
+
+    DownloadContent file = new DownloadContent("789", "report.pdf", "application/pdf", 1, new java.io.ByteArrayInputStream(new byte[] { 7 }));
+    when(documentFileStorage.openDocumentDownload("789")).thenReturn(file);
+    assertSame(file, externalDownloadService.openDocumentDownload("789", "secret"));
+    verify(publicDocumentAccessService).getLinkAccess("789", "secret");
+    verify(publicDocumentAccessStorage, never()).getPublicDocumentAccessByNodeId(anyString());
+    verify(documentFileStorage, never()).downloadFolder(anyString(), nullable(org.exoplatform.services.security.Identity.class));
+
+    org.exoplatform.services.security.Identity creatorAclIdentity = mockLinkCreator(true, false);
+    java.nio.file.Path zip = Files.createTempFile("test", "test.zip");
+    Files.write(zip, new byte[] { 1, 2, 3 });
+    when(documentFileStorage.openDocumentDownload(FOLDER_ID)).thenReturn(new DownloadContent(FOLDER_ID, "Folder", null, -1, null));
+    when(documentFileStorage.downloadFolder(FOLDER_ID, creatorAclIdentity)).thenReturn(zip.toString());
+    try (DownloadContent folder = externalDownloadService.openDocumentDownload(FOLDER_ID, null)) {
+      assertEquals(FOLDER_ID, folder.itemId());
+      assertEquals("Folder.zip", folder.itemName());
+      assertEquals("application/zip", folder.mimeType());
+      assertEquals(3, folder.size());
+      assertArrayEquals(new byte[] { 1, 2, 3 }, folder.content().readAllBytes());
+    }
+    assertFalse("the zip is deleted once its content is closed", Files.exists(zip));
+  }
+
+  /**
+   * A link that does not serve its document, a wrong password, an expired
+   * link, no link or a protected document's link, refuses with what it
+   * answered, before the document is opened (the link's own decision, which
+   * reads the document's trash state and space, is mocked here).
+   */
+  @Test
+  public void openDocumentDownloadOfALinkThatRefusesItReadsNothing() throws Exception {
+    for (PublicLinkAccess refusal : new PublicLinkAccess[] { PublicLinkAccess.INVALID_PASSWORD, PublicLinkAccess.EXPIRED,
+        PublicLinkAccess.NONE }) {
+      when(publicDocumentAccessService.getLinkAccess(FOLDER_ID, "given")).thenReturn(refusal);
+      PublicLinkRefusedException refused = assertThrows(PublicLinkRefusedException.class,
+                                                        () -> externalDownloadService.openDocumentDownload(FOLDER_ID, "given"));
+      assertEquals(refusal, refused.getAccess());
+    }
+    verifyNoInteractions(documentFileStorage, publicDocumentAccessStorage);
+  }
+
+  /**
+   * A document no longer there, or sent to the trash after its link was
+   * decided (the link is granted here), is not found: nothing of it is opened.
+   * A document already in the trash is refused by the link's own decision.
+   */
+  @Test
+  public void openDocumentDownloadOfAMissingOrTrashedDocumentIsNotFound() throws Exception {
+    assertThrows(ObjectNotFoundException.class, () -> externalDownloadService.openDocumentDownload(FOLDER_ID, null));
+
+    when(documentFileStorage.isDocumentInTrash(FOLDER_ID)).thenReturn(true);
+    when(documentFileStorage.openDocumentDownload(FOLDER_ID)).thenReturn(new DownloadContent(FOLDER_ID, "Folder", null, -1, null));
+    assertThrows(ObjectNotFoundException.class, () -> externalDownloadService.openDocumentDownload(FOLDER_ID, null));
+    verify(documentFileStorage, times(1)).openDocumentDownload(FOLDER_ID);
     verify(documentFileStorage, never()).downloadFolder(anyString(), nullable(org.exoplatform.services.security.Identity.class));
   }
 
