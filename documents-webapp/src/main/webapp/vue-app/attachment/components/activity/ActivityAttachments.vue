@@ -56,7 +56,9 @@ export default {
           editable: this.isFileEditable(attachment),
           readable: this.isFileReadable(attachment),
           path: attachment.docPath,
-          source: 'documents'
+          source: 'documents',
+          // its space keeps its documents inside: the preview and the card disable their download
+          downloadDisabled: !!attachment.keptInsideSpace,
         });
       });
       return attachments;

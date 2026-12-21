@@ -201,14 +201,18 @@ export default {
       } else if (this.isFileReadable)  {
         this.$documentsUtils.openLink(this.$documentsUtils.getEditorUrl(this.result,'view'), '_blank');
       } else {
-        const file = {
-          'id': this.fileId,
-          'mimetype': this.result?.fileType,
-          'downloadUrl': this.downloadUrl,
-          'filename': this.result?.filename,
-          'source': 'documents'
-        };
-        document.dispatchEvent(new CustomEvent('open-attachments-preview', {detail: {'attachments': [file],'id': this.fileId }}));
+        // a search result carries no keep-inside flag: the document tells it
+        this.$documentsUtils.isKeptInsideSpace(this.fileId).then(downloadDisabled => {
+          const file = {
+            'id': this.fileId,
+            'mimetype': this.result?.fileType,
+            'downloadUrl': this.downloadUrl,
+            'filename': this.result?.filename,
+            'source': 'documents',
+            'downloadDisabled': downloadDisabled,
+          };
+          document.dispatchEvent(new CustomEvent('open-attachments-preview', {detail: {'attachments': [file],'id': this.fileId }}));
+        });
       }
     },
     showInfo() {

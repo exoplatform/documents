@@ -18,7 +18,7 @@
 import './initComponents.js';
 import '../documents-icons-extension/extensions.js';
 
-import * as spaceSecuritySettingsService from './js/SpaceSecuritySettingsService.js';
+import * as spaceSecuritySettingsService from '../../js/SpaceSecuritySettingsService.js';
 import * as spaceDocumentsExposureService from './js/SpaceDocumentsExposureService.js';
 
 if (!Vue.prototype.$spaceSecuritySettingsService) {

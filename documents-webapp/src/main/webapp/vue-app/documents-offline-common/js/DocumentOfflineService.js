@@ -83,6 +83,10 @@ export async function downloadFavorites() {
 
 export async function saveFile(fileId) {
   const file = await retrieveFileById(fileId);
+  if (file?.acl?.keptInsideSpace) {
+    // its space keeps its documents inside: no copy is stored on the device
+    return;
+  }
   const fileAttachment = await Vue.prototype.$attachmentService.getAttachmentById(file.id);
   if (fileAttachment?.downloadUrl?.length) {
     const downloadUrl = fileAttachment.downloadUrl.replaceAll('%', '%25').replaceAll('[', '%5b').replaceAll(']', '%5d').replaceAll('+', '%2B');

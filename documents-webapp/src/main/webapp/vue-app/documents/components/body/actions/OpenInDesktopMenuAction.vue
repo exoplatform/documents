@@ -17,10 +17,23 @@
 
 -->
 <template>
-  <document-action-item
-    :icon="icon"
-    :label="$t('documents.label.openInDesktop')"
-    @click="openDialog" />
+  <v-tooltip
+    :disabled="!keptInside"
+    content-class="keptInsideDownloadTooltip"
+    bottom>
+    <template #activator="{on}">
+      <div class="openInDesktopMenuAction" v-on="on">
+        <document-action-item
+          :icon="icon"
+          :icon-extra-class="keptInside ? 'icon-disabled-color' : null"
+          :label="$t('documents.label.openInDesktop')"
+          :label-extra-class="keptInside ? 'text-disabled-color' : null"
+          :disabled="keptInside"
+          @click="openDialog" />
+      </div>
+    </template>
+    <span>{{ $t('documents.tooltip.keptInsideSpace.download') }}</span>
+  </v-tooltip>
 </template>
 <script>
 export default {
@@ -39,6 +52,10 @@ export default {
     },
     icon() {
       return this.iconExtension.class;
+    },
+    // The desktop client reads the document through WebDAV, which a space keeping its documents inside refuses
+    keptInside() {
+      return !!this.file?.acl?.keptInsideSpace;
     },
   },
   methods: {

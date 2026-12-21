@@ -198,7 +198,8 @@ export default {
             mimetype: this.fileType,
             downloadUrl: this.downloadUrl,
             filename: this.fileName,
-            source: 'documents'
+            source: 'documents',
+            downloadDisabled: !!this.file?.acl?.keptInsideSpace,
           }],
           id: this.id,
         }}));

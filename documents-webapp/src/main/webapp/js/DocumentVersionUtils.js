@@ -43,7 +43,8 @@ export function openFileVersion(version, supportedDocuments, getIcon) {
             openLink(getEditorUrl(file, 'view'), '_blank');
           }
         } else {
-          const versionFile = {'id': file.id, 'filename': attachment.name, 'mimetype': attachment.mimeType, 'source': 'documents', 'downloadUrl': file.downloadUrl, 'icon': getIcon(attachment)};
+          const versionFile = {'id': file.id, 'filename': attachment.name, 'mimetype': attachment.mimeType, 'source': 'documents', 'downloadUrl': file.downloadUrl, 'icon': getIcon(attachment),
+            'downloadDisabled': !!attachment.acl?.keptInsideSpace};
           document.dispatchEvent(new CustomEvent('open-attachments-preview', {detail: {'attachments': [versionFile], 'id': file.id}}));
           return attachment;
         }

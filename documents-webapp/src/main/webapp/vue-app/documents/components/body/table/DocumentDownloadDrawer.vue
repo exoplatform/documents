@@ -154,6 +154,12 @@ export default {
           this.close();
         }, 500);
       }
+      if (this.downloadStatus === 'refused') {
+        // a refused download has ended on the server: nothing is left to cancel
+        this.downloading = false;
+        // after the flush: the drawer reads confirm-close as a prop, which still asks a confirmation in this tick
+        this.$nextTick(this.close);
+      }
     });
   },
   methods: {

@@ -445,7 +445,8 @@ export default {
         const files = [];
         this.attachments.forEach((item) => {
           if (!this.isSupported(item)) {
-            files.push({'id': item.id,'filename': item.title,'mimetype': item.mimetype,'downloadUrl': item.downloadUrl,'icon': this.getFileIcon(item)});
+            files.push({'id': item.id,'filename': item.title,'mimetype': item.mimetype,'downloadUrl': item.downloadUrl,'icon': this.getFileIcon(item),
+              'downloadDisabled': !!item.acl?.keptInsideSpace});
           }
         }
         );

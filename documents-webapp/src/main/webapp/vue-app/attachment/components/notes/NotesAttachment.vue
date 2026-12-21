@@ -221,7 +221,8 @@ export default {
       const file = event?.detail;
       const files = [];
       this.attachments.forEach((item) => {
-        files.push({'id': item.id,'filename': item.title,'mimetype': item.mimetype,'downloadUrl': item.downloadUrl,'icon': this.getFileIcon(item)});}
+        files.push({'id': item.id,'filename': item.title,'mimetype': item.mimetype,'downloadUrl': item.downloadUrl,'icon': this.getFileIcon(item),
+          'downloadDisabled': !!item.acl?.keptInsideSpace});}
       );
       document.dispatchEvent(new CustomEvent('open-attachments-preview', {detail: {'attachments': files,'id': file.id }}));
     },

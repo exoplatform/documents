@@ -75,8 +75,8 @@
           </v-stepper-content>
           <v-stepper-step
             :step="2"
-            class="ma-0 pa-0"
-            editable>
+            :editable="!disabledNextStep"
+            class="ma-0 pa-0">
             {{ $t('UserSettings.documents.webdav.mapNetworkDrive') }}
           </v-stepper-step>
           <v-stepper-content :step="2" class="py-2 px-0 ma-0 no-border">
@@ -166,14 +166,25 @@
           @click="close">
           {{ $t('UserSettings.documents.webdav.close') }}
         </v-btn>
-        <v-btn
+        <v-tooltip
           v-if="stepper < 2"
-          :disabled="disabledNextStep"
-          :loading="saving"
-          class="btn primary"
-          @click="stepper++">
-          {{ $t('UserSettings.documents.webdav.next') }}
-        </v-btn>
+          :disabled="!spaceKeptInside"
+          content-class="keptInsideDownloadTooltip"
+          top>
+          <template #activator="{on}">
+            <!-- a disabled button receives no hover: the wrapper carries the tooltip -->
+            <div class="webdavMapDriveNext" v-on="on">
+              <v-btn
+                :disabled="disabledNextStep"
+                :loading="saving"
+                class="btn primary"
+                @click="stepper++">
+                {{ $t('UserSettings.documents.webdav.next') }}
+              </v-btn>
+            </div>
+          </template>
+          <span>{{ $t('documents.tooltip.keptInsideSpace.download') }}</span>
+        </v-tooltip>
       </div>
     </template>
   </exo-drawer>
@@ -189,6 +200,8 @@ export default {
     spaceIdentity: null,
     spaceIdentityId: null,
     spaceIdentityRemoteId: null,
+    // the picked space keeps its documents inside: WebDAV refuses its drive
+    spaceKeptInside: false,
     hrefCopied: false,
     canCopy: false,
     tipsByOs: {
@@ -266,7 +279,7 @@ export default {
       return this.tips.images?.step4;
     },
     disabledNextStep() {
-      return this.driveType === 'SPACE' && !this.spaceIdentityId;
+      return this.driveType === 'SPACE' && (!this.spaceIdentityId || this.spaceKeptInside);
     },
     spaceSuggesterLabels() {
       return {
@@ -282,7 +295,7 @@ export default {
         return `${window.location.origin}/webdav/drives`;
       } else if (this.driveType === 'PERSONAL') {
         return `${window.location.origin}/webdav/drives/d/${this.driveSegment(this.userFullName, eXo.env.portal.userIdentityId)}`;
-      } else if (this.driveType === 'SPACE' && this.spaceIdentityId) {
+      } else if (this.driveType === 'SPACE' && this.spaceIdentityId && !this.spaceKeptInside) {
         // getIdentitySegmentName addresses a Space by
         // defaultIfBlank(remoteId, id) — same fallback as the personal drive
         return `${window.location.origin}/webdav/drives/d/${this.driveSegment(this.spaceIdentityRemoteId || this.spaceIdentityId, this.spaceIdentityId)}`;
@@ -301,8 +314,19 @@ export default {
     async spaceIdentity() {
       this.spaceIdentityId = null;
       this.spaceIdentityRemoteId = null;
+      this.spaceKeptInside = false;
       if (this.spaceIdentity) {
+        const picked = this.spaceIdentity;
         const identity = await this.$identityService.getIdentityByProviderIdAndRemoteId(this.spaceIdentity.providerId, this.spaceIdentity.remoteId);
+        // a failed read leaves the drive offered: WebDAV refuses it anyway
+        const keptInside = identity?.space?.id
+          ? await this.$spaceSecuritySettingsService.getSpaceSecuritySettings(identity.space.id).then(settings => !!settings?.keepDocumentsInside).catch(() => false)
+          : false;
+        if (picked !== this.spaceIdentity) {
+          // another space was picked meanwhile: its own read decides
+          return;
+        }
+        this.spaceKeptInside = keptInside;
         this.spaceIdentityId = identity?.id;
         this.spaceIdentityRemoteId = identity?.remoteId || this.spaceIdentity.remoteId;
       }
