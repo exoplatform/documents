@@ -1107,7 +1107,10 @@ public class TrashStorageImpl implements TrashStorage {
 
     if (restoreWorkspace.equals(trashWorkspaceName)) {
       // Back into the drive it was deleted from, the node is no arrival (481621).
+      String nodeId = ((ExtendedNode) trashNode).getIdentifier();
       driveMark.moveBack(trashNodeSession, trashNodePath, restorePath);
+      // Taken off once the node is back, since the move's test reads it.
+      driveMark.unmark(((ExtendedSession) restoreSession).getNodeByIdentifier(nodeId));
     } else {
       //clone node
       restoreSession.getWorkspace().clone(trashWorkspaceName, trashNodePath, restorePath, true);

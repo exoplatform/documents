@@ -653,20 +653,24 @@ class RecycleBinSpaceSecurityRepositoryTest {
   }
 
   /**
-   * John's document restored to its drive through the trash's own restore
-   * ({@link TrashStorageImpl#restoreFromTrash}), not the bin's: it takes the
-   * bin's test, so it is no arrival either (481621) and keeps its own list,
-   * 480367's rule removing his entry, which everyone's read kept aside
-   * matches. Mutant: the trash's restore moving the node back without the
-   * drive mark's test (the space's entries merged).
+   * John's document, which everyone reads, restored to its drive through the
+   * trash's own restore ({@link TrashStorageImpl#restoreFromTrash}), not the
+   * bin's: it takes the bin's test, so it is no arrival (481621) and takes no
+   * entry of the space. The bin's deletion kept everyone's read aside, and
+   * 480367's rule removes john's entry, which that read matches; this route
+   * never gives the read back (EXO-97850), so the document is left to the
+   * administrators. The restore takes off the drive mark. Mutants: the trash's
+   * restore moving the node back without the drive mark's test (the space's
+   * entries merged); the restore leaving the mark on the node.
    */
   @Test
-  void aDocumentRestoredToItsDriveThroughTheTrashsOwnRestoreKeepsItsOwnList() throws Exception {
+  void aDocumentEveryoneReadsRestoredThroughTheTrashsOwnRestoreIsLeftToTheAdministrators() throws Exception {
     restoreThroughTheTrash(JOHN);
 
     Map<String, List<String>> restored = accessList();
     assertEquals(Set.of(DocumentArrival.ADMINISTRATORS), restored.keySet());
     assertTrue(restored.get(DocumentArrival.ADMINISTRATORS).containsAll(List.of(EVERY_RIGHT)), restored.toString());
+    assertFalse(isMarked());
     verify(recorder, never()).record(any());
   }
 

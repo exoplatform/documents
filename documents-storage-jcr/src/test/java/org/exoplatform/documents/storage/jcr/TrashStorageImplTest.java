@@ -66,6 +66,7 @@ import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
+import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
@@ -120,7 +121,7 @@ public class TrashStorageImplTest {
     repository = mock(ManageableRepository.class);
     repositoryEntry = mock(RepositoryEntry.class);
     sessionProvider = mock(SessionProvider.class);
-    session = mock(Session.class);
+    session = mock(ExtendedSession.class);
     trashStorage = new TrashStorageImpl(repositoryService, sessionProviderService, listenerService, mock(org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator.class), identityManager, mock(org.exoplatform.social.core.space.spi.SpaceService.class), mock(org.exoplatform.services.cms.documents.TrashService.class), getParams());
   }
   @Test
@@ -192,6 +193,7 @@ public class TrashStorageImplTest {
     lenient().when(node.getParent()).thenReturn(node);
     lenient().when(((SessionImpl)node.getSession()).getActionHandler()).thenReturn(sessionActionInterceptor);
     lenient().when(session.getNodeByUUID(eq("id123"))).thenReturn(node);
+    lenient().when(((ExtendedSession) session).getNodeByIdentifier(any())).thenReturn(node);
     lenient().when(session.itemExists(anyString())).thenReturn(true);
     lenient().when(session.getItem(anyString())).thenReturn(node);
     lenient().when(node.isNodeType(NodeTypeConstants.RESTORE_WORKSPACE)).thenReturn(true);
