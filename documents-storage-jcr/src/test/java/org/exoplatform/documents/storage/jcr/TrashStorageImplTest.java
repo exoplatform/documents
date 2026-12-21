@@ -82,6 +82,7 @@ import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
 
+import java.util.Iterator;
 import java.util.List;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -223,6 +224,30 @@ public class TrashStorageImplTest {
    */
   @Test
   public void testACloneBackToAnotherWorkspaceGivesTheKeptAccessToTheClone() throws Exception {
+    Node cloned = sameNameNode("cloned-id", 1);
+
+    restoreToAnotherWorkspace(cloned, cloned);
+
+    verify(trashService).giveKeptAccess("otherWorkspace", "cloned-id");
+  }
+
+  /**
+   * A clone back to a folder that took a node of its name meanwhile lands
+   * after it as the next same-name sibling: the kept access is given back to
+   * the clone, not to the node at the restore path. Mutant: the id read at the
+   * restore path (the node already there).
+   */
+  @Test
+  public void testACloneBackBesideANodeOfItsNameGivesTheKeptAccessToTheClone() throws Exception {
+    Node alreadyThere = sameNameNode("already-there-id", 1);
+    Node cloned = sameNameNode("cloned-id", 2);
+
+    restoreToAnotherWorkspace(alreadyThere, alreadyThere, cloned);
+
+    verify(trashService).giveKeptAccess("otherWorkspace", "cloned-id");
+  }
+
+  private void restoreToAnotherWorkspace(Node atRestorePath, Node... sameNameNodes) throws Exception {
     String username = "testuser";
     String currentRepository = "Collaboration";
     String path = "/document/name123";
@@ -274,23 +299,37 @@ public class TrashStorageImplTest {
     lenient().when(session.getItem(anyString())).thenReturn(node);
     lenient().when(node.isNodeType(NodeTypeConstants.RESTORE_WORKSPACE)).thenReturn(true);
     lenient().when(node.isNodeType(RESTORE_PATH)).thenReturn(true);
-    lenient().when(node.isNodeType(NodeTypeConstants.MIX_REFERENCEABLE)).thenReturn(true);
+    // Not referenceable, as a node whose id changes in a clone is.
+    lenient().when(node.isNodeType(NodeTypeConstants.MIX_REFERENCEABLE)).thenReturn(false);
     lenient().when(node.isNodeType(NodeTypeConstants.EXO_RESTORE_LOCATION)).thenReturn(true);
     lenient().when(node.getNodes()).thenReturn(nodeIterator);
     lenient().when(node.getPrimaryNodeType()).thenReturn(nodeType);
     lenient().when(node.getPrimaryNodeType().getName()).thenReturn(NodeTypeConstants.NT_FILE);
-
-
     lenient().when(((ExtendedNode) node).getIdentifier()).thenReturn("trashed-id");
-    Node cloned = Mockito.mock(NodeImpl.class);
-    lenient().when(((ExtendedNode) cloned).getIdentifier()).thenReturn("cloned-id");
-    lenient().when(cloned.getParent()).thenReturn(node);
-    lenient().when(cloned.getName()).thenReturn("name123");
-    lenient().when(session.getItem(path)).thenReturn(cloned);
+    Node folder = Mockito.mock(NodeImpl.class);
+    for (Node sameNameNode : sameNameNodes) {
+      lenient().when(sameNameNode.getParent()).thenReturn(folder);
+    }
+    lenient().when(folder.getNodes("name123")).thenAnswer(invocation -> nodesOf(sameNameNodes));
+    lenient().when(session.getItem(path)).thenReturn(atRestorePath);
 
     trashStorage.restoreFromTrash("/trash/document/name123", sessionProvider);
+  }
 
-    verify(trashService).giveKeptAccess("otherWorkspace", "cloned-id");
+  private static Node sameNameNode(String id, int index) throws Exception {
+    Node sameNameNode = Mockito.mock(NodeImpl.class);
+    lenient().when(((ExtendedNode) sameNameNode).getIdentifier()).thenReturn(id);
+    lenient().when(sameNameNode.getName()).thenReturn("name123");
+    lenient().when(sameNameNode.getIndex()).thenReturn(index);
+    return sameNameNode;
+  }
+
+  private static NodeIterator nodesOf(Node... nodes) {
+    Iterator<Node> iterator = List.of(nodes).iterator();
+    NodeIterator nodeIterator = Mockito.mock(NodeIterator.class);
+    lenient().when(nodeIterator.hasNext()).thenAnswer(invocation -> iterator.hasNext());
+    lenient().when(nodeIterator.nextNode()).thenAnswer(invocation -> iterator.next());
+    return nodeIterator;
   }
 
   private InitParams getParams() {

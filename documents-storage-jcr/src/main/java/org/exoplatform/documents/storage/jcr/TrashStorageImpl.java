@@ -1114,8 +1114,10 @@ public class TrashStorageImpl implements TrashStorage {
     } else {
       //clone node
       restoreSession.getWorkspace().clone(trashWorkspaceName, trashNodePath, restorePath, true);
-      // A node that is not referenceable has another id in the clone.
-      nodeId = ((ExtendedNode) restoreSession.getItem(restorePath)).getIdentifier();
+      // A node that is not referenceable has another id in the clone, which
+      // lands after the nodes of its name the folder already holds.
+      Node sameNameNode = (Node) restoreSession.getItem(restorePath);
+      nodeId = ((ExtendedNode) getLastSameNameNode(sameNameNode.getParent(), sameNameNode.getName())).getIdentifier();
       trashNodeSession.getItem(trashNodePath).remove();
     }
 
