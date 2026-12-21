@@ -22,6 +22,8 @@ import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 
+import org.springframework.stereotype.Service;
+
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.cms.documents.security.RecycleBinDriveMark;
@@ -38,8 +40,11 @@ import org.exoplatform.social.core.space.spi.SpaceService;
  * restore to the node's own drive when that owner is the owner of the drive
  * the destination lies in, the test the Recycle Bin's restore takes: the move
  * is then held for the move listener ({@link RestoreToOwnDrive}). The trash's
- * restores and the quarantine's release move through it (481621).
+ * restores and the quarantine's release move through it (481621). A Spring
+ * service, which the Kernel-Spring bridge exports to the portal container
+ * under its class: ecms and dlp find it by the contract's type.
  */
+@Service
 public class JCRRecycleBinDriveMark implements RecycleBinDriveMark {
 
   private final NodeHierarchyCreator nodeHierarchyCreator;
