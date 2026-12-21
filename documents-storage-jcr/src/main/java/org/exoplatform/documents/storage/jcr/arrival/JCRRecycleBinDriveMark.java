@@ -29,6 +29,8 @@ import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.cms.documents.security.RecycleBinDriveMark;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
+import org.exoplatform.services.log.ExoLogger;
+import org.exoplatform.services.log.Log;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
@@ -47,6 +49,8 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 @Service
 public class JCRRecycleBinDriveMark implements RecycleBinDriveMark {
 
+  private static final Log           LOG = ExoLogger.getLogger(JCRRecycleBinDriveMark.class);
+
   private final NodeHierarchyCreator nodeHierarchyCreator;
 
   private final IdentityManager      identityManager;
@@ -62,13 +66,14 @@ public class JCRRecycleBinDriveMark implements RecycleBinDriveMark {
   }
 
   /**
-   * {@inheritDoc} A path in no drive leaves the node with no owner: a mark it
-   * already carries loses its owner.
+   * {@inheritDoc} A path whose drive is not resolved, logged with the path,
+   * leaves the node with no owner: a mark it already carries loses its owner.
    */
   @Override
   public void mark(Node node, String takenFromPath) throws RepositoryException {
     String ownerId = resolveOwner(takenFromPath);
     if (ownerId == null) {
+      LOG.info("No drive resolved for {}: the node taken from it records none and arrives where it is put back", takenFromPath);
       if (node.hasProperty(NodeTypeConstants.RECYCLE_BIN_OWNER)) {
         checkOut(node);
         node.getProperty(NodeTypeConstants.RECYCLE_BIN_OWNER).remove();
