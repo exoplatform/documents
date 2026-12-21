@@ -48,6 +48,8 @@
               :aria-label="$t('documents.settings.button.tooltip')"
               :title="$t('documents.settings.button.tooltip')"
               class="hover-reveal"
+              width="36"
+              height="36"
               icon
               @click="$root.$emit('open-document-settings')">
               <v-icon size="20">fa-cog</v-icon>
