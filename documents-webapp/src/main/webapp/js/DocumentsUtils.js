@@ -15,7 +15,7 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-import { getDocumentPathInDrive } from './DocumentFileService.js';
+import { getDocumentById, getDocumentPathInDrive } from './DocumentFileService.js';
 
 export function injectSortTooltip(tooltipName, markerClass) {
     const elements = document.getElementsByClassName(markerClass);
@@ -61,14 +61,29 @@ export function getThumbnailUrl(file, size, lastUpdated) {
 }
 
 
-export function getDownloadUrl(id, lastUpdated) {
-    const formData = new FormData();
-    if (lastUpdated && lastUpdated > 0) {
-        formData.append('lastModified', lastUpdated);
-    }
-    const params = new URLSearchParams(formData).toString();
-    return `/${eXo.env.portal.rest}/v1/documents/content/${id}?${params}`;
+// download: a Download control's request, answered as an attachment and
+// refused for a document of a space keeping its documents inside; without
+// it, the URL is the reading path of the preview and the players
+export function getDownloadUrl(id, lastUpdated, download) {
+  const formData = new FormData();
+  if (lastUpdated && lastUpdated > 0) {
+    formData.append('lastModified', lastUpdated);
+  }
+  if (download) {
+    formData.append('download', 'true');
+  }
+  const params = new URLSearchParams(formData).toString();
+  return `/${eXo.env.portal.rest}/v1/documents/content/${id}?${params}`;
+}
 
+// Resolved with true when the document's space keeps its documents inside,
+// read from the document itself, for a caller that holds no such flag (a
+// search result). A failed read is false: the control stays enabled, and the
+// server refuses every type it does not serve for reading (D-18).
+export function isKeptInsideSpace(documentId) {
+  return getDocumentById(documentId)
+    .then(file => !!file?.acl?.keptInsideSpace)
+    .catch(() => false);
 }
 
 export function getParentFolderUrl(file) {

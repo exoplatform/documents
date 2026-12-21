@@ -131,16 +131,28 @@
             <p class="text-truncate-3">{{ playErrorDescription }}</p>
           </v-card-text>
           <v-card-actions>
-            <v-btn
+            <v-tooltip
               v-if="showDownloadButton"
-              :href="attachment.downloadUrl"
-              :download="attachment.name"
-              :title="$t('attachments.label.download')"
-              medium
-              icon
-              class="my-auto">
-              <v-icon size="20">fa-download</v-icon>
-            </v-btn>
+              :disabled="!attachment.downloadDisabled"
+              content-class="keptInsideDownloadTooltip"
+              bottom>
+              <template #activator="{on}">
+                <!-- a disabled button receives no hover: the wrapper carries the tooltip -->
+                <div class="attachmentVideoErrorDownload my-auto" v-on="on">
+                  <v-btn
+                    :href="attachment.downloadDisabled ? null : attachment.downloadUrl"
+                    :download="attachment.downloadDisabled ? null : attachment.name"
+                    :disabled="!!attachment.downloadDisabled"
+                    :title="attachment.downloadDisabled ? null : $t('attachments.label.download')"
+                    :aria-label="$t(attachment.downloadDisabled ? 'documents.tooltip.keptInsideSpace.download' : 'attachments.label.download')"
+                    medium
+                    icon>
+                    <v-icon size="20">fa-download</v-icon>
+                  </v-btn>
+                </div>
+              </template>
+              <span>{{ $t('documents.tooltip.keptInsideSpace.download') }}</span>
+            </v-tooltip>
             <v-spacer />
             <v-btn
               text

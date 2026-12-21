@@ -17,6 +17,13 @@
 
 import './initComponents.js';
 import '../documents-user-setting-common/main.js';
+import * as spaceSecuritySettingsService from '../../js/SpaceSecuritySettingsService.js';
+
+if (!Vue.prototype.$spaceSecuritySettingsService) {
+  window.Object.defineProperty(Vue.prototype, '$spaceSecuritySettingsService', {
+    value: spaceSecuritySettingsService,
+  });
+}
 
 // get overrided components if exists
 if (extensionRegistry) {
