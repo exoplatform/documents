@@ -668,28 +668,25 @@ export function getDocumentPublicAccess(nodeId) {
   });
 }
 
-export function downloadPublicDocument(nodeId, password) {
-  const formData = new FormData();
-  if (nodeId) {
-    formData.append('nodeId', nodeId);
-  }
-  if (password) {
-    formData.append('password', password);
-  }
-  const params = new URLSearchParams(formData).toString();
-  const url = `${window.location.origin}${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/documents/download?${params}`;
-  return fetch(url, {
-    headers: {
-      'Content-Type': 'text/plain'
-    },
-    method: 'GET'
-  }).then(response => {
-    if (response?.ok) {
-      return response;
-    } else {
-      throw response;
-    }
+// Downloads the document of a public link by a form posted to the server, the
+// password in the request's body: the browser saves the answer itself, as it
+// comes, and a refusal sends the page back to itself with an error parameter
+export function submitPublicDocumentDownload(nodeId, password) {
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = '/documents-portlet/rest/public-downloads';
+  form.style.display = 'none';
+  const fields = {nodeId, password};
+  Object.keys(fields).filter(name => fields[name]).forEach(name => {
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = name;
+    input.value = fields[name];
+    form.appendChild(input);
   });
+  document.body.appendChild(form);
+  form.submit();
+  form.remove();
 }
 
 export function importFilesFromZip(ownerId,folderId,folderPath,uploadId,conflict) {

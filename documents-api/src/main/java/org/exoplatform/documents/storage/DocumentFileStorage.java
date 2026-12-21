@@ -1268,8 +1268,27 @@ public interface DocumentFileStorage {
    * @param documentId document id
    * @return {@link DownloadItem}, or null when no document has this id, it is
    *         in the trash or it cannot be read
+   * @deprecated use {@link #openDocumentDownload(String)}, which reads the
+   *             content as it is sent instead of whole into memory
    */
+  @Deprecated(forRemoval = true, since = "7.3.0")
   DownloadItem getDocumentDownloadItem(String documentId);
+
+  /**
+   * Opens a given document for a download: its identifier, its name, its mime
+   * type and, for a file, its content, read as it is sent. The document is read
+   * whatever the caller's permissions: the caller checks access first, as
+   * {@link org.exoplatform.documents.service.PublicDocumentAccessService#getLinkAccess(String, String)}
+   * does with the public access link.
+   *
+   * @param documentId document id
+   * @return the document, with the length of its content, whose content
+   *         stays open until it is closed: the caller closes it; its content
+   *         is null and its length -1 for a node with no content of its own, a
+   *         folder. Null when no document has this id, it is in the trash, a
+   *         version told by the file it versions, or it cannot be read
+   */
+  DownloadContent openDocumentDownload(String documentId);
 
   /**
    * Gets the identifier, the name and the mime type of a given document
@@ -1287,9 +1306,10 @@ public interface DocumentFileStorage {
 
   /**
    * Checks whether a given document is in the trash, whatever the caller's
-   * permissions. A document whose state cannot be determined is reported as
-   * in the trash, so that a caller closing an access on trashed documents
-   * keeps it closed. It answers for any id: a caller serving a public link
+   * permissions. A version of a file is told by the file it versions, and one
+   * whose file cannot be found is reported as in the trash. A document whose
+   * state cannot be determined is reported as in the trash, so that a caller
+   * closing an access on trashed documents keeps it closed. It answers for any id: a caller serving a public link
    * checks that the link exists first, so that the answer does not tell
    * whether an arbitrary id is trashed.
    *
@@ -1303,7 +1323,9 @@ public interface DocumentFileStorage {
   /**
    * Download a zipped folder, walked with the rights of the given user: the
    * children and the shortcut targets this user cannot read are left out of
-   * the zip
+   * the zip, and so is every shortcut target outside the folder, readable or
+   * not, the zip being built for a public link, which gives what the folder
+   * holds and nothing else
    *
    * @param folderId folder node id
    * @param aclIdentity the user whose rights the walk applies
