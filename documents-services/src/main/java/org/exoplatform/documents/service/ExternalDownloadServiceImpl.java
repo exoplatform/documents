@@ -17,6 +17,9 @@
 package org.exoplatform.documents.service;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.constant.PublicLinkAccess;
+import org.exoplatform.documents.exception.PublicLinkRefusedException;
+import org.exoplatform.documents.model.DownloadContent;
 import org.exoplatform.documents.model.DownloadItem;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.storage.DocumentFileStorage;
@@ -32,6 +35,10 @@ import java.nio.file.Path;
 
 public class ExternalDownloadServiceImpl implements ExternalDownloadService {
 
+  private static final String               ZIP_EXTENSION = ".zip";
+
+  private static final String               ZIP_MIME_TYPE = "application/zip";
+
   private final DocumentFileStorage         documentFileStorage;
 
   private final PublicDocumentAccessStorage publicDocumentAccessStorage;
@@ -40,20 +47,25 @@ public class ExternalDownloadServiceImpl implements ExternalDownloadService {
 
   private final IdentityManager             identityManager;
 
+  private final PublicDocumentAccessService publicDocumentAccessService;
+
   public ExternalDownloadServiceImpl(DocumentFileStorage documentFileStorage,
                                      PublicDocumentAccessStorage publicDocumentAccessStorage,
                                      DocumentFileService documentFileService,
-                                     IdentityManager identityManager) {
+                                     IdentityManager identityManager,
+                                     PublicDocumentAccessService publicDocumentAccessService) {
     this.documentFileStorage = documentFileStorage;
     this.publicDocumentAccessStorage = publicDocumentAccessStorage;
     this.documentFileService = documentFileService;
     this.identityManager = identityManager;
+    this.publicDocumentAccessService = publicDocumentAccessService;
   }
 
   /**
    * {@inheritDoc}
    */
   @Override
+  @Deprecated(forRemoval = true, since = "7.3.0")
   public DownloadItem getDocumentDownloadItem(String documentId) {
     if (documentId == null) {
       throw new IllegalArgumentException("document id is mandatory");
@@ -68,34 +80,43 @@ public class ExternalDownloadServiceImpl implements ExternalDownloadService {
    * {@inheritDoc}
    */
   @Override
-  public InputStream downloadZippedFolder(String folderId) throws IOException, ObjectNotFoundException {
-    if (folderId == null) {
-      throw new IllegalArgumentException("folder id is mandatory");
+  public DownloadContent openDocumentDownload(String documentId, String password) throws PublicLinkRefusedException,
+                                                                                   IOException,
+                                                                                   ObjectNotFoundException {
+    if (documentId == null) {
+      throw new IllegalArgumentException("document id is mandatory");
     }
-    if (documentFileStorage.isDocumentInTrash(folderId)) {
-      throw new ObjectNotFoundException("No document has id " + folderId);
+    PublicLinkAccess linkAccess = publicDocumentAccessService.getLinkAccess(documentId, password);
+    if (linkAccess != PublicLinkAccess.GRANTED) {
+      throw new PublicLinkRefusedException(documentId, linkAccess);
     }
-    org.exoplatform.services.security.Identity creatorAclIdentity = getLinkCreatorAclIdentity(folderId);
-    String downloadPath = documentFileStorage.downloadFolder(folderId, creatorAclIdentity);
-    if (downloadPath == null) {
-      throw new IOException("The zip of folder " + folderId + " could not be built");
+    if (documentFileStorage.isDocumentInTrash(documentId)) {
+      throw new ObjectNotFoundException("No document has id " + documentId);
     }
-    Path zip = Path.of(downloadPath);
+    DownloadContent download = documentFileStorage.openDocumentDownload(documentId);
+    if (download == null) {
+      throw new ObjectNotFoundException("No document has id " + documentId);
+    }
+    if (download.content() != null) {
+      return download;
+    }
+    Path zip = buildZip(download.itemId());
+    long size;
     try {
-      return new FilterInputStream(Files.newInputStream(zip)) {
-        @Override
-        public void close() throws IOException {
-          try {
-            super.close();
-          } finally {
-            Files.deleteIfExists(zip);
-          }
-        }
-      };
+      size = Files.size(zip);
     } catch (IOException e) {
       Files.deleteIfExists(zip);
       throw e;
     }
+    return new DownloadContent(download.itemId(), download.itemName() + ZIP_EXTENSION, ZIP_MIME_TYPE, size, deletingStream(zip));
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public InputStream downloadZippedFolder(String folderId) throws IOException, ObjectNotFoundException {
+    return deletingStream(buildZip(folderId));
   }
 
   /**
@@ -115,6 +136,48 @@ public class ExternalDownloadServiceImpl implements ExternalDownloadService {
     }
     if (downloadInfo.getMimeType() == null) {
       documentFileStorage.checkFolderReadable(documentId, getLinkCreatorAclIdentity(documentId));
+    }
+  }
+
+  /**
+   * Builds the zip of a folder with the rights of its link's creator.
+   *
+   * @return the zip's path, for the caller to delete once it is sent
+   */
+  private Path buildZip(String folderId) throws IOException, ObjectNotFoundException {
+    if (folderId == null) {
+      throw new IllegalArgumentException("folder id is mandatory");
+    }
+    if (documentFileStorage.isDocumentInTrash(folderId)) {
+      throw new ObjectNotFoundException("No document has id " + folderId);
+    }
+    org.exoplatform.services.security.Identity creatorAclIdentity = getLinkCreatorAclIdentity(folderId);
+    String downloadPath = documentFileStorage.downloadFolder(folderId, creatorAclIdentity);
+    if (downloadPath == null) {
+      throw new IOException("The zip of folder " + folderId + " could not be built");
+    }
+    return Path.of(downloadPath);
+  }
+
+  /**
+   * @return a stream of the zip that deletes it once it is closed; the zip is
+   *         deleted at once when it cannot be opened
+   */
+  private static InputStream deletingStream(Path zip) throws IOException {
+    try {
+      return new FilterInputStream(Files.newInputStream(zip)) {
+        @Override
+        public void close() throws IOException {
+          try {
+            super.close();
+          } finally {
+            Files.deleteIfExists(zip);
+          }
+        }
+      };
+    } catch (IOException e) {
+      Files.deleteIfExists(zip);
+      throw e;
     }
   }
 

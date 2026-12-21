@@ -76,6 +76,7 @@ import org.exoplatform.documents.constant.FileListingType;
 import org.exoplatform.documents.exception.DocumentContentRefusedException;
 import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
+import org.exoplatform.documents.exception.PublicLinkRefusedException;
 import org.exoplatform.documents.model.AbstractNode;
 import org.exoplatform.documents.model.DocumentContentRead;
 import org.exoplatform.documents.model.DocumentFavoriteFilter;
@@ -85,7 +86,7 @@ import org.exoplatform.documents.model.DocumentFolderFilter;
 import org.exoplatform.documents.model.DocumentGroupsSize;
 import org.exoplatform.documents.model.DocumentNodeFilter;
 import org.exoplatform.documents.model.DocumentTimelineFilter;
-import org.exoplatform.documents.model.DownloadItem;
+import org.exoplatform.documents.model.DownloadContent;
 import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.model.ExposedDocumentPage;
 import org.exoplatform.documents.model.NodePermission;
@@ -103,6 +104,7 @@ import org.exoplatform.documents.rest.model.PublicLinkChangeEntity;
 import org.exoplatform.documents.rest.model.PublicDocumentAccessOptionsEntity;
 import org.exoplatform.documents.rest.model.SpaceDocumentsExposureEntity;
 
+import org.exoplatform.documents.rest.util.ContentDispositionUtils;
 import org.exoplatform.documents.rest.util.EntityBuilder;
 import org.exoplatform.documents.rest.util.RestUtils;
 import org.exoplatform.documents.service.DocumentFileService;
@@ -1810,42 +1812,30 @@ public class DocumentFileRest implements ResourceContainer {
       return Response.status(Status.BAD_REQUEST).entity("nodeId id is mandatory").cacheControl(NO_STORE_CACHE_CONTROL).build();
     }
     try {
+      // A file is read from its source and a folder's zip from its file, which
+      // closing the stream deletes, as they are sent: never whole into memory
+      DownloadContent download = externalDownloadService.openDocumentDownload(nodeId, password);
+      StreamingOutput body = output -> {
+        try (DownloadContent sent = download) {
+          sent.content().transferTo(output);
+        }
+      };
+      Response.ResponseBuilder answer = Response.ok(body)
+                                                .type(StringUtils.defaultIfBlank(download.mimeType(),
+                                                                                 MediaType.APPLICATION_OCTET_STREAM))
+                                                .cacheControl(NO_STORE_CACHE_CONTROL)
+                                                .header("Content-Disposition",
+                                                        ContentDispositionUtils.attachment(download.itemName()));
+      if (download.size() >= 0) {
+        answer.header(HttpHeaders.CONTENT_LENGTH, download.size());
+      }
+      return answer.build();
+    } catch (PublicLinkRefusedException e) {
       // No link, a protected document's link and an expired link answer alike
-      PublicLinkAccess linkAccess = publicDocumentAccessService.getLinkAccess(nodeId, password);
-      if (linkAccess == PublicLinkAccess.INVALID_PASSWORD) {
-        return Response.status(Status.UNAUTHORIZED).entity("access is not valid").cacheControl(NO_STORE_CACHE_CONTROL).build();
-      } else if (linkAccess != PublicLinkAccess.GRANTED) {
-        return Response.status(Status.UNAUTHORIZED).entity("access expired").cacheControl(NO_STORE_CACHE_CONTROL).build();
-      }
-      DownloadItem downloadItem = externalDownloadService.getDocumentDownloadItem(nodeId);
-      if (downloadItem == null) {
-        return Response.status(Status.NOT_FOUND).cacheControl(NO_STORE_CACHE_CONTROL).build();
-      }
-      if(downloadItem.getMimeType() != null) {
-        return Response.ok(downloadItem.getItemContent().toByteArray())
-                .type(downloadItem.getMimeType())
-                .cacheControl(NO_STORE_CACHE_CONTROL)
-                .header("Content-Disposition",
-                        "attachment;filename=\""
-                                + URLEncoder.encode(downloadItem.getItemName(), StandardCharsets.UTF_8)
-                                .replace("+", "%20") + "\"").build();
-      } else {
-        String contentDisposition = "attachment; filename=\""
-            + URLEncoder.encode(downloadItem.getItemName(), StandardCharsets.UTF_8).replace("+", "%20") + ".zip\"";
-        InputStream zipStream = externalDownloadService.downloadZippedFolder(downloadItem.getItemId());
-        // Streamed from its file, which closing the stream deletes, rather
-        // than read whole into memory
-        StreamingOutput zipBody = output -> {
-          try (InputStream input = zipStream) {
-            input.transferTo(output);
-          }
-        };
-        return Response.ok(zipBody)
-                       .type("application/zip")
-                       .cacheControl(NO_STORE_CACHE_CONTROL)
-                       .header("Content-Disposition", contentDisposition)
-                       .build();
-      }
+      return Response.status(Status.UNAUTHORIZED)
+                     .entity(e.getAccess() == PublicLinkAccess.INVALID_PASSWORD ? "access is not valid" : "access expired")
+                     .cacheControl(NO_STORE_CACHE_CONTROL)
+                     .build();
     } catch (ObjectNotFoundException e) {
       LOG.debug("Public link of document {} cannot be downloaded", nodeId, e);
       return Response.status(Status.NOT_FOUND).cacheControl(NO_STORE_CACHE_CONTROL).build();
