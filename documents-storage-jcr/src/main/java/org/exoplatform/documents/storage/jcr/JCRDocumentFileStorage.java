@@ -56,7 +56,10 @@ import org.apache.commons.lang3.math.NumberUtils;
 import org.exoplatform.commons.ObjectAlreadyExistsException;
 import org.exoplatform.commons.comparators.NaturalComparator;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.constant.DocumentImportError;
+import org.exoplatform.documents.service.DocumentImportConflictException;
 import org.exoplatform.commons.utils.CommonsUtils;
+import org.exoplatform.commons.utils.MimeTypeResolver;
 import org.exoplatform.commons.utils.PropertyManager;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.commons.utils.IOUtil;
@@ -96,6 +99,7 @@ import org.exoplatform.services.jcr.ext.utils.VersionHistoryUtils;
 import org.exoplatform.services.jcr.impl.core.NodeImpl;
 import org.exoplatform.services.jcr.impl.core.SessionImpl;
 import org.exoplatform.services.jcr.impl.core.query.QueryImpl;
+import org.exoplatform.services.jcr.impl.util.ISO9075;
 import org.exoplatform.services.jcr.impl.util.EntityCollection;
 import org.exoplatform.services.jcr.util.Text;
 import org.exoplatform.services.listener.ListenerService;
@@ -314,6 +318,12 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   private static final String                       EOO_COMMENT_ID              = "eoo:commentId";
 
   private static final String                       NODE_NOT_FOUND_MESSAGE      = "Node with id %s not found";
+
+  /** The longest name a document is imported under. */
+  private static final int                          MAX_IMPORT_NAME_SIZE        = 255;
+
+  /** Gives an imported file the type of the name it is imported under. */
+  private static final MimeTypeResolver             IMPORT_MIME_TYPE_RESOLVER   = new MimeTypeResolver();
 
   private static final String                       ADD_TAG_DOCUMENT            = "add_tag_document";
 
@@ -2254,6 +2264,317 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       throw new IllegalArgumentException("The document " + folderId + " is not a folder: a file is filed into a folder");
     }
     return folder;
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public void checkImportName(String name) {
+    boolean valid;
+    try {
+      valid = isValidImportName(name);
+    } catch (IllegalArgumentException | UnsupportedEncodingException e) {
+      // A name the decoding of the node name refuses
+      valid = false;
+    }
+    if (!valid) {
+      throw new IllegalArgumentException(DocumentImportError.NAME_INVALID);
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public String importDocument(String folderId, // NOSONAR the document and the two accounts of an import
+                               String name,
+                               Path file,
+                               Calendar createdDate,
+                               Calendar modifiedDate,
+                               Identity authorIdentity,
+                               Identity modifierIdentity) throws ObjectNotFoundException,
+                                                          IllegalAccessException,
+                                                          DocumentImportConflictException {
+    String targetFolderId = readImportFolder(folderId);
+    // The name sent and its type select the validators, never the uploaded
+    // file's own name
+    String mimeType = IMPORT_MIME_TYPE_RESOLVER.getMimeType(name);
+    try {
+      validateUploadedFile(name, mimeType, file);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(DocumentImportError.FILE_REFUSED, e);
+    }
+    Session session = null;
+    try {
+      // A session of the author, not of the request: the engine writes its
+      // user as exo:owner, and the author's rights apply to the write
+      session = openUserSession(repositoryService, authorIdentity);
+      Node folder = getUserNodeByIdentifier(session, targetFolderId, authorIdentity);
+      if (folder == null) {
+        throw new IllegalAccessException(DocumentImportError.AUTHOR_CANNOT_ADD);
+      }
+      session.checkPermission(folder.getPath(), PermissionType.ADD_NODE);
+      String nodeName = cleanedNodeName(name, NodeTypeConstants.NT_FILE);
+      String existingId = findImportConflict(folder.getPath(), name, nodeName);
+      if (existingId != null) {
+        throw importConflict(session, existingId, authorIdentity);
+      }
+      // ModifyNodeAction writes the thread's user as the last modifier of the
+      // node it is added and written under
+      ConversationState callerState = ConversationState.getCurrent();
+      try {
+        ConversationState.setCurrent(new ConversationState(modifierIdentity));
+        Node importedNode = addImportedNode(session,
+                                            folder,
+                                            nodeName,
+                                            name,
+                                            mimeType,
+                                            file,
+                                            createdDate,
+                                            modifiedDate,
+                                            authorIdentity);
+        String documentId = ((NodeImpl) importedNode).getIdentifier();
+        try {
+          VersionHistoryUtils.createVersion(importedNode);
+        } catch (Exception e) {
+          // The document is saved: it exists without its first version
+          LOG.warn("The first version of the imported document '{}' could not be created", documentId, e);
+        }
+        return documentId;
+      } finally {
+        ConversationState.setCurrent(callerState);
+      }
+    } catch (IllegalAccessException | IllegalArgumentException | DocumentImportConflictException e) {
+      throw e;
+    } catch (AccessControlException | AccessDeniedException e) {
+      // The right is refused by the check before the creation, or by the
+      // repository at the save when the folder's rights changed in between
+      throw new IllegalAccessException(DocumentImportError.AUTHOR_CANNOT_ADD);
+    } catch (Exception e) {
+      throw new IllegalStateException("The document couldn't be imported into the folder " + folderId, e);
+    } finally {
+      if (session != null) {
+        session.logout();
+      }
+    }
+  }
+
+  /**
+   * @param name the name a document is imported under
+   * @return true for a valid document title of at most 255 characters, whose
+   *         node name is not empty and neither starts nor ends with a space
+   * @throws UnsupportedEncodingException never, UTF-8 being always supported
+   */
+  private boolean isValidImportName(String name) throws UnsupportedEncodingException {
+    if (name == null || name.length() > MAX_IMPORT_NAME_SIZE || !isValidDocumentTitle(name)) {
+      return false;
+    }
+    // A + decodes to a space in the node name
+    String nodeName = cleanedNodeName(name, NodeTypeConstants.NT_FILE);
+    return !nodeName.isEmpty() && !nodeName.startsWith(" ") && !nodeName.endsWith(" ");
+  }
+
+  /**
+   * Reads the folder of an import in a system session, which this read alone
+   * uses: a shortcut is followed to its target, and a folder or a target in
+   * the trash is answered as a missing one.
+   *
+   * @param folderId the folder's id, or a shortcut's
+   * @return the folder's id
+   * @throws ObjectNotFoundException when the folder, or the shortcut's target,
+   *           is missing or in the trash
+   * @throws IllegalArgumentException when the node is not a folder
+   */
+  private String readImportFolder(String folderId) throws ObjectNotFoundException {
+    SessionProvider systemSessionProvider = SessionProvider.createSystemProvider();
+    try {
+      ManageableRepository repository = repositoryService.getCurrentRepository();
+      Session systemSession = systemSessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(),
+                                                               repository);
+      Node folder = getNodeOutsideTrash(systemSession, folderId);
+      if (folder != null && folder.isNodeType(EXO_SYMLINK)) {
+        folder = getNodeOutsideTrash(systemSession, folder.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
+      }
+      if (folder == null) {
+        throw new ObjectNotFoundException(DocumentImportError.FOLDER_NOT_FOUND);
+      }
+      if (!JCRDocumentsUtil.isFolder(folder)) {
+        throw new IllegalArgumentException(DocumentImportError.NOT_A_FOLDER);
+      }
+      return ((NodeImpl) folder).getIdentifier();
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("The folder " + folderId + " of an import couldn't be read", e);
+    } finally {
+      systemSessionProvider.close();
+    }
+  }
+
+  /**
+   * Looks for the item of a folder an import would clash with, in a system
+   * session, since the results of a query are the items its session may read:
+   * a direct child whose title is the name, whatever its case, or whose node
+   * name is the computed one.
+   *
+   * @param folderPath the folder's path
+   * @param name the name sent
+   * @param nodeName the computed node name
+   * @return the id of the item, null when there is none
+   * @throws RepositoryException when the folder can't be read
+   */
+  String findImportConflict(String folderPath, String name, String nodeName) throws RepositoryException {
+    SessionProvider systemSessionProvider = SessionProvider.createSystemProvider();
+    try {
+      ManageableRepository repository = repositoryService.getCurrentRepository();
+      Session systemSession = systemSessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(),
+                                                               repository);
+      String statement = "/jcr:root" + encodeXPathPath(folderPath) + "/element(*, nt:base)[fn:lower-case(@exo:title) = '"
+          + name.toLowerCase(Locale.ROOT).replace("'", "''") + "']";
+      NodeIterator titled = systemSession.getWorkspace().getQueryManager().createQuery(statement, Query.XPATH).execute().getNodes();
+      if (titled.hasNext()) {
+        return ((NodeImpl) titled.nextNode()).getIdentifier();
+      }
+      Node folder = (Node) systemSession.getItem(folderPath);
+      return folder.hasNode(nodeName) ? ((NodeImpl) folder.getNode(nodeName)).getIdentifier() : null;
+    } finally {
+      systemSessionProvider.close();
+    }
+  }
+
+  /**
+   * @param path a node path
+   * @return the path with each name encoded for XPath, its namespace prefix
+   *         and its index kept
+   */
+  static String encodeXPathPath(String path) {
+    StringBuilder encoded = new StringBuilder();
+    for (String segment : path.split("/")) {
+      if (segment.isEmpty()) {
+        continue;
+      }
+      String index = "";
+      int bracket = segment.indexOf('[');
+      if (bracket > 0) {
+        index = segment.substring(bracket);
+        segment = segment.substring(0, bracket);
+      }
+      int colon = segment.indexOf(':');
+      String prefix = colon > 0 ? segment.substring(0, colon + 1) : "";
+      encoded.append('/').append(prefix).append(ISO9075.encode(segment.substring(prefix.length()))).append(index);
+    }
+    return encoded.toString();
+  }
+
+  /**
+   * The refusal of an import that clashes with an item of the folder: the
+   * item's id and title when the author can read it.
+   *
+   * @param session the author's session
+   * @param existingId the item's id, null when it can't be found again
+   * @param authorIdentity the author's identity
+   * @return the refusal
+   * @throws RepositoryException when the item can't be read
+   */
+  private DocumentImportConflictException importConflict(Session session,
+                                                         String existingId,
+                                                         Identity authorIdentity) throws RepositoryException {
+    Node existing = existingId == null ? null : getUserNodeByIdentifier(session, existingId, authorIdentity);
+    if (existing == null) {
+      return new DocumentImportConflictException(null, null);
+    }
+    String title = existing.hasProperty(NodeTypeConstants.EXO_TITLE) ? existing.getProperty(NodeTypeConstants.EXO_TITLE).getString()
+                                                                    : existing.getName();
+    return new DocumentImportConflictException(existingId, title);
+  }
+
+  /**
+   * Adds the imported file under the folder, with its content and its dates,
+   * and saves it once. A same-name item another import added since the check
+   * is refused, at the add of the node or at the save, and nothing is created.
+   *
+   * @return the saved node
+   * @throws DocumentImportConflictException when another import added an item
+   *           of that name since the check
+   */
+  private Node addImportedNode(Session session, // NOSONAR the document an import creates and where
+                               Node folder,
+                               String nodeName,
+                               String name,
+                               String mimeType,
+                               Path file,
+                               Calendar createdDate,
+                               Calendar modifiedDate,
+                               Identity authorIdentity) throws IOException,
+                                                        RepositoryException,
+                                                        DocumentImportConflictException {
+    Node importedNode;
+    try {
+      importedNode = folder.addNode(nodeName, NodeTypeConstants.NT_FILE);
+    } catch (ItemExistsException e) {
+      // An nt:folder takes no same-name sibling
+      throw importConflictAfterRefusal(session, folder.getPath(), name, nodeName, authorIdentity);
+    }
+    if (importedNode.getIndex() != 1) {
+      // An nt:unstructured folder takes it, under an index
+      throw importConflictAfterRefusal(session, folder.getPath(), name, nodeName, authorIdentity);
+    }
+    if (folder.isNodeType(NodeTypeConstants.EXO_HIDDENABLE)) {
+      importedNode.addMixin(NodeTypeConstants.EXO_HIDDENABLE);
+    }
+    if (!importedNode.isNodeType(NodeTypeConstants.EXO_DATETIME)) {
+      importedNode.addMixin(NodeTypeConstants.EXO_DATETIME);
+    }
+    if (!importedNode.isNodeType(NodeTypeConstants.MIX_VERSIONABLE)) {
+      importedNode.addMixin(NodeTypeConstants.MIX_VERSIONABLE);
+    }
+    // The mixin that carries the title, as the zip import adds it
+    if (!importedNode.isNodeType(NodeTypeConstants.EXO_RSS_ENABLE) && importedNode.canAddMixin(NodeTypeConstants.EXO_RSS_ENABLE)) {
+      importedNode.addMixin(NodeTypeConstants.EXO_RSS_ENABLE);
+    }
+    importedNode.setProperty(NodeTypeConstants.EXO_TITLE, name);
+    try (InputStream content = Files.newInputStream(file)) {
+      Node contentNode = importedNode.addNode(NodeTypeConstants.JCR_CONTENT, NodeTypeConstants.NT_RESOURCE);
+      contentNode.setProperty(NodeTypeConstants.JCR_DATA, content);
+      contentNode.setProperty(NodeTypeConstants.JCR_MIME_TYPE, mimeType);
+      // The dates last, after the actions the writes above run
+      contentNode.setProperty(NodeTypeConstants.JCR_LAST_MODIFIED, modifiedDate);
+      importedNode.setProperty(NodeTypeConstants.EXO_DATE_CREATED, createdDate);
+      importedNode.setProperty(NodeTypeConstants.EXO_DATE_MODIFIED, modifiedDate);
+      try {
+        saveImportedNode(session);
+      } catch (ItemExistsException e) {
+        // Both imports passed the check before either saved: the unique index
+        // of the parent and name refuses the second
+        throw importConflictAfterRefusal(session, folder.getPath(), name, nodeName, authorIdentity);
+      }
+    }
+    return importedNode;
+  }
+
+  /**
+   * Saves the imported node, the one save of an import: apart, as the check
+   * before it, so that the repository test interleaves a concurrent import
+   * with each.
+   *
+   * @param session the author's session
+   * @throws RepositoryException when the save is refused
+   */
+  void saveImportedNode(Session session) throws RepositoryException {
+    session.save();
+  }
+
+  /**
+   * The refusal of an import another one overtook: the session's changes are
+   * dropped, so that nothing is created, then the item is looked for again in
+   * a system session and read in the author's.
+   */
+  private DocumentImportConflictException importConflictAfterRefusal(Session session,
+                                                                     String folderPath,
+                                                                     String name,
+                                                                     String nodeName,
+                                                                     Identity authorIdentity) throws RepositoryException {
+    session.refresh(false);
+    return importConflict(session, findImportConflict(folderPath, name, nodeName), authorIdentity);
   }
 
   @Override

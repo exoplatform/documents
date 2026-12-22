@@ -327,13 +327,20 @@ public class WebdavReadCommandHandler {
     return modifiedCalendar;
   }
 
+  /**
+   * @param node the item's node
+   * @return the creation date the Documents application shows:
+   *         {@code exo:dateCreated}, which an import sets to the document's
+   *         original date, then {@code jcr:created}, the date the node was
+   *         added; null when the node has neither
+   */
   @SneakyThrows
-  private Calendar getCreatedDate(Node node) {
+  Calendar getCreatedDate(Node node) {
     Calendar createdCalendar = null;
-    if (node.hasProperty(JCR_CREATED_DATE)) {
-      createdCalendar = node.getProperty(JCR_CREATED_DATE).getDate();
-    } else if (node.hasProperty(EXO_DATE_CREATED)) {
+    if (node.hasProperty(EXO_DATE_CREATED)) {
       createdCalendar = node.getProperty(EXO_DATE_CREATED).getDate();
+    } else if (node.hasProperty(JCR_CREATED_DATE)) {
+      createdCalendar = node.getProperty(JCR_CREATED_DATE).getDate();
     }
     return createdCalendar;
   }
