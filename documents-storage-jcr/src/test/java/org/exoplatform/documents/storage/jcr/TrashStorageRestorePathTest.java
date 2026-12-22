@@ -48,6 +48,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import org.exoplatform.commons.search.index.IndexingService;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
@@ -96,6 +97,8 @@ class TrashStorageRestorePathTest {
   private SessionProvider                   systemProvider;
 
   private RecycleBinService                 recycleBinService = mock(RecycleBinService.class);
+
+  private IndexingService                   indexingService   = mock(IndexingService.class);
 
   private TrashStorageImpl                  trashStorage;
 
@@ -167,6 +170,11 @@ class TrashStorageRestorePathTest {
       @Override
       RecycleBinService getRecycleBinService() {
         return recycleBinService;
+      }
+
+      @Override
+      IndexingService getIndexingService() {
+        return indexingService;
       }
     };
   }
@@ -281,6 +289,39 @@ class TrashStorageRestorePathTest {
     verifyNoInteractions(recycleBinService);
   }
 
+  /**
+   * A node of the quarantine that records the drive it was taken from still
+   * follows its folder out of that drive: its release has no other folder to
+   * go to, and takes the test of the drive where it lands. Mutant: the owner
+   * test applied outside the trash home too (the node keeps a path whose
+   * folder is gone).
+   */
+  @Test
+  void aQuarantinedNodeThatRecordsItsDriveFollowsItsFolderOutOfIt() throws Exception {
+    Item quarantined = binItem("/Quarantine/a", JOHN_ROOT + "/foo/a.txt", "7", 0);
+
+    trashStorage.updateRestorePath(JOHN_ROOT + "/foo", SPACE_ROOT + "/foo");
+
+    assertEquals(SPACE_ROOT + "/foo/a.txt", path(quarantined));
+    assertEquals("7", jcr.find(quarantined.getId()).get("exo:recycleBinOwner"));
+    verify(indexingService).unindex("file", quarantined.getId());
+  }
+
+  /**
+   * A node of the quarantine whose new path cannot be saved stays out of the
+   * index all the same. Mutant: the unindex only once the save is done.
+   */
+  @Test
+  void aQuarantinedNodeWhoseNewPathCannotBeSavedStaysOutOfTheIndex() throws Exception {
+    Item quarantined = binItem("/Quarantine/a", JOHN_ROOT + "/foo/a.txt", "7", 0);
+    jcr.failNextSave(new RepositoryException("The save failed"));
+
+    trashStorage.updateRestorePath(JOHN_ROOT + "/foo", JOHN_ROOT + "/foo2");
+
+    assertEquals(JOHN_ROOT + "/foo/a.txt", path(quarantined));
+    verify(indexingService).unindex("file", quarantined.getId());
+  }
+
   @Test
   void anItemFollowsItsFolderInsideItsDrive() throws Exception {
     Item item = binItem("/Trash/a", JOHN_ROOT + "/foo/a.txt", "7", 5);
@@ -290,6 +331,8 @@ class TrashStorageRestorePathTest {
     assertEquals(JOHN_ROOT + "/Projects/foo2/a.txt", path(item));
     assertEquals("7", jcr.find(item.getId()).get("exo:recycleBinOwner"));
     verifyNoInteractions(recycleBinService);
+    // The trash leaves its own nodes to its own indexing.
+    verifyNoInteractions(indexingService);
   }
 
   @Test

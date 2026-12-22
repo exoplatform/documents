@@ -36,13 +36,14 @@ import java.util.function.Predicate;
  *          merge, with its {@code keptApplied} set, whose entries it takes
  * @param keptAccessCounts true when its records hold a restore from the trash
  *          or the quarantine: its verdicts count the access it keeps for that
- *          restore, which the Recycle Bin gives back after it
+ *          restore, which the Recycle Bin's restore gives back after it, but
+ *          on the paths {@code DocumentArrivalHandler} names
  * @param mergeDeferred set when a merge was deferred and the creator's entry
  *          handled: the node stays recorded
  * @param keptApplied set when the turn's own handling of the node ends
  *          written or unchanged with a 480367 step among the steps it
  *          applied: a step the space keeping the node gives, or one a
- *          restore the Recycle Bin named as back to its own drive gives
+ *          restore named as back to its own drive gives
  *          whatever the list; a turn rewritten without its merges, its
  *          folder gone, leaves it unset
  */
