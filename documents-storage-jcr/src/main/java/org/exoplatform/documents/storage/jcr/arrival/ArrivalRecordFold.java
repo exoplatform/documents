@@ -52,8 +52,8 @@ import org.exoplatform.services.jcr.access.PermissionType;
  * while the node's list is still the one the last failure left: its recorded
  * list, or the list the document held once its version restore's put-back
  * failed, null read as "no list of its own"; for a restore the space does not
- * keep, that list with or without its creator's entries. A restore the
- * Recycle Bin named as back to the node's own drive is no arrival (481581):
+ * keep, that list with or without its creator's entries. A restore
+ * named as back to the node's own drive is no arrival (481581):
  * its record applies 480367's rule whatever the list, and so does
  * the changed-list or current-list test when such a restore is the last
  * arrival or restore before it.
@@ -167,7 +167,7 @@ final class ArrivalRecordFold {
    * @return the step of the current-list test: a list that gives the space's
    *         managers every right reads as saved since and gets 480367's rule,
    *         no folder merged, and so does any list when the plan's last
-   *         arrival or restore record is a restore the Recycle Bin named as
+   *         arrival or restore record is a restore named as
    *         back to the node's own drive;
    *         any other #28c's rule with the plan's folder, for the origin the
    *         plan's last arrival record names
@@ -221,7 +221,7 @@ final class ArrivalRecordFold {
    *         list the document held once its version restore's put-back failed;
    *         for any other restore whose recorded list the space does not
    *         keep, that list with its creator's entries taken away too, as a
-   *         removal leaves it; a restore the Recycle Bin named as back to the
+   *         removal leaves it; a restore named as back to the
    *         node's own drive takes nothing away before it records
    */
   private static boolean isLeftBy(ArrivalFailureRecord leaving,
@@ -248,8 +248,8 @@ final class ArrivalRecordFold {
    * @return D-41's verdict on a restore record, decided on its recorded list,
    *         or, for one whose list could not be read, on the list the fold
    *         starts from; a node the space does not keep merges only for the
-   *         restorer the record names, as an arrival does. A restore the
-   *         Recycle Bin named as back to the node's own drive gets 480367's
+   *         restorer the record names, as an arrival does. A restore
+   *         named as back to the node's own drive gets 480367's
    *         rule whatever its list (481581).
    */
   private static NodeArrivalStep getRestoreStep(ArrivalFailureRecord record,

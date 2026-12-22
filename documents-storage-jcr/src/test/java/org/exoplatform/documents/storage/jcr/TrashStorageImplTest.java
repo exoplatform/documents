@@ -66,6 +66,9 @@ import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
+import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
@@ -79,6 +82,7 @@ import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
 
+import java.util.Iterator;
 import java.util.List;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -110,6 +114,8 @@ public class TrashStorageImplTest {
 
   private TrashStorageImpl trashStorage;
 
+  private TrashService trashService;
+
 
   @Before
   public void setUp() throws PortletInvokerException {
@@ -120,8 +126,9 @@ public class TrashStorageImplTest {
     repository = mock(ManageableRepository.class);
     repositoryEntry = mock(RepositoryEntry.class);
     sessionProvider = mock(SessionProvider.class);
-    session = mock(Session.class);
-    trashStorage = new TrashStorageImpl(repositoryService, sessionProviderService, listenerService, mock(org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator.class), identityManager, mock(org.exoplatform.social.core.space.spi.SpaceService.class), mock(org.exoplatform.services.cms.documents.TrashService.class), getParams());
+    session = mock(ExtendedSession.class);
+    trashService = mock(TrashService.class);
+    trashStorage = new TrashStorageImpl(repositoryService, sessionProviderService, listenerService, mock(org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator.class), identityManager, mock(org.exoplatform.social.core.space.spi.SpaceService.class), trashService, getParams());
   }
   @Test
   public void testMoveToTrashDeniedOutsideOwnPrivateSpace() throws Exception {
@@ -192,6 +199,7 @@ public class TrashStorageImplTest {
     lenient().when(node.getParent()).thenReturn(node);
     lenient().when(((SessionImpl)node.getSession()).getActionHandler()).thenReturn(sessionActionInterceptor);
     lenient().when(session.getNodeByUUID(eq("id123"))).thenReturn(node);
+    lenient().when(((ExtendedSession) session).getNodeByIdentifier(any())).thenReturn(node);
     lenient().when(session.itemExists(anyString())).thenReturn(true);
     lenient().when(session.getItem(anyString())).thenReturn(node);
     lenient().when(node.isNodeType(NodeTypeConstants.RESTORE_WORKSPACE)).thenReturn(true);
@@ -207,6 +215,121 @@ public class TrashStorageImplTest {
 
     verify(sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository), times(3)).save();
     verify(sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getWorkspace(), times(1)).move(anyString(), anyString());
+  }
+
+  /**
+   * A node cloned back to another workspace than the trash's may have another
+   * id there: the access it kept is given back to the clone, read after the
+   * clone (481664). Mutant: the id read before the clone (the trashed id).
+   */
+  @Test
+  public void testACloneBackToAnotherWorkspaceGivesTheKeptAccessToTheClone() throws Exception {
+    Node cloned = sameNameNode("cloned-id", 1);
+
+    restoreToAnotherWorkspace(cloned, cloned);
+
+    verify(trashService).giveKeptAccess("otherWorkspace", "cloned-id");
+  }
+
+  /**
+   * A clone back to a folder that took a node of its name meanwhile lands
+   * after it as the next same-name sibling: the kept access is given back to
+   * the clone, not to the node at the restore path. Mutant: the id read at the
+   * restore path (the node already there).
+   */
+  @Test
+  public void testACloneBackBesideANodeOfItsNameGivesTheKeptAccessToTheClone() throws Exception {
+    Node alreadyThere = sameNameNode("already-there-id", 1);
+    Node cloned = sameNameNode("cloned-id", 2);
+
+    restoreToAnotherWorkspace(alreadyThere, alreadyThere, cloned);
+
+    verify(trashService).giveKeptAccess("otherWorkspace", "cloned-id");
+  }
+
+  private void restoreToAnotherWorkspace(Node atRestorePath, Node... sameNameNodes) throws Exception {
+    String username = "testuser";
+    String currentRepository = "Collaboration";
+    String path = "/document/name123";
+    long currentOwnerId = 2;
+    Identity currentIdentity = new Identity(OrganizationIdentityProvider.NAME, username);
+    currentIdentity.setId(String.valueOf(currentOwnerId));
+    Profile currentProfile = new Profile();
+    currentProfile.setProperty(Profile.FULL_NAME, username);
+    currentIdentity.setProfile(currentProfile);
+
+    Node node = Mockito.mock(NodeImpl.class);
+    Workspace workspace = Mockito.mock(WorkspaceImpl.class);
+    NodeIterator nodeIterator = Mockito.mock(NodeIterator.class);
+    Session session1 = Mockito.mock(SessionImpl.class);
+    NodeType nodeType = Mockito.mock(NodeType.class);
+
+    lenient().when(identityManager.getIdentity(eq(String.valueOf(currentOwnerId)))).thenReturn(currentIdentity);
+    lenient().when(sessionProviderService.getSystemSessionProvider(any())).thenReturn(sessionProvider);
+    lenient().when(sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository)).thenReturn(session);
+    lenient().when(sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getWorkspace()).thenReturn(workspace);
+    lenient().when((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).thenReturn(node);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getNodes(anyString())).thenReturn(nodeIterator);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getSession()).thenReturn(session1);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getSession().getItem(anyString())).thenReturn(node);
+    Property property = Mockito.mock(Property.class);
+    Property pathProperty = Mockito.mock(Property.class);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getProperty(NodeTypeConstants.RESTORE_WORKSPACE)).thenReturn(property);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getProperty(NodeTypeConstants.RESTORE_WORKSPACE).getString()).thenReturn("otherWorkspace");
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getProperty(RESTORE_PATH)).thenReturn(pathProperty);
+    lenient().when(((Node) sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getItem(anyString())).getProperty(RESTORE_PATH).getString()).thenReturn(path);
+    lenient().when(sessionProviderService.getSystemSessionProvider(any()).getSession("trashWorkspace", repository).getWorkspace().getName()).thenReturn(currentRepository);
+    lenient().when(sessionProviderService.getSessionProvider(any())).thenReturn(sessionProvider);
+    lenient().when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    lenient().when(repository.getConfiguration()).thenReturn(repositoryEntry);
+    lenient().when(repositoryEntry.getDefaultWorkspaceName()).thenReturn(currentRepository);
+    lenient().when(sessionProvider.getSession(any(), any())).thenReturn(session);
+    SessionActionInterceptor sessionActionInterceptor = Mockito.mock(SessionActionInterceptor.class);
+    lenient().when(node.getUUID()).thenReturn("id123");
+    lenient().when(node.getName()).thenReturn("name123");
+    lenient().when(node.getPath()).thenReturn(path);
+    lenient().when(node.getSession()).thenReturn(session1);
+    lenient().when(node.getSession().getWorkspace()).thenReturn(workspace);
+    lenient().when(session1.getWorkspace().getName()).thenReturn(currentRepository);
+    lenient().when(node.getParent()).thenReturn(node);
+    lenient().when(((SessionImpl)node.getSession()).getActionHandler()).thenReturn(sessionActionInterceptor);
+    lenient().when(session.getNodeByUUID(eq("id123"))).thenReturn(node);
+    lenient().when(((ExtendedSession) session).getNodeByIdentifier(any())).thenReturn(node);
+    lenient().when(session.itemExists(anyString())).thenReturn(true);
+    lenient().when(session.getItem(anyString())).thenReturn(node);
+    lenient().when(node.isNodeType(NodeTypeConstants.RESTORE_WORKSPACE)).thenReturn(true);
+    lenient().when(node.isNodeType(RESTORE_PATH)).thenReturn(true);
+    // Not referenceable, as a node whose id changes in a clone is.
+    lenient().when(node.isNodeType(NodeTypeConstants.MIX_REFERENCEABLE)).thenReturn(false);
+    lenient().when(node.isNodeType(NodeTypeConstants.EXO_RESTORE_LOCATION)).thenReturn(true);
+    lenient().when(node.getNodes()).thenReturn(nodeIterator);
+    lenient().when(node.getPrimaryNodeType()).thenReturn(nodeType);
+    lenient().when(node.getPrimaryNodeType().getName()).thenReturn(NodeTypeConstants.NT_FILE);
+    lenient().when(((ExtendedNode) node).getIdentifier()).thenReturn("trashed-id");
+    Node folder = Mockito.mock(NodeImpl.class);
+    for (Node sameNameNode : sameNameNodes) {
+      lenient().when(sameNameNode.getParent()).thenReturn(folder);
+    }
+    lenient().when(folder.getNodes("name123")).thenAnswer(invocation -> nodesOf(sameNameNodes));
+    lenient().when(session.getItem(path)).thenReturn(atRestorePath);
+
+    trashStorage.restoreFromTrash("/trash/document/name123", sessionProvider);
+  }
+
+  private static Node sameNameNode(String id, int index) throws Exception {
+    Node sameNameNode = Mockito.mock(NodeImpl.class);
+    lenient().when(((ExtendedNode) sameNameNode).getIdentifier()).thenReturn(id);
+    lenient().when(sameNameNode.getName()).thenReturn("name123");
+    lenient().when(sameNameNode.getIndex()).thenReturn(index);
+    return sameNameNode;
+  }
+
+  private static NodeIterator nodesOf(Node... nodes) {
+    Iterator<Node> iterator = List.of(nodes).iterator();
+    NodeIterator nodeIterator = Mockito.mock(NodeIterator.class);
+    lenient().when(nodeIterator.hasNext()).thenAnswer(invocation -> iterator.hasNext());
+    lenient().when(nodeIterator.nextNode()).thenAnswer(invocation -> iterator.next());
+    return nodeIterator;
   }
 
   private InitParams getParams() {

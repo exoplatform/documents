@@ -59,10 +59,15 @@ import org.exoplatform.social.core.space.model.Space;
  * (D-41), for the user who restored it, a node the space does not keep taking
  * the space's entries only when that user could read it in the trash or the
  * quarantine. A restored node is decided on its list plus the access it keeps
- * for its restore, which the Recycle Bin gives back once this handling is
- * done (EXO-95007). A node the Recycle Bin brings back to the drive it was
- * deleted from does not arrive (481581): it keeps its own list, its creator's
- * entry handled by 480367's rule. The trash and the quarantine lie outside every drive; a rename
+ * for its restore, which the Recycle Bin's restore and the trash's own
+ * restores give back once this handling is done (EXO-95007, 481664), and
+ * nothing gives back on a give-back that fails, a space share the share
+ * service cannot make, or any other way out of the trash: such a node is
+ * decided on access it does not get. A node a restore names as back in the
+ * drive it was deleted from ({@link RestoreToOwnDrive}: for the trash's
+ * restores and the quarantine's release, a node whose recorded drive holds
+ * its restore path) does not arrive (481581, 481621): it keeps its own list,
+ * its creator's entry handled by 480367's rule. The trash and the quarantine lie outside every drive; a rename
  * or a move inside a drive is left alone. A restore from a trash kept in
  * another workspace than the drive's copies the node back, which fires no move:
  * it is not handled here.
@@ -111,19 +116,20 @@ public class DocumentArrivalHandler {
   /**
    * Handles a node moved from a path to another, as
    * {@link #handleMove(String, String, String, Identity)} does, but for a node
-   * the Recycle Bin brings back from the trash to the drive it was deleted
-   * from, which does not arrive (481581): each node of it that carries its own
-   * list keeps it, its creator's entry handled by 480367's rule, whoever
-   * restored it.
+   * a restore brings back from the trash or the quarantine to the drive it was
+   * deleted from, which does not arrive (481581, 481621): each node of it that
+   * carries its own list keeps it, its creator's entry handled by 480367's
+   * rule, whoever restored it.
    *
    * @param workspace the workspace of the move
    * @param sourcePath the node's path before the move
    * @param destinationPath the node's path after the move
    * @param mover the user who made the move, the restore included
-   * @param ownDrive true for a node the Recycle Bin names as back in the drive
-   *          it was deleted from ({@link RestoreToOwnDrive}): an item of a
-   *          drive, or any shortcut restored with an item, wherever its folder
-   *          now lies
+   * @param ownDrive true for a node a restore names as back in the drive it was
+   *          deleted from ({@link RestoreToOwnDrive}): for the Recycle Bin, an
+   *          item of a drive, or any shortcut restored with an item, wherever
+   *          its folder now lies; for the trash's restores and the quarantine's
+   *          release, a node whose recorded drive holds its restore path
    */
   public void handleMove(String workspace, String sourcePath, String destinationPath, Identity mover, boolean ownDrive) {
     String drive = getDocumentSpaceGuard().getDriveRootOf(destinationPath);
@@ -199,8 +205,10 @@ public class DocumentArrivalHandler {
    * list without its creator's entries, the administrators' entry alone when
    * nothing else is left. The creator's verdict and that read count the access
    * the node keeps for its restore (the all-users read and the space shares
-   * the Recycle Bin kept aside), as part of the list it holds once the restore
-   * gives that access back, after this handling; that access is not written
+   * the Recycle Bin kept aside), as part of the list it holds once the
+   * Recycle Bin's restore gives that access back, after this handling, but on
+   * the paths the class's Javadoc names, where the node is decided on access
+   * it does not get. That access is not written
    * here, and the space keeping a node is read on its own list. Its failure
    * records name that restorer and that path, for the retry to decide from.
    * A node is written only while its list is still the
@@ -211,8 +219,8 @@ public class DocumentArrivalHandler {
    * remain, as for any arrival: a change committed between a node's read by
    * the helper and its write, and a node moved elsewhere in the drive between
    * the selection and its turn, which is skipped and keeps its creator's
-   * entry, unrecorded. A restore the Recycle Bin named as back to the node's
-   * own drive ({@code ownDrive}) is no arrival (481581): every node keeps its
+   * entry, unrecorded. A restore named as back to the node's own drive
+   * ({@code ownDrive}) is no arrival (481581, 481621): every node keeps its
    * list, its creator's entry handled by 480367's rule, source
    * {@code restore}, whether the space keeps it or not, and takes no folder's
    * entries; its records say so, for the retry to decide the same.
@@ -340,8 +348,9 @@ public class DocumentArrivalHandler {
       }
       boolean kept = getDocumentArrival().isKeptBySpace(list, space);
       node.setKept(kept);
-      // named by the Recycle Bin as back to its own drive, a node takes no folder's entries: it waits on no kept
-      // ancestor and no ancestor of unknown verdict, only a direct child of a node whose read failed waiting above
+      // Kept by its space, or its restore named as back to its own drive, a node takes no folder's entries: it
+      // waits on no kept ancestor and no ancestor of unknown verdict, only a direct child of a node whose read
+      // failed waiting above
       RestoredNode dependency = kept || ownDrive ? null : getDependency(ancestors);
       NodeArrivalStep step;
       if (kept || ownDrive) {
@@ -451,8 +460,8 @@ public class DocumentArrivalHandler {
 
   /**
    * @param restoreSource true for a node that keeps its list, the space keeping
-   *          it or its restore named by the Recycle Bin as back to its own
-   *          drive, audited as {@code restore}; false for one that arrives,
+   *          it or its restore named as back to its own drive, audited as
+   *          {@code restore}; false for one that arrives,
    *          audited as {@code arrival}
    */
   private NodeArrivalOutcome handleNode(String workspace,

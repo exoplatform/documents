@@ -87,7 +87,8 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * trash or the quarantine is decided, as the restore decides it, on its list
  * plus the access it keeps for that restore (EXO-95007): its creator's verdict
  * and its restorer's read are taken on the same list whether its turn comes
- * before or after the Recycle Bin gives that access back.
+ * before or after the Recycle Bin gives that access back, and on access it
+ * does not get on the paths {@link DocumentArrivalHandler} names.
  */
 @Service
 public class ArrivalRetryService {
@@ -249,7 +250,7 @@ public class ArrivalRetryService {
    * gives it its entries, the nearest one, any other such ancestor gives none,
    * and one whose merge was deferred, recording no verdict, makes it wait. A
    * node the space keeps merges nothing and is handled at once, and so is a
-   * node whose restore the Recycle Bin named as back to its own drive
+   * node whose restore was named as back to its own drive
    * (481581), and a moved or copied node, whatever its records' order (#28c).
    * One window remains: a failure recorded on the ancestor between the query
    * at the node's turn and the node's write, the merge then taking the
@@ -314,7 +315,8 @@ public class ArrivalRetryService {
         .distinct()
         .filter(folderId -> !waited.contains(folderId))
         .forEach(folderId -> placeUndecidedAncestors(node, folderId, landingFolderIds, state, waited, nearer));
-    // a restore's node is decided on the access it keeps for that restore too, before or after the bin gives it back
+    // a restore's node is decided on the access it keeps for that restore too, before or after the bin gives it back,
+    // and on the paths where nothing gives it back (DocumentArrivalHandler)
     boolean keptAccessCounts = kept.stream().anyMatch(record -> record.failureCase() == ArrivalFailureCase.RESTORE);
     NodeTurn turn = new NodeTurn(node, plan, keptBySpace, waited, nearer, keptAccessCounts);
     boolean handled = switch (plan.kind()) {
@@ -473,7 +475,7 @@ public class ArrivalRetryService {
    * 480551): a list that gives the space's managers every right reads as saved
    * and gets 480367's rule, merging nothing; any other gets #28c's rule with the
    * folder the last arrival or restore record names, unless that record is a
-   * restore the Recycle Bin named as back to the node's own drive, whose list,
+   * restore named as back to the node's own drive, whose list,
    * any list, gets 480367's rule. Written while the list is the one read,
    * decided again when it changed.
    */

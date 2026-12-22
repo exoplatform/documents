@@ -16,12 +16,14 @@
  */
 package org.exoplatform.documents.storage.jcr;
 
+import org.exoplatform.commons.search.index.IndexingService;
 import org.exoplatform.container.ExoContainer;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.documents.model.TrashElementNodeFilter;
 import org.exoplatform.documents.service.RecycleBinService;
 import org.exoplatform.documents.storage.TrashStorage;
+import org.exoplatform.documents.storage.jcr.arrival.JCRRecycleBinDriveMark;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.cms.documents.TrashService;
@@ -86,12 +88,17 @@ public class TrashStorageImpl implements TrashStorage {
 
   private TrashService           trashService;
 
+  private JCRRecycleBinDriveMark driveMark;
+
   private String                 trashWorkspace;
 
   private String                 trashHome;
 
   /** The log. */
   private static final Log LOG = ExoLogger.getLogger(TrashStorageImpl.class.getName());
+
+  /** The type the file search indexes a file's node under. */
+  private static final String FILE_INDEXING_TYPE = "file";
 
   public TrashStorageImpl(RepositoryService repositoryService,
                           SessionProviderService sessionProviderService,
@@ -108,6 +115,7 @@ public class TrashStorageImpl implements TrashStorage {
     this.identityManager = identityManager;
     this.spaceService = spaceService;
     this.trashService = trashService;
+    this.driveMark = new JCRRecycleBinDriveMark(nodeHierarchyCreator, identityManager, spaceService);
     this.trashWorkspace = initParams.getValueParam(TRASH_WORKSPACE).getValue();
     this.trashHome = initParams.getValueParam(TRASH_HOME_PATH).getValue();
     ExoContainer manager = ExoContainerContext.getCurrentContainer();
@@ -411,6 +419,18 @@ public class TrashStorageImpl implements TrashStorage {
     return ExoContainerContext.getService(RecycleBinService.class);
   }
 
+  IndexingService getIndexingService() {
+    return ExoContainerContext.getService(IndexingService.class);
+  }
+
+  private void unindexQuarantined(String nodeId) {
+    try {
+      getIndexingService().unindex(FILE_INDEXING_TYPE, nodeId);
+    } catch (RuntimeException e) {
+      LOG.warn("The quarantined node {} could not be taken out of the index", nodeId, e);
+    }
+  }
+
   private void checkRemovePermission(Node node, Session nodeSession) throws RepositoryException {
     try {
       nodeSession.checkPermission(node.getPath(), PermissionType.REMOVE);
@@ -516,8 +536,10 @@ public class TrashStorageImpl implements TrashStorage {
 
   /**
    * The all-users read access the item and what it holds give of their own is
-   * withdrawn as they enter a bin, and kept for their restore, which gives it
-   * back ({@link TrashService#keepReadAccess}).
+   * withdrawn as they enter a bin, and kept for their restore, which the
+   * Recycle Bin's restore and the trash's own restores give back
+   * ({@link TrashService#keepReadAccess}, 481664); a give-back that fails and
+   * any other way out of the trash give it nothing back.
    */
   void withdrawAllUsersAccess(Node item, List<String> relativePaths) throws RepositoryException {
     for (String relativePath : relativePaths) {
@@ -1099,11 +1121,19 @@ public class TrashStorageImpl implements TrashStorage {
     ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
     Session restoreSession = sessionProvider.getSession(restoreWorkspace,  manageableRepository);
 
+    String nodeId = ((ExtendedNode) trashNode).getIdentifier();
     if (restoreWorkspace.equals(trashWorkspaceName)) {
-      trashNodeSession.getWorkspace().move(trashNodePath, restorePath);
+      // Back into the drive it was deleted from, the node is no arrival (481621).
+      driveMark.moveBack(trashNodeSession, trashNodePath, restorePath);
+      // Taken off once the node is back, since the move's test reads it.
+      driveMark.unmark(((ExtendedSession) restoreSession).getNodeByIdentifier(nodeId));
     } else {
       //clone node
       restoreSession.getWorkspace().clone(trashWorkspaceName, trashNodePath, restorePath, true);
+      // A node that is not referenceable has another id in the clone, which
+      // lands after the nodes of its name the folder already holds.
+      Node sameNameNode = (Node) restoreSession.getItem(restorePath);
+      nodeId = ((ExtendedNode) getLastSameNameNode(sameNameNode.getParent(), sameNameNode.getName())).getIdentifier();
       trashNodeSession.getItem(trashNodePath).remove();
     }
 
@@ -1166,6 +1196,8 @@ public class TrashStorageImpl implements TrashStorage {
 
     trashNodeSession.save();
     restoreSession.save();
+    // The access the trash kept aside comes back, as the Recycle Bin's restore gives it (481664).
+    trashService.giveKeptAccess(restoreWorkspace, nodeId);
   }
 
   @Override
@@ -1213,7 +1245,10 @@ public class TrashStorageImpl implements TrashStorage {
    * when it lies under a folder that moved, in a save of its own. The Recycle Bin an item
    * is in is the one of the drive it was deleted from, whatever the folder
    * becomes: where it is restored to follows the folder inside that drive,
-   * and an item whose folder left it keeps the path it had. A node that
+   * and an item whose folder left it keeps the path it had, the Recycle Bin's
+   * restore finding the folder by its id or the drive's root. A node of the quarantine
+   * follows its folder wherever it goes, its release having no other place to
+   * go to, whatever drive it records. A node that
    * cannot be rewritten is reported and left as it was, and the others still
    * follow.
    */
@@ -1233,12 +1268,20 @@ public class TrashStorageImpl implements TrashStorage {
       String newRestorePath = newPath + restorePath.substring(movedPath.length());
       String ownerId = node.hasProperty(NodeTypeConstants.RECYCLE_BIN_OWNER) ? node.getProperty(NodeTypeConstants.RECYCLE_BIN_OWNER).getString()
                                                                               : null;
-      if (ownerId != null
+      if (ownerId != null && node.getPath().startsWith(this.trashHome + "/")
           && !ownerId.equals(JCRDocumentsUtil.resolveRecycleBinOwner(newRestorePath, nodeHierarchyCreator, identityManager, spaceService, trashProvider))) {
         return;
       }
-      node.setProperty(NodeTypeConstants.RESTORE_PATH, newRestorePath);
-      trashSession.save();
+      boolean quarantined = node.getPath().startsWith(QUARANTINE_ROOT + "/");
+      try {
+        node.setProperty(NodeTypeConstants.RESTORE_PATH, newRestorePath);
+        trashSession.save();
+      } finally {
+        if (quarantined) {
+          // Written or not, a file of the quarantine stays out of the index.
+          unindexQuarantined(nodeId);
+        }
+      }
     } catch (RepositoryException | RuntimeException e) {
       LOG.warn("The path the node {} of the trash was deleted from could not follow the move of {} to {}", nodeId, movedPath, newPath, e);
       try {

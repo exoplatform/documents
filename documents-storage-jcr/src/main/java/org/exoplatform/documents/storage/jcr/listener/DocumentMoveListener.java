@@ -70,10 +70,11 @@ import jakarta.annotation.PostConstruct;
  * thread's user, as for a move a service makes on a user's request, else on
  * a documents bulk-action thread the user the action runs for
  * ({@link BulkActionActor}); no identified user otherwise, an anonymous one
- * included. A node the Recycle Bin names as back in the drive it was deleted
- * from ({@link RestoreToOwnDrive}: an item of a drive, or any shortcut
- * restored with an item) does not arrive, when the bin's save runs outside a
- * global JTA transaction.</li>
+ * included. A node a restore names as back in the drive it was deleted from
+ * ({@link RestoreToOwnDrive}: for the Recycle Bin, an item of a drive, or any
+ * shortcut restored with an item; for the trash's restores and the
+ * quarantine's release, a node whose recorded drive holds its restore path)
+ * does not arrive.</li>
  * </ul>
  */
 @Component

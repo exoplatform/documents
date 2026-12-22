@@ -58,6 +58,7 @@ import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.ExposedDocument;
 import org.exoplatform.documents.service.RecycleBinService;
 import org.exoplatform.documents.storage.jcr.arrival.DocumentArrivalHandler;
+import org.exoplatform.documents.storage.jcr.arrival.JCRRecycleBinDriveMark;
 import org.exoplatform.documents.storage.jcr.bulkactions.DownloadSpaceCheck;
 import org.exoplatform.documents.storage.jcr.listener.DocumentMoveListener;
 import org.exoplatform.portal.config.UserACL;
@@ -100,14 +101,21 @@ import io.meeds.social.space.security.service.SpaceSecurityService;
  * access kept is called where {@code RecycleBinServiceImpl} broadcasts the
  * restore, once {@link JCRRecycleBinStorage#restoreItem} has returned. The
  * content read from the bin is decided by the space the document was deleted
- * from, whose "Keep documents inside the space" is mocked. The space, its
- * identity and its members are mocked.
+ * from, whose "Keep documents inside the space" is mocked. The trash's own
+ * restore and the quarantine's release move through the real
+ * {@link JCRRecycleBinDriveMark}, the quarantine as dlp does it. The spaces,
+ * their identities and their members are mocked.
  */
 class RecycleBinSpaceSecurityRepositoryTest {
 
   private static final String                     WORKSPACE   = "collaboration";
 
   private static final String                     DOCUMENTS   = "/Groups/spaces/team/Documents";
+
+  /** The drive of another space, where john is no member */
+  private static final String                     OTHER_DOCUMENTS = "/Groups/spaces/other/Documents";
+
+  private static final String                     QUARANTINE  = "/Quarantine";
 
   private static final String[]                   EVERY_RIGHT = PermissionType.ALL;
 
@@ -165,6 +173,8 @@ class RecycleBinSpaceSecurityRepositoryTest {
 
   private static JCRSpaceDocumentsExposureStorage exposureStorage;
 
+  private static JCRRecycleBinDriveMark           driveMark;
+
   private static SessionProvider                  systemProvider;
 
   /** Whether the space keeps its documents inside, as the bin's reading decides it */
@@ -195,10 +205,11 @@ class RecycleBinSpaceSecurityRepositoryTest {
         nodeTypes.registerNodeTypes(documentsNodeTypes, ExtendedNodeTypeManager.IGNORE_IF_EXISTS, "text/xml");
       }
       session.getRootNode().addNode("Trash", "nt:unstructured");
-      Node drive = session.getRootNode()
-                          .addNode("Groups", "nt:folder")
-                          .addNode("spaces", "nt:folder")
-                          .addNode("team", "nt:folder");
+      session.getRootNode().addNode("Quarantine", "nt:unstructured");
+      Node spaces = session.getRootNode().addNode("Groups", "nt:folder").addNode("spaces", "nt:folder");
+      setPermissions(spaces.addNode("other", "nt:folder").addNode("Documents", "nt:folder"),
+                     Map.of("*:/spaces/other", new String[] { PermissionType.READ }, "member:/spaces/other", EVERY_RIGHT));
+      Node drive = spaces.addNode("team", "nt:folder");
       setPermissions(drive.addNode("Documents", "nt:folder"),
                      Map.of("*:/spaces/team",
                             new String[] { PermissionType.READ },
@@ -641,6 +652,149 @@ class RecycleBinSpaceSecurityRepositoryTest {
     }
   }
 
+  /**
+   * John's document, which everyone reads, restored to its drive through the
+   * trash's own restore ({@link TrashStorageImpl#restoreFromTrash}), not the
+   * bin's: it takes the bin's test, so it is no arrival (481621) and takes no
+   * entry of the space; 480367's rule removes john's entry, which everyone's
+   * read the bin's deletion kept aside matches; and the restore gives that
+   * read back, as the bin's does (481664). The restore takes off the drive
+   * mark. Mutants: the trash's restore moving the node back without the drive
+   * mark's test (the space's entries merged); the kept read not given back
+   * (left to the administrators); the restore leaving the mark on the node.
+   */
+  @Test
+  void aDocumentEveryoneReadsRestoredThroughTheTrashsOwnRestoreGetsEveryonesReadBack() throws Exception {
+    restoreThroughTheTrash(JOHN);
+
+    Map<String, List<String>> restored = accessList();
+    assertEquals(List.of(PermissionType.READ), restored.remove("any"), accessList().toString());
+    assertEquals(Set.of(DocumentArrival.ADMINISTRATORS), restored.keySet());
+    assertTrue(restored.get(DocumentArrival.ADMINISTRATORS).containsAll(List.of(EVERY_RIGHT)), restored.toString());
+    assertTrue(reads(STRANGER));
+    assertFalse(isMarked());
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * A document deleted from a folder of no drive, whose folder was then moved
+   * into the space, restored through the trash's own restore: it records no
+   * drive, so it arrives (D-41) as through the bin. Mutant: a node that
+   * records no drive taken as back in its own (john keeps his entry, the
+   * space's entries are not merged).
+   */
+  @Test
+  void aDocumentOfNoDriveWhoseFolderMovedIntoTheSpaceArrivesThroughTheTrashsOwnRestore() throws Exception {
+    String shelfName = "shelf-" + UUID.randomUUID();
+    Session systemSession = repository.getSystemSession(WORKSPACE);
+    try {
+      Node outside = systemSession.getRootNode().hasNode("Outside") ? systemSession.getRootNode().getNode("Outside")
+                                                                    : systemSession.getRootNode().addNode("Outside", "nt:folder");
+      outside.addNode(shelfName, "nt:folder");
+      systemSession.save();
+    } finally {
+      systemSession.logout();
+    }
+    String path = createAsJohn("/Outside/" + shelfName, Map.of("john", EVERY_RIGHT));
+    Session johnSession = UserSessions.of(repository, WORKSPACE, JOHN);
+    try {
+      itemId = trashStorage.moveToTrash((Node) johnSession.getItem(path), systemProvider, "john");
+    } finally {
+      johnSession.logout();
+    }
+    assertNotNull(itemId);
+    moveAsSystem("/Outside/" + shelfName, DOCUMENTS + "/" + shelfName);
+
+    restoreThroughTheTrash(JOHN);
+
+    assertEquals(DOCUMENTS + "/" + shelfName + path.substring(path.lastIndexOf('/')), pathOfTheDocument());
+    Map<String, List<String>> arrived = accessList();
+    assertFalse(arrived.containsKey("john"), arrived.toString());
+    assertTrue(arrived.get("member:/spaces/team").containsAll(List.of(EVERY_RIGHT)), arrived.toString());
+  }
+
+  /**
+   * A document its creator limited to a collaborator, put in quarantine, then
+   * released to its folder: back in the drive it was taken from, it is no
+   * arrival (481621) and comes back as it left, 480367's rule keeping john as
+   * a named collaborator; the release takes off the mark the quarantine gave
+   * it. Mutant: the drive mark moving the document back without its test
+   * (the document arrives: john's entry goes, the space's entries come).
+   */
+  @Test
+  void aDocumentReleasedFromTheQuarantineToItsDriveComesBackAsItLeft() throws Exception {
+    String path = createAsJohn(DOCUMENTS, Map.of("john", EVERY_RIGHT, "mary", new String[] { PermissionType.READ }));
+    String quarantinePath = quarantine(path);
+
+    release(quarantinePath);
+
+    assertEquals(path, pathOfTheDocument());
+    Map<String, List<String>> released = accessList();
+    assertEquals(Set.of("john", "mary"), released.keySet());
+    assertTrue(released.get("john").containsAll(List.of(EVERY_RIGHT)), released.toString());
+    assertFalse(isMarked());
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * A document put in quarantine, whose folder then moved to another space's
+   * drive: its restore path follows the folder, and its release lands there,
+   * in a drive it was not taken from, so it arrives (D-41), taking that
+   * space's entries for john, who read it. Mutants: the owner test applied to
+   * the quarantine's restore paths (the release goes to a folder that is
+   * gone); the drive mark taking any marked node as back in its own drive
+   * (the other space's entries are not merged).
+   */
+  @Test
+  void aDocumentWhoseFolderMovedToAnotherDriveFollowsItOutOfTheQuarantineAndArrives() throws Exception {
+    String shelfName = "shelf-" + UUID.randomUUID();
+    Session systemSession = repository.getSystemSession(WORKSPACE);
+    try {
+      ((Node) systemSession.getItem(DOCUMENTS)).addNode(shelfName, "nt:folder");
+      systemSession.save();
+    } finally {
+      systemSession.logout();
+    }
+    String path = createAsJohn(DOCUMENTS + "/" + shelfName, Map.of("john", EVERY_RIGHT));
+    String quarantinePath = quarantine(path);
+    moveAsSystem(DOCUMENTS + "/" + shelfName, OTHER_DOCUMENTS + "/" + shelfName);
+
+    release(quarantinePath);
+
+    assertEquals(OTHER_DOCUMENTS + "/" + shelfName + path.substring(path.lastIndexOf('/')), pathOfTheDocument());
+    Map<String, List<String>> arrived = accessList();
+    assertFalse(arrived.containsKey("john"), arrived.toString());
+    assertTrue(arrived.getOrDefault("member:/spaces/other", List.of()).containsAll(List.of(EVERY_RIGHT)), arrived.toString());
+  }
+
+  /**
+   * A node taken from a path in no drive records none, and loses the drive it
+   * recorded before; one taken from a space's drive records that space.
+   * Mutants: the mark set with no owner; an owner already recorded kept.
+   */
+  @Test
+  void aNodeTakenFromNoDriveRecordsNoDrive() throws Exception {
+    String path = createAsJohn(DOCUMENTS, Map.of("john", EVERY_RIGHT));
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      Node node = ((ExtendedSession) session).getNodeByIdentifier(documentId);
+
+      driveMark.mark(node, "/Outside/loose.txt");
+      session.save();
+      assertFalse(node.isNodeType("exo:recycleBinItem"));
+
+      driveMark.mark(node, path);
+      session.save();
+      assertEquals("20", node.getProperty("exo:recycleBinOwner").getString());
+
+      driveMark.mark(node, "/Outside/loose.txt");
+      session.save();
+      assertFalse(node.hasProperty("exo:recycleBinOwner"));
+    } finally {
+      session.logout();
+    }
+  }
+
   private static void buildServices() throws Exception {
     space = new Space();
     space.setId("1");
@@ -650,6 +804,12 @@ class RecycleBinSpaceSecurityRepositoryTest {
     when(spaceService.getSpaceByGroupId("/spaces/team")).thenReturn(space);
     when(spaceService.getSpaceByPrettyName("team")).thenReturn(space);
     when(spaceService.isMember("1", "john")).thenReturn(true);
+    Space otherSpace = new Space();
+    otherSpace.setId("2");
+    otherSpace.setPrettyName("other");
+    otherSpace.setGroupId("/spaces/other");
+    when(spaceService.getSpaceByGroupId("/spaces/other")).thenReturn(otherSpace);
+    when(spaceService.getSpaceByPrettyName("other")).thenReturn(otherSpace);
     org.exoplatform.social.core.identity.model.Identity spaceIdentity =
                                                                       new org.exoplatform.social.core.identity.model.Identity("space",
                                                                                                                               "team");
@@ -657,6 +817,11 @@ class RecycleBinSpaceSecurityRepositoryTest {
     IdentityManager identityManager = mock(IdentityManager.class);
     when(identityManager.getOrCreateSpaceIdentity("team")).thenReturn(spaceIdentity);
     when(identityManager.getIdentity("20")).thenReturn(spaceIdentity);
+    org.exoplatform.social.core.identity.model.Identity otherSpaceIdentity =
+                                                                           new org.exoplatform.social.core.identity.model.Identity("space",
+                                                                                                                                   "other");
+    otherSpaceIdentity.setId("21");
+    when(identityManager.getOrCreateSpaceIdentity("other")).thenReturn(otherSpaceIdentity);
     NodeHierarchyCreator nodeHierarchyCreator = mock(NodeHierarchyCreator.class);
     when(nodeHierarchyCreator.getJcrPath("groupsPath")).thenReturn("/Groups");
     systemProvider = SessionProvider.createSystemProvider();
@@ -692,6 +857,7 @@ class RecycleBinSpaceSecurityRepositoryTest {
         return binGuard;
       }
     };
+    driveMark = new JCRRecycleBinDriveMark(nodeHierarchyCreator, identityManager, spaceService);
     DocumentSpaceGuard guard = new DocumentSpaceGuard(spaceService,
                                                       null,
                                                       nodeHierarchyCreator,
@@ -769,6 +935,102 @@ class RecycleBinSpaceSecurityRepositoryTest {
       ConversationState.setCurrent(null);
     }
     assertTrue(pathOfTheDocument().startsWith(DOCUMENTS + "/"), pathOfTheDocument());
+  }
+
+  /**
+   * Creates a document of john's in the folder given, with the list given: it
+   * becomes this test's document.
+   *
+   * @return its path
+   */
+  private String createAsJohn(String folderPath, Map<String, String[]> permissions) throws Exception {
+    Session johnSession = UserSessions.of(repository, WORKSPACE, JOHN);
+    try {
+      Node document = ((Node) johnSession.getItem(folderPath)).addNode("file-" + UUID.randomUUID() + ".txt", "nt:file");
+      Node content = document.addNode("jcr:content", "nt:resource");
+      content.setProperty("jcr:data", new ByteArrayInputStream("text".getBytes(StandardCharsets.UTF_8)));
+      content.setProperty("jcr:mimeType", "text/plain");
+      content.setProperty("jcr:lastModified", Calendar.getInstance());
+      document.addMixin("mix:referenceable");
+      document.addMixin("exo:owneable");
+      setPermissions(document, permissions);
+      johnSession.save();
+      documentId = ((ExtendedNode) document).getIdentifier();
+      return document.getPath();
+    } finally {
+      johnSession.logout();
+    }
+  }
+
+  private void moveAsSystem(String sourcePath, String destinationPath) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      session.move(sourcePath, destinationPath);
+      session.save();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Puts this test's document in quarantine as dlp does: a workspace move,
+   * then the path it goes back to and the drive it was taken from, saved.
+   *
+   * @return its path in the quarantine
+   */
+  private String quarantine(String path) throws Exception {
+    String quarantinePath = QUARANTINE + path.substring(path.lastIndexOf('/'));
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      session.getWorkspace().move(path, quarantinePath);
+      Node quarantined = (Node) session.getItem(quarantinePath);
+      quarantined.addMixin("exo:restoreLocation");
+      quarantined.setProperty("exo:restorePath", path);
+      driveMark.mark(quarantined, path);
+      session.save();
+    } finally {
+      session.logout();
+    }
+    return quarantinePath;
+  }
+
+  /**
+   * Releases this test's document as john, as dlp does: back to the path it
+   * records, through the drive mark, whose mark it then takes off.
+   */
+  private void release(String quarantinePath) throws Exception {
+    ConversationState.setCurrent(new ConversationState(JOHN));
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      String restorePath = ((Node) session.getItem(quarantinePath)).getProperty("exo:restorePath").getString();
+      driveMark.moveBack(session, quarantinePath, restorePath);
+      Node released = ((ExtendedSession) session).getNodeByIdentifier(documentId);
+      driveMark.unmark(released);
+      released.removeMixin("exo:restoreLocation");
+      session.save();
+    } finally {
+      session.logout();
+      ConversationState.setCurrent(null);
+    }
+  }
+
+  private void restoreThroughTheTrash(Identity restorer) throws Exception {
+    ConversationState.setCurrent(new ConversationState(restorer));
+    try {
+      trashStorage.restoreFromTrash(pathOfTheDocument(), systemProvider);
+    } finally {
+      ConversationState.setCurrent(null);
+    }
+    assertTrue(pathOfTheDocument().startsWith(DOCUMENTS + "/"), pathOfTheDocument());
+  }
+
+  private boolean isMarked() throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      return ((ExtendedSession) session).getNodeByIdentifier(documentId).isNodeType("exo:recycleBinItem");
+    } finally {
+      session.logout();
+    }
   }
 
   /** This test's document, when it is shared outside the space: john is a member */
