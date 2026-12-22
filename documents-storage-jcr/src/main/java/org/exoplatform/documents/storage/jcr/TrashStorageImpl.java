@@ -16,6 +16,7 @@
  */
 package org.exoplatform.documents.storage.jcr;
 
+import org.exoplatform.commons.search.index.IndexingService;
 import org.exoplatform.container.ExoContainer;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.xml.InitParams;
@@ -95,6 +96,9 @@ public class TrashStorageImpl implements TrashStorage {
 
   /** The log. */
   private static final Log LOG = ExoLogger.getLogger(TrashStorageImpl.class.getName());
+
+  /** The type the file search indexes a file's node under. */
+  private static final String FILE_INDEXING_TYPE = "file";
 
   public TrashStorageImpl(RepositoryService repositoryService,
                           SessionProviderService sessionProviderService,
@@ -413,6 +417,18 @@ public class TrashStorageImpl implements TrashStorage {
    */
   RecycleBinService getRecycleBinService() {
     return ExoContainerContext.getService(RecycleBinService.class);
+  }
+
+  IndexingService getIndexingService() {
+    return ExoContainerContext.getService(IndexingService.class);
+  }
+
+  private void unindexQuarantined(String nodeId) {
+    try {
+      getIndexingService().unindex(FILE_INDEXING_TYPE, nodeId);
+    } catch (RuntimeException e) {
+      LOG.warn("The quarantined node {} could not be taken out of the index", nodeId, e);
+    }
   }
 
   private void checkRemovePermission(Node node, Session nodeSession) throws RepositoryException {
@@ -1256,8 +1272,16 @@ public class TrashStorageImpl implements TrashStorage {
           && !ownerId.equals(JCRDocumentsUtil.resolveRecycleBinOwner(newRestorePath, nodeHierarchyCreator, identityManager, spaceService, trashProvider))) {
         return;
       }
-      node.setProperty(NodeTypeConstants.RESTORE_PATH, newRestorePath);
-      trashSession.save();
+      boolean quarantined = node.getPath().startsWith(QUARANTINE_ROOT + "/");
+      try {
+        node.setProperty(NodeTypeConstants.RESTORE_PATH, newRestorePath);
+        trashSession.save();
+      } finally {
+        if (quarantined) {
+          // Written or not, a file of the quarantine stays out of the index.
+          unindexQuarantined(nodeId);
+        }
+      }
     } catch (RepositoryException | RuntimeException e) {
       LOG.warn("The path the node {} of the trash was deleted from could not follow the move of {} to {}", nodeId, movedPath, newPath, e);
       try {
