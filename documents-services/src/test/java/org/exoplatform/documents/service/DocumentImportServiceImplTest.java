@@ -191,6 +191,19 @@ class DocumentImportServiceImplTest {
   }
 
   @Test
+  void aDateIsHandedToTheStorageInUtcSoThatTheYearOneInANegativeOffsetStaysTheYearOne() throws Exception {
+    service.importDocument(new DocumentImport("u1", "f1", "Report.pdf", null, "0000-12-31T23:00:00-05:00", null, null), CALLER);
+
+    ArgumentCaptor<Calendar> createdDate = ArgumentCaptor.forClass(Calendar.class);
+    verify(storage).importDocument(eq("f1"), eq("Report.pdf"), any(), createdDate.capture(), any(), any(), any());
+    Calendar created = createdDate.getValue();
+    assertEquals(0, created.getTimeZone().getRawOffset());
+    assertEquals(java.util.GregorianCalendar.AD, created.get(Calendar.ERA));
+    assertEquals(1, created.get(Calendar.YEAR));
+    assertEquals(OffsetDateTime.of(1, 1, 1, 4, 0, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli(), created.getTimeInMillis());
+  }
+
+  @Test
   void aCreationLaterThanTheModificationIsRefused() {
     assertRefused(DocumentImportError.DATES_INCONSISTENT,
                   new DocumentImport("u1", "f1", "Report.pdf", null, "2021-06-02T08:30:01Z", null, "2021-06-02T08:30:00Z"));

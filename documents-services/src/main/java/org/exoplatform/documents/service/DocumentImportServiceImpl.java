@@ -233,7 +233,9 @@ public class DocumentImportServiceImpl implements DocumentImportService {
   }
 
   private static Calendar toCalendar(OffsetDateTime date) {
-    return GregorianCalendar.from(date.toZonedDateTime());
+    // In UTC: the repository writes the local year without its era, so a
+    // negative offset would turn the instant of the year one into the year zero
+    return GregorianCalendar.from(date.atZoneSameInstant(ZoneOffset.UTC));
   }
 
 }

@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 
 import java.io.ByteArrayInputStream;
 import java.lang.reflect.Method;
@@ -44,6 +45,7 @@ import java.util.Map;
 import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.Session;
 
@@ -228,6 +230,70 @@ class DocumentImportStorageContainerTest {
     assertTrue(document.isNodeType("mix:versionable"));
     assertTrue(document.getVersionHistory().getAllVersions().getSize() > 1, "the first version is created");
     assertFalse(document.isNodeType("exo:hiddenable"));
+  }
+
+  @Test
+  void aDateOfTheYearOneIsReadBackAsSent() throws Exception {
+    Node folder = folder("Ancient", AUTHOR);
+    Calendar yearOne = calendar("0001-01-01T00:00:00Z");
+
+    String id = storage.importDocument(id(folder), "origins.pdf", file, yearOne, MODIFIED, AUTHOR, AUTHOR);
+
+    assertEquals(yearOne.getTimeInMillis(), node(id).getProperty("exo:dateCreated").getDate().getTimeInMillis());
+  }
+
+  @Test
+  void aNameIsCheckedAsARenameChecksItAndWrittenAsTheTitleSentNextToItsNodeName() throws Exception {
+    for (String name : List.of("C++ guide.pdf", "100% sûr.pdf", "L'été.pdf", "a".repeat(251) + ".pdf")) {
+      storage.checkImportName(name);
+    }
+    for (String name : List.of("notes.c++", "a".repeat(252) + ".pdf", "", "a/b.pdf")) {
+      assertCode(DocumentImportError.NAME_INVALID, assertThrows(IllegalArgumentException.class, () -> storage.checkImportName(name)));
+    }
+
+    Node folder = folder("Signs", AUTHOR);
+    for (String name : List.of("C++ guide.pdf", "100% sûr.pdf")) {
+      Node document = node(storage.importDocument(id(folder), name, file, CREATED, MODIFIED, AUTHOR, AUTHOR));
+      assertEquals(name, document.getProperty("exo:title").getString());
+      assertEquals(cleanedNodeName(name), document.getName());
+    }
+  }
+
+  @Test
+  void aRefusalOfTheRepositoryAtTheSaveIsARefusalOfTheAuthorAndNothingIsCreated() throws Exception {
+    Node folder = folder("Rights changed", AUTHOR);
+    doThrow(new AccessDeniedException("denied")).when(storage).saveImportedNode(any());
+
+    assertCode(DocumentImportError.AUTHOR_CANNOT_ADD,
+               assertThrows(IllegalAccessException.class,
+                            () -> storage.importDocument(id(folder), "a.pdf", file, CREATED, MODIFIED, AUTHOR, AUTHOR)));
+
+    systemSession.refresh(false);
+    assertFalse(((Node) systemSession.getItem(folder.getPath())).getNodes().hasNext());
+    assertSame(CALLER, ConversationState.getCurrent().getIdentity());
+  }
+
+  @Test
+  void aTitleWhoseAccentedLettersDifferOnlyInCaseIsAConflictUnderAnotherNodeName() throws Exception {
+    Node folder = folder("Accents", AUTHOR);
+    Node existing = folder.addNode("summer-file", "nt:file");
+    existing.addMixin("exo:rss-enable");
+    existing.setProperty("exo:title", "Été 2020.pdf");
+    Node content = existing.addNode("jcr:content", "nt:resource");
+    content.setProperty("jcr:data", "summer");
+    content.setProperty("jcr:mimeType", "application/pdf");
+    content.setProperty("jcr:lastModified", Calendar.getInstance());
+    systemSession.save();
+
+    DocumentImportConflictException conflict = assertThrows(DocumentImportConflictException.class,
+                                                            () -> storage.importDocument(id(folder),
+                                                                                         "ÉTÉ 2020.PDF",
+                                                                                         file,
+                                                                                         CREATED,
+                                                                                         MODIFIED,
+                                                                                         AUTHOR,
+                                                                                         AUTHOR));
+    assertEquals(id(existing), conflict.getExistingId());
   }
 
   @Test
