@@ -35,7 +35,9 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.KeySpec;
+import java.util.Collection;
 import java.util.Date;
+import java.util.Set;
 
 public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessService {
 
@@ -178,6 +180,14 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
   @Override
   public boolean hasDocumentPublicAccess(String documentId) {
     return publicDocumentAccessStorage.getPublicDocumentAccessByNodeId(documentId) != null;
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Set<String> getDocumentIdsWithPublicAccess(Collection<String> documentIds) {
+    return publicDocumentAccessStorage.getNodeIdsWithPublicAccess(documentIds);
   }
 
   /**

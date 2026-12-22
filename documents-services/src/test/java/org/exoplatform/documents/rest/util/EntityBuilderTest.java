@@ -2,7 +2,9 @@ package org.exoplatform.documents.rest.util;
 
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -12,9 +14,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
+import org.exoplatform.documents.model.AbstractNode;
 import org.exoplatform.documents.model.FileNode;
+import org.exoplatform.documents.model.FolderNode;
 import org.exoplatform.documents.model.PermissionEntry;
 
 import org.exoplatform.documents.model.PermissionRole;
@@ -43,6 +48,7 @@ import org.exoplatform.services.security.Authenticator;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.thumbnail.ImageThumbnailService;
+import org.exoplatform.social.metadata.MetadataService;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.manager.IdentityManager;
@@ -508,6 +514,81 @@ public class EntityBuilderTest {
     return groupIdentity;
   }
 
+  /** A page reads its public access links at once, whatever its size (EXO-97447). */
+  @Test
+  public void aListingReadsItsPublicLinksInOneCall() {
+    mockOwnerSpace();
+    List<AbstractNode> page = List.of(publicNode(new FileNode(), "linkedFile"),
+                                      publicNode(new FileNode(), "file"),
+                                      publicNode(new FolderNode(), "linkedFolder"),
+                                      publicNode(new FolderNode(), "folder"));
+    when(publicDocumentAccessService.getDocumentIdsWithPublicAccess(List.of("linkedFile", "file", "linkedFolder", "folder")))
+        .thenReturn(Set.of("linkedFile", "linkedFolder"));
+
+    List<AbstractNodeEntity> entities = toListing(page);
+
+    verify(publicDocumentAccessService).getDocumentIdsWithPublicAccess(List.of("linkedFile", "file", "linkedFolder", "folder"));
+    verify(publicDocumentAccessService, never()).hasDocumentPublicAccess(anyString());
+    // Same items, in the same order, each with its own link state
+    assertEquals(List.of("linkedFile", "file", "linkedFolder", "folder"),
+                 entities.stream().map(AbstractNodeEntity::getId).toList());
+    assertEquals(List.of(Visibility.COLLABORATORS_AND_PUBLIC_ACCESS.name(),
+                         Visibility.ANYONE.name(),
+                         Visibility.COLLABORATORS_AND_PUBLIC_ACCESS.name(),
+                         Visibility.ANYONE.name()),
+                 entities.stream().map(entity -> entity.getAcl().getVisibilityChoice()).toList());
+  }
+
+  @Test
+  public void aListingWithNoAccessListReadsNoPublicLink() {
+    FileNode node = new FileNode();
+    node.setId("fileId");
+    node.setPath("/Groups/spaces/testspace");
+
+    assertEquals(1, toListing(List.of(node)).size());
+    assertEquals(0, toListing(List.of()).size());
+
+    verify(publicDocumentAccessService, never()).getDocumentIdsWithPublicAccess(any());
+    verify(publicDocumentAccessService, never()).hasDocumentPublicAccess(anyString());
+  }
+
+  @Test
+  public void aSingleDocumentKeepsItsOwnPublicLinkRead() {
+    mockOwnerSpace();
+    when(publicDocumentAccessService.hasDocumentPublicAccess("fileId")).thenReturn(true);
+
+    AbstractNodeEntity entity = EntityBuilder.toDocumentItemEntity(documentFileService,
+                                                                   identityManager,
+                                                                   spaceService,
+                                                                   mock(MetadataService.class),
+                                                                   publicDocumentAccessService,
+                                                                   publicNode(new FileNode(), "fileId"),
+                                                                   null,
+                                                                   1L);
+
+    assertEquals(Visibility.COLLABORATORS_AND_PUBLIC_ACCESS.name(), entity.getAcl().getVisibilityChoice());
+    verify(publicDocumentAccessService, never()).getDocumentIdsWithPublicAccess(any());
+  }
+
+  private AbstractNode publicNode(AbstractNode node, String id) {
+    node.setId(id);
+    node.setPath("/Groups/spaces/testspace");
+    node.setCreatorId(42);
+    node.setAcl(new NodePermission(true, false, false, true, new ArrayList<>(), null, null, null));
+    return node;
+  }
+
+  private List<AbstractNodeEntity> toListing(List<AbstractNode> page) {
+    return EntityBuilder.toDocumentItemEntities(documentFileService,
+                                                identityManager,
+                                                spaceService,
+                                                mock(MetadataService.class),
+                                                publicDocumentAccessService,
+                                                page,
+                                                null,
+                                                1L);
+  }
+
   @Test
   public void encodeNamePreservesPlusSign() throws Exception {
     FileNode node = new FileNode();
@@ -526,7 +607,7 @@ public class EntityBuilderTest {
                                                           org.exoplatform.documents.model.AbstractNode.class,
                                                           IdentityManager.class,
                                                           SpaceService.class,
-                                                          PublicDocumentAccessService.class,
+                                                          Predicate.class,
                                                           org.exoplatform.services.security.Identity.class);
     method.setAccessible(true);
     return (NodePermissionEntity) method.invoke(null,
@@ -534,7 +615,7 @@ public class EntityBuilderTest {
                                                 node,
                                                 identityManager,
                                                 spaceService,
-                                                publicDocumentAccessService,
+                                                (Predicate<String>) publicDocumentAccessService::hasDocumentPublicAccess,
                                                 aclIdentity);
   }
 
