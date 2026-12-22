@@ -20,20 +20,22 @@ import java.util.Collection;
 import java.util.Set;
 
 /**
- * The paths at which a Recycle Bin restore puts back the nodes it names as
- * back in the drive they were deleted from, held for the thread that saves
- * the restore: the item of a drive, and each shortcut restored with an item,
- * of a drive or of none, which goes back to its own folder as it was,
- * wherever that folder now lies. The
- * move listener reads them, since the bin takes off a node's Recycle Bin owner
- * (exo:recycleBinOwner, the drive it was deleted from) and its restore
- * location before it moves the node back, and the move carries neither. A
- * restore into that drive is no arrival (Architects Lead, 481581). The bin
- * sets them just before its save and clears them once the save is over,
- * whatever its outcome; nothing else on the thread reads them. The listener
- * runs in that save, on that thread, only outside a global JTA transaction:
- * inside one, the repository notifies it once the transaction completes,
- * after the paths are cleared, and such a restore would arrive.
+ * The paths at which a restore puts back the nodes it names as back in the
+ * drive they were deleted from, held for the thread that persists the
+ * restore's moves. The Recycle Bin's restore names the item of a drive, and
+ * each shortcut restored with an item, of a drive or of none, which goes back
+ * to its own folder as it was, wherever that folder now lies; the trash's
+ * restores and the quarantine's release, moving through the Recycle Bin's
+ * drive mark ({@link JCRRecycleBinDriveMark}), name a node whose Recycle Bin
+ * owner (exo:recycleBinOwner, the drive it was taken from) is the owner of the
+ * drive its restore path lies in (481621). The move listener reads them: the
+ * test is the restore's, and the move does not carry its outcome. A restore
+ * into that drive is no arrival (Architects Lead, 481581). The restore sets
+ * them just before its save, or its workspace move, and clears them once it
+ * is over, whatever its outcome; nothing else on the thread reads them. The
+ * listener runs in it, on that thread: the repository defers it to a global
+ * JTA transaction's completion only, and no caller restores inside one: none
+ * begins one, and the persistence units are not JTA ones.
  */
 public final class RestoreToOwnDrive {
 
@@ -51,13 +53,15 @@ public final class RestoreToOwnDrive {
   }
 
   /**
-   * @param destinationPath the path a node was moved to
+   * @param destinationPath the path a node was moved to, with the index a
+   *          workspace move gives a name its folder already holds
    * @return true when the restore saved on this thread put the node back
    *         there and named it as back in the drive it was deleted from
    */
   public static boolean holds(String destinationPath) {
     Set<String> paths = PATHS.get();
-    return paths != null && destinationPath != null && paths.contains(destinationPath);
+    return paths != null && destinationPath != null
+        && (paths.contains(destinationPath) || paths.contains(withoutIndex(destinationPath)));
   }
 
   /**
@@ -65,6 +69,17 @@ public final class RestoreToOwnDrive {
    */
   public static void clear() {
     PATHS.remove();
+  }
+
+  /** The path without the same-name index of its last segment. */
+  private static String withoutIndex(String path) {
+    int separator = path.lastIndexOf('/');
+    int bracket = path.lastIndexOf('[');
+    if (bracket <= separator || !path.endsWith("]")) {
+      return path;
+    }
+    String index = path.substring(bracket + 1, path.length() - 1);
+    return !index.isEmpty() && index.chars().allMatch(Character::isDigit) ? path.substring(0, bracket) : path;
   }
 
 }
