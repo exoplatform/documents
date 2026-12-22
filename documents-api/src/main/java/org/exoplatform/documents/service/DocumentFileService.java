@@ -1439,12 +1439,9 @@ public interface DocumentFileService {
 
 
   /**
-   * Get image thumbnail content, always at the one preview size the documents
-   * clients display, whatever width and height are asked: this read stores no
-   * thumbnail at any other size. When the document's space keeps its documents
-   * inside, the {@code imageThumbnail} type serves an image only: a document
-   * whose stored media type is not an image is refused before any thumbnail,
-   * stored or not, is read.
+   * Get image thumbnail content, as
+   * {@link #getImageThumbnailRead(String, String, String, int, int)} reads it:
+   * its content only.
    *
    * @param fileType the file type
    * @param documentId the document Id
@@ -1454,12 +1451,44 @@ public interface DocumentFileService {
    * @throws DocumentSharingRefusedException with
    *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD} when
    *           the document's space refuses the read
+   * @deprecated use {@link #getImageThumbnailRead(String, String, String, int, int)},
+   *             which also tells whether the document's space keeps its
+   *             documents inside
    */
+  @Deprecated(since = "7.3.0", forRemoval = true)
   FileContent getImageThumbnailContent(String fileType, String documentId, String userName, int width, int height) throws Exception;
 
   /**
+   * Reads a document's thumbnail, always at the one preview size the documents
+   * clients display, whatever width and height are asked: this read stores no
+   * thumbnail at any other size. When the document's space keeps its documents
+   * inside, the {@code imageThumbnail} type serves an image only: a document
+   * whose stored media type is not an image is refused before any thumbnail,
+   * stored or not, is read. The read carries that decision: an
+   * {@code imageThumbnail} of a document whose space keeps its documents inside
+   * is served as an image whose answer no cache stores; the other thumbnail
+   * types are not decided on the space.
+   *
+   * @param fileType the file type
+   * @param documentId the document Id
+   * @param userName the user name
+   * @param width the width asked, not used to size the thumbnail
+   * @param height the height asked, not used to size the thumbnail
+   * @return the thumbnail and whether the document's space keeps its documents
+   *         inside, always false for a type other than {@code imageThumbnail}
+   * @throws DocumentSharingRefusedException with
+   *           {@link DocumentSharingRefusedException#KEPT_INSIDE_DOWNLOAD} when
+   *           the document's space refuses the read
+   */
+  DocumentContentRead getImageThumbnailRead(String fileType,
+                                            String documentId,
+                                            String userName,
+                                            int width,
+                                            int height) throws Exception;
+
+  /**
    * Create  thumbnail for given image, always at the one preview size
-   * {@link #getImageThumbnailContent} reads, whatever width and height are
+   * {@link #getImageThumbnailRead} reads, whatever width and height are
    * asked.
    *
    * @param fileType the file type

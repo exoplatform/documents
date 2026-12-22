@@ -2949,7 +2949,8 @@ public class DocumentFileRestTest {
     String userName = "user";
     org.exoplatform.services.security.Identity root = new org.exoplatform.services.security.Identity(userName);
     ConversationState.setCurrent(new ConversationState(root));
-    when(documentFileService.getImageThumbnailContent("imageThumbnail", "docId", userName, 250, 250)).thenReturn(fileThumbnail);
+    when(documentFileService.getImageThumbnailRead("imageThumbnail", "docId", userName, 250, 250)).thenReturn(new DocumentContentRead(fileThumbnail,
+                                                                                                                                      false));
     response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "imageThumbnail", null, "250x250", false, null, null);
     assertEquals(200, response.getStatus());
     javax.ws.rs.core.CacheControl previewCacheControl =
@@ -2967,7 +2968,7 @@ public class DocumentFileRestTest {
     when(documentFileService.getDocumentContent("docId", userName, false)).thenReturn(new DocumentContentRead(fileThumbnail, false));
     response = documentFileRest.getDocumentContent(uriInfo, request, "docId", "content", null, "250x250", false, null, null);
     assertEquals(200, response.getStatus());
-    when(documentFileService.getImageThumbnailContent("file", "12", userName, 0, 0)).thenThrow(IllegalAccessException.class);
+    when(documentFileService.getImageThumbnailRead("file", "12", userName, 0, 0)).thenThrow(IllegalAccessException.class);
     response = documentFileRest.getDocumentContent(uriInfo, request, "12", "file", null, "0x0", false, null, null);
     assertEquals(403, response.getStatus());
   }
@@ -3388,6 +3389,51 @@ public class DocumentFileRestTest {
   }
 
   /**
+   * An image thumbnail of a document of a space keeping its documents inside,
+   * a 200 and a 304, carries no-store and no Expires, even when the request
+   * names its last modification; another document's thumbnail keeps its
+   * private, cacheable answer (TR-S10). Mutants: the read's decision not taken
+   * for the thumbnail; CACHE_CONTROL kept for the protected 200 or 304; an
+   * Expires sent.
+   */
+  @Test
+  public void testGetImageThumbnailOfAProtectedImageIsNeverStored() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest = restOn(documentFileService);
+    Request request = mock(Request.class);
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("user")));
+    when(documentFileService.getImageThumbnailRead("imageThumbnail", "image", "user", 0, 0))
+      .thenAnswer(invocation -> new DocumentContentRead(new FileContent("1", "photo.png", "image/png", null, new Date(1000)), true));
+    when(documentFileService.getImageThumbnailRead("imageThumbnail", "free", "user", 0, 0))
+      .thenAnswer(invocation -> new DocumentContentRead(new FileContent("2", "photo.png", "image/png", null, new Date(1000)), false));
+
+    Response response = documentFileRest.getDocumentContent(null, request, "image", "imageThumbnail", "1", "0x0", false, null, null);
+    assertEquals(200, response.getStatus());
+    assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+    assertNull(response.getMetadata().getFirst("Expires"));
+
+    response = documentFileRest.getDocumentContent(null, request, "free", "imageThumbnail", "1", "0x0", false, null, null);
+    assertEquals(200, response.getStatus());
+    javax.ws.rs.core.CacheControl freeCacheControl = (javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control");
+    assertTrue(freeCacheControl.isPrivate());
+    assertFalse(freeCacheControl.isNoStore());
+    assertNotNull(response.getMetadata().getFirst("Expires"));
+
+    // a builder of its own for each request: building one consumes it
+    when(request.evaluatePreconditions(any(EntityTag.class))).thenAnswer(invocation -> Response.notModified());
+    response = documentFileRest.getDocumentContent(null, request, "image", "imageThumbnail", "1", "0x0", false, null, null);
+    assertEquals(304, response.getStatus());
+    assertTrue(((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
+    assertNull(response.getMetadata().getFirst("Expires"));
+
+    response = documentFileRest.getDocumentContent(null, request, "free", "imageThumbnail", "1", "0x0", false, null, null);
+    assertEquals(304, response.getStatus());
+    freeCacheControl = (javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control");
+    assertTrue(freeCacheControl.isPrivate());
+    assertFalse(freeCacheControl.isNoStore());
+  }
+
+  /**
    * A thumbnail size that does not parse, is negative or is above 1200, the
    * largest a shipped caller asks (the info drawer's preview), answers 400
    * before anything is read; 0x0, 250x250 and 1200x1200 are read. Mutants: no
@@ -3400,7 +3446,8 @@ public class DocumentFileRestTest {
     Request request = mock(Request.class);
     ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("user")));
     FileContent thumbnail = new FileContent("1", "thumb", "image/png", null, new Date());
-    when(documentFileService.getImageThumbnailContent(eq("imageThumbnail"), eq("docId"), eq("user"), anyInt(), anyInt())).thenReturn(thumbnail);
+    when(documentFileService.getImageThumbnailRead(eq("imageThumbnail"), eq("docId"), eq("user"), anyInt(), anyInt())).thenReturn(new DocumentContentRead(thumbnail,
+                                                                                                                                                        false));
 
     for (String size : List.of("1201x10", "10x1201", "-1x0", "0x-1", "axb", "10", "", "10x10x10", "1000000000x1")) {
       Response response = documentFileRest.getDocumentContent(null, request, "docId", "imageThumbnail", null, size, false, null, null);
@@ -3408,13 +3455,13 @@ public class DocumentFileRestTest {
       assertEquals(size, 400, response.getStatus());
       assertTrue(size, ((javax.ws.rs.core.CacheControl) response.getMetadata().getFirst("Cache-Control")).isNoStore());
     }
-    verify(documentFileService, never()).getImageThumbnailContent(anyString(), anyString(), anyString(), anyInt(), anyInt());
+    verify(documentFileService, never()).getImageThumbnailRead(anyString(), anyString(), anyString(), anyInt(), anyInt());
 
     assertEquals(200, documentFileRest.getDocumentContent(null, request, "docId", "imageThumbnail", null, "0x0", false, null, null).getStatus());
     assertEquals(200, documentFileRest.getDocumentContent(null, request, "docId", "imageThumbnail", null, "250x250", false, null, null).getStatus());
     assertEquals(200, documentFileRest.getDocumentContent(null, request, "docId", "imageThumbnail", null, "1200x1200", false, null, null).getStatus());
-    verify(documentFileService).getImageThumbnailContent("imageThumbnail", "docId", "user", 250, 250);
-    verify(documentFileService).getImageThumbnailContent("imageThumbnail", "docId", "user", 1200, 1200);
+    verify(documentFileService).getImageThumbnailRead("imageThumbnail", "docId", "user", 250, 250);
+    verify(documentFileService).getImageThumbnailRead("imageThumbnail", "docId", "user", 1200, 1200);
   }
 
   /**
@@ -3429,7 +3476,7 @@ public class DocumentFileRestTest {
     Request request = mock(Request.class);
     ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("mary")));
     mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
-    when(documentFileService.getImageThumbnailContent("imageThumbnail", "docx", "mary", 0, 0)).thenThrow(downloadRefusal("docx"));
+    when(documentFileService.getImageThumbnailRead("imageThumbnail", "docx", "mary", 0, 0)).thenThrow(downloadRefusal("docx"));
 
     try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
       Response response = documentFileRest.getDocumentContent(null, request, "docx", "imageThumbnail", null, "0x0", false, null, null);
@@ -3457,9 +3504,9 @@ public class DocumentFileRestTest {
     Request request = mock(Request.class);
     ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity("mary")));
     mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
-    when(documentFileService.getImageThumbnailContent("imageThumbnail", "docx", "mary", 0, 0))
+    when(documentFileService.getImageThumbnailRead("imageThumbnail", "docx", "mary", 0, 0))
       .thenThrow(new DocumentContentRefusedException(downloadRefusal("docx")));
-    when(documentFileService.getImageThumbnailContent("imageThumbnail", "down", "mary", 0, 0))
+    when(documentFileService.getImageThumbnailRead("imageThumbnail", "down", "mary", 0, 0))
       .thenThrow(new IllegalStateException("unreadable"));
 
     try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
