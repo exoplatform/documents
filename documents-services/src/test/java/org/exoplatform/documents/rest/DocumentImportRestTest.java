@@ -94,6 +94,18 @@ class DocumentImportRestTest {
   }
 
   @Test
+  void aRequestWithNoBodyReachesTheServiceAsARequestWithNoFieldAndIsRefusedWithItsCode() throws Exception {
+    doThrow(new IllegalArgumentException(DocumentImportError.UPLOAD_ID_MANDATORY)).when(service).importDocument(any(), anyString());
+
+    MockHttpServletResponse response = call("");
+
+    assertEquals(400, response.getStatus());
+    assertEquals(DocumentImportError.UPLOAD_ID_MANDATORY, response.getContentAsString());
+    assertNotCached(response);
+    verify(service).importDocument(new DocumentImport(), "root");
+  }
+
+  @Test
   void eachRefusalIsToldByTheStatusOfItsKindWithItsCode() throws Exception {
     assertAnswered(400, DocumentImportError.DATES_INCONSISTENT, new IllegalArgumentException(DocumentImportError.DATES_INCONSISTENT));
     assertAnswered(403, DocumentImportError.AUTHOR_CANNOT_ADD, new IllegalAccessException(DocumentImportError.AUTHOR_CANNOT_ADD));

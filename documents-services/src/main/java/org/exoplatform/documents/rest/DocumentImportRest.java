@@ -75,7 +75,8 @@ public class DocumentImportRest {
       @ApiResponse(responseCode = "403", description = "The caller is no administrator, or the author can't add a document to the folder"),
       @ApiResponse(responseCode = "404", description = "The folder or the upload doesn't exist"),
       @ApiResponse(responseCode = "409", description = "The folder already holds an item of that title or name"), })
-  public ResponseEntity<Object> importDocument(HttpServletRequest request, @RequestBody DocumentImportEntity entity) {
+  public ResponseEntity<Object> importDocument(HttpServletRequest request,
+                                               @RequestBody(required = false) DocumentImportEntity entity) {
     try {
       String id = documentImportService.importDocument(toDocumentImport(entity), request.getRemoteUser());
       return ResponseEntity.status(HttpStatus.CREATED).cacheControl(noStore()).body(Map.of("id", id));
@@ -95,7 +96,8 @@ public class DocumentImportRest {
   }
 
   private static DocumentImport toDocumentImport(DocumentImportEntity entity) {
-    return entity == null ? null
+    // No body is a request with no field: the service names the first one missing
+    return entity == null ? new DocumentImport()
                           : new DocumentImport(entity.getUploadId(),
                                                entity.getFolderId(),
                                                entity.getName(),

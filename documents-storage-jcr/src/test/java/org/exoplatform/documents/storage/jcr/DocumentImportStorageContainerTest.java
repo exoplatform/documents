@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 
 import java.io.ByteArrayInputStream;
@@ -73,6 +74,7 @@ import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.security.MembershipEntry;
+import org.exoplatform.upload.UploadFileValidator;
 import org.exoplatform.upload.UploadService;
 
 /**
@@ -294,6 +296,27 @@ class DocumentImportStorageContainerTest {
                                                                                          AUTHOR,
                                                                                          AUTHOR));
     assertEquals(id(existing), conflict.getExistingId());
+  }
+
+  @Test
+  void aFileIsCheckedByTheValidatorsOfTheNameSentAndItsTypeAndARefusalCreatesNothing() throws Exception {
+    Node folder = folder("Checked", AUTHOR);
+    UploadFileValidator validator = Mockito.mock(UploadFileValidator.class);
+    Mockito.when(validator.supports("report.pdf", "application/pdf")).thenReturn(true);
+    doThrow(new org.apache.commons.fileupload2.core.FileUploadException("refused")).when(validator)
+                                                                                .validate(ArgumentMatchers.eq("report.pdf"),
+                                                                                          ArgumentMatchers.eq("application/pdf"),
+                                                                                          any());
+    doReturn(List.of(validator)).when(storage).getUploadFileValidators();
+
+    // The plain text file sent under a PDF name is judged as the PDF it claims to be
+    assertCode(DocumentImportError.FILE_REFUSED,
+               assertThrows(IllegalArgumentException.class,
+                            () -> storage.importDocument(id(folder), "report.pdf", file, CREATED, MODIFIED, AUTHOR, AUTHOR)));
+
+    systemSession.refresh(false);
+    assertFalse(((Node) systemSession.getItem(folder.getPath())).getNodes().hasNext());
+    assertSame(CALLER, ConversationState.getCurrent().getIdentity());
   }
 
   @Test
