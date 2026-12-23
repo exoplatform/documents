@@ -539,6 +539,17 @@ public class EntityBuilderTest {
                  entities.stream().map(entity -> entity.getAcl().getVisibilityChoice()).toList());
   }
 
+  /** A listing whose links cannot be read fails, rather than showing its items without their link (EXO-97447). */
+  @Test
+  public void aListingFailsWhenItsPublicLinksCannotBeRead() {
+    mockOwnerSpace();
+    List<AbstractNode> page = List.of(publicNode(new FileNode(), "linkedFile"));
+    IllegalStateException failure = new IllegalStateException("links cannot be read");
+    when(publicDocumentAccessService.getDocumentIdsWithPublicAccess(List.of("linkedFile"))).thenThrow(failure);
+
+    assertSame(failure, assertThrows(IllegalStateException.class, () -> toListing(page)));
+  }
+
   @Test
   public void aListingWithNoAccessListReadsNoPublicLink() {
     FileNode node = new FileNode();
