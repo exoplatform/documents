@@ -1694,27 +1694,40 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   }
 
   @Override
+  @Deprecated(since = "7.3.0", forRemoval = true)
   public FileContent getImageThumbnailContent(String fileType,
                                               String documentId,
                                               String userName,
                                               int width,
                                               int height) throws Exception {
+    return getImageThumbnailRead(fileType, documentId, userName, width, height).content();
+  }
+
+  @Override
+  public DocumentContentRead getImageThumbnailRead(String fileType,
+                                                   String documentId,
+                                                   String userName,
+                                                   int width,
+                                                   int height) throws Exception {
     if (!canAccess(documentId, getViewerAclIdentity(userName))) {
       throw new IllegalAccessException("User " + userName + " can't access document " + documentId);
     }
+    boolean keptInsideSpace = false;
     if (DocumentsImageThumbnailPlugin.DOCUMENTS_IMAGE.equals(fileType)) {
       // decided before any thumbnail, stored or not, is read: under "Keep
-      // documents inside the space" an image thumbnail serves an image only
-      documentFileStorage.checkContentRead(documentId, userName, ContentReadKind.IMAGE);
+      // documents inside the space" an image thumbnail serves an image only,
+      // in an answer no cache stores
+      keptInsideSpace = documentFileStorage.checkContentRead(documentId, userName, ContentReadKind.IMAGE);
     }
     FileItem image = readPreview(fileType, documentId, userName);
     if (image != null) {
       FileInfo imageInfo = image.getFileInfo();
-      return new FileContent(String.valueOf(imageInfo.getId()),
-                             imageInfo.getName(),
-                             imageInfo.getMimetype(),
-                             image.getAsStream(),
-                             imageInfo.getUpdatedDate());
+      return new DocumentContentRead(new FileContent(String.valueOf(imageInfo.getId()),
+                                                     imageInfo.getName(),
+                                                     imageInfo.getMimetype(),
+                                                     image.getAsStream(),
+                                                     imageInfo.getUpdatedDate()),
+                                     keptInsideSpace);
     } else
       throw new ObjectNotFoundException("Image with id : " + documentId + " isn't found");
   }

@@ -1999,7 +1999,8 @@ public class DocumentFileRest implements ResourceContainer {
                      .cacheControl(NO_STORE_CACHE_CONTROL)
                      .build();
     }
-    // the answer of a document of a space keeping its documents inside is never stored by a cache
+    // the content and the image thumbnail of a document of a space keeping its
+    // documents inside are never stored by a cache
     boolean keptInsideSpace = false;
     try {
       if (content) {
@@ -2013,11 +2014,17 @@ public class DocumentFileRest implements ResourceContainer {
           keptInsideSpace = contentRead.keptInsideSpace();
         }
       } else {
-        file = documentFileService.getImageThumbnailContent(fileType,
-                                                            documentId,
-                                                            ConversationState.getCurrent().getIdentity().getUserId(),
-                                                            dimension[0],
-                                                            dimension[1]);
+        DocumentContentRead thumbnailRead = documentFileService.getImageThumbnailRead(fileType,
+                                                                                      documentId,
+                                                                                      ConversationState.getCurrent()
+                                                                                                       .getIdentity()
+                                                                                                       .getUserId(),
+                                                                                      dimension[0],
+                                                                                      dimension[1]);
+        if (thumbnailRead != null) {
+          file = thumbnailRead.content();
+          keptInsideSpace = thumbnailRead.keptInsideSpace();
+        }
       }
       if (file == null) {
         return Response.status(Status.NOT_FOUND).build();

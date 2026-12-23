@@ -25,8 +25,10 @@ import io.meeds.portal.thumbnail.model.FileContent;
  *
  * @param content the content, whose stream the caller reads to its end or
  *          closes
- * @param keptInsideSpace whether the document's space keeps its documents
- *          inside: the answer is then never stored by a cache
+ * @param keptInsideSpace whether the answer is never stored by a cache: the
+ *          document's space keeps its documents inside, for a read decided on
+ *          the space (its content, an image thumbnail); false for a read the
+ *          space does not decide
  */
 public record DocumentContentRead(FileContent content, boolean keptInsideSpace) {
 }
