@@ -28,9 +28,12 @@ import org.exoplatform.container.PortalContainer;
 import org.exoplatform.documents.model.AbstractNode;
 import org.exoplatform.documents.model.FolderNode;
 import org.exoplatform.documents.service.DocumentFileService;
+import org.exoplatform.documents.service.PublicDocumentAccessService;
+import org.exoplatform.documents.utils.DocumentLinkReadersUtils;
 import org.exoplatform.services.security.Identity;
 
 import io.meeds.social.cms.model.ContentLinkExtension;
+import io.meeds.social.cms.model.ContentLinkReaders;
 import io.meeds.social.cms.model.ContentLinkSearchResult;
 import io.meeds.social.cms.plugin.ContentLinkPlugin;
 import io.meeds.social.cms.service.ContentLinkPluginService;
@@ -60,6 +63,9 @@ public class FolderContentLinkPlugin implements ContentLinkPlugin {
   private PortalContainer                   container;
 
   @Autowired
+  private PublicDocumentAccessService       publicDocumentAccessService;
+
+  @Autowired
   private DocumentFileService               documentFileService;
 
   @PostConstruct
@@ -76,6 +82,11 @@ public class FolderContentLinkPlugin implements ContentLinkPlugin {
   @SneakyThrows
   public List<ContentLinkSearchResult> search(String keyword, Identity identity, Locale locale, int offset, int limit) {
     return Collections.emptyList();
+  }
+
+  @Override
+  public ContentLinkReaders getReaders(String objectId, Locale locale) {
+    return DocumentLinkReadersUtils.getReaders(objectId, getContentTitle(objectId, locale), documentFileService, publicDocumentAccessService);
   }
 
   @Override

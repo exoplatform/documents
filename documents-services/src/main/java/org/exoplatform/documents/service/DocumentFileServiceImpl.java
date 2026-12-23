@@ -1367,6 +1367,11 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     return documentFileStorage.getDocumentById(documentId);
   }
 
+  @Override
+  public DocumentReaders getDocumentReaders(String documentId) {
+    return documentFileStorage.getDocumentReaders(documentId);
+  }
+
   /**
    * {@inheritDoc}
    */

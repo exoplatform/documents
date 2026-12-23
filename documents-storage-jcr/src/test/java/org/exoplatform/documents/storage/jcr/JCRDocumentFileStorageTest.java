@@ -1,5 +1,6 @@
 package org.exoplatform.documents.storage.jcr;
 
+import org.exoplatform.documents.model.DocumentReaders;
 import static org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil.getIdentityRootNode;
 import static org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil.getNodeByIdentifier;
 import static org.junit.Assert.*;
@@ -53,6 +54,7 @@ import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.AccessControlList;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
+import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
@@ -3569,7 +3571,7 @@ public class JCRDocumentFileStorageTest {
     ExtendedNode linkNode = mock(ExtendedNode.class);
     when(currentNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(false);
     when(linkNode.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
-    javax.jcr.Property linkTarget = mock(javax.jcr.Property.class);
+    javax.jcr.Property linkTarget = mock(Property.class);
     when(((ExtendedNode) currentNode).getIdentifier()).thenReturn("1-uuid");
     when(linkNode.hasProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(true);
     when(linkNode.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(linkTarget);
@@ -7156,4 +7158,49 @@ public class JCRDocumentFileStorageTest {
                                                   nullable(String.class),
                                                   nullable(String.class));
   }
+
+  @Test
+  public void testTheReadersOfADocumentAreItsGroupsAndNeverItsPersonsAndNoneInTheTrash() throws Exception {
+    ExtendedNode document = readersNode("documentId", "any", "john", "*:/spaces/sales", "manager:/spaces/hr");
+
+    assertEquals(new DocumentReaders(true, java.util.Set.of("/spaces/sales")), jcrDocumentFileStorage.getDocumentReaders("documentId"));
+
+    when(trashStorage.isInTrash(document)).thenReturn(true);
+    assertNull(jcrDocumentFileStorage.getDocumentReaders("documentId"));
+    assertNull(jcrDocumentFileStorage.getDocumentReaders("missingId"));
+  }
+
+  @Test
+  public void testTheReadersOfAShortcutAreThoseItAndItsTargetBothAdmit() throws Exception {
+    ExtendedNode shortcut = readersNode("shortcutId", "*:/spaces/sales", "*:/spaces/hr");
+    when(shortcut.isNodeType(NodeTypeConstants.EXO_SYMLINK)).thenReturn(true);
+    Property targetId = mock(Property.class);
+    when(targetId.getString()).thenReturn("targetId");
+    when(shortcut.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID)).thenReturn(targetId);
+
+    readersNode("targetId", "*:/spaces/hr", "*:/spaces/it");
+    assertEquals(new DocumentReaders(false, java.util.Set.of("/spaces/hr")), jcrDocumentFileStorage.getDocumentReaders("shortcutId"));
+
+    ExtendedNode target = readersNode("targetId", "any");
+    assertEquals(new DocumentReaders(false, java.util.Set.of("/spaces/sales", "/spaces/hr")), jcrDocumentFileStorage.getDocumentReaders("shortcutId"));
+
+    when(trashStorage.isInTrash(target)).thenReturn(true);
+    assertNull(jcrDocumentFileStorage.getDocumentReaders("shortcutId"));
+  }
+
+  private ExtendedNode readersNode(String id, String... readers) throws Exception {
+    ManageableRepository repository = mock(ManageableRepository.class);
+    ExtendedSession session = mock(ExtendedSession.class);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    when(SessionProvider.createSystemProvider()).thenReturn(sessionProvider);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    when(sessionProvider.getSession(any(), any())).thenReturn(readersSession == null ? readersSession = session : readersSession);
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(node.getACL()).thenReturn(new AccessControlList("root", java.util.stream.Stream.of(readers).map(reader -> new AccessControlEntry(reader, "read")).toList()));
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(readersSession, id)).thenReturn(node);
+    return node;
+  }
+
+  private ExtendedSession readersSession;
+
 }
