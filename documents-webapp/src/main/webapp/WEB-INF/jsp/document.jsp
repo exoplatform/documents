@@ -24,6 +24,7 @@
   String portletId = (String) request.getAttribute("portletStorageId");
   String domId = "DocumentsApplication" + portletId;
   boolean canEdit = (boolean) request.getAttribute("canEdit");
+  boolean isAdministrator = (boolean) request.getAttribute("isAdministrator");
   Object settings = (String[]) request.getAttribute("settings");
   if (settings != null) {
     settings = ((String[]) settings)[0];
@@ -34,7 +35,7 @@
     <div data-app="true" class="v-application transparent v-application--is-ltr theme--light"
       id="<%=domId%>">
       <script type="text/javascript">
-          require(['PORTLET/documents-portlet/Documents'], app => app.init('<%=domId%>', <%=canEdit%>, <%=settings%>, '<%=saveSettingsUrl%>'));
+          require(['PORTLET/documents-portlet/Documents'], app => app.init('<%=domId%>', <%=canEdit%>, <%=settings%>, '<%=saveSettingsUrl%>', <%=isAdministrator%>));
       </script>
     </div>
   </div>
