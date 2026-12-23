@@ -22,6 +22,7 @@ import java.util.List;
 import org.exoplatform.services.security.Identity;
 
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 @Data
 public class ActionData {
@@ -38,11 +39,16 @@ public class ActionData {
 
   private List<String> treatedItemsIds;
 
-  private String       downloadZipPath;
+  // The transient fields stay on the server: they are not part of the messages
+  // sent to the browser. They are still part of equals and hashCode.
+  @EqualsAndHashCode.Include
+  private transient String downloadZipPath;
 
-  private Identity     identity;
+  @EqualsAndHashCode.Include
+  private transient Identity identity;
 
-  private String       tempFolderPath;
+  @EqualsAndHashCode.Include
+  private transient String tempFolderPath;
 
   private String       userName;
 
@@ -50,7 +56,8 @@ public class ActionData {
 
   private String       conflict;
 
-  private List<String> files;
+  @EqualsAndHashCode.Include
+  private transient List<String> files;
 
   private String       documentInProgress;
 
