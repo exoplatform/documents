@@ -97,6 +97,7 @@ import io.meeds.mcp.server.model.ActingIdentity;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.social.space.security.SpaceSecurityAudit;
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 import io.meeds.social.translation.service.TranslationService;
 import static org.junit.Assert.assertArrayEquals;
 import static org.mockito.Mockito.doAnswer;
@@ -1193,6 +1194,36 @@ public class DocumentMcpToolTest {
     documentMcpTool.attachDocumentToContent(DOCUMENT_ID, "activity", 77L);
 
     verify(attachmentService).linkAttachmentToEntity(eq(USER_IDENTITY_ID), eq(77L), eq("activity"), eq(DOCUMENT_ID));
+  }
+
+  /**
+   * An attach the document's space refuses under "Keep documents inside the
+   * space" reaches the agent as a refusal the MCP server logs as such, an
+   * IllegalAccessException whose message, the tool's error, is the code, and
+   * is audited on the MCP channel (eXip 7.3.0.51, row #13). Mutants: the audit
+   * removed, the refusal rethrown as an invalid argument.
+   */
+  @Test
+  public void attachDocumentToContentRefusedIsAuditedAndRethrown() throws Exception {
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
+    ActivityAttachmentRefusedException refusal =
+                                               new ActivityAttachmentRefusedException(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH,
+                                                                                      7L,
+                                                                                      DOCUMENT_ID,
+                                                                                      ActivityAttachmentRefusedException.ATTACH_ACTION);
+    when(attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, 77L, "activity", DOCUMENT_ID)).thenThrow(refusal);
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      IllegalAccessException thrown = assertThrows(IllegalAccessException.class,
+                                                   () -> documentMcpTool.attachDocumentToContent(DOCUMENT_ID, "activity", 77L));
+
+      assertEquals(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH, thrown.getMessage());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          DOCUMENT_ID,
+                                                          ActivityAttachmentRefusedException.ATTACH_ACTION,
+                                                          USERNAME,
+                                                          ActivityAttachmentRefusedException.MCP_CHANNEL));
+    }
   }
 
   @Test

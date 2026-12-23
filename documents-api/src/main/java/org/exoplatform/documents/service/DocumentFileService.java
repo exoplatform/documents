@@ -34,6 +34,7 @@ import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.exception.DownloadArchiveNotReadyException;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.portal.config.UserACL;
+import org.exoplatform.social.core.activity.model.ExoSocialActivity;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.space.model.Space;
 
@@ -739,6 +740,37 @@ public interface DocumentFileService {
    *         space's committed settings; true when they cannot be read
    */
   boolean isKeptInsideSpace(String documentId);
+
+  /**
+   * Decides the documents an activity, a comment or a share copy adds to a
+   * stream under "Keep documents inside the space" (eXip 7.3.0.51, row #11):
+   * the files it carries, by identifier or, for an upload, by its destination
+   * folder, and the documents its template parameters name ({@code id},
+   * {@code nodeUUID}, {@code DOCPATH}, {@code nodePath}, whatever the case of
+   * their keys), less those its stored version or the activity a copy shares
+   * already names. A document whose space keeps its documents inside is
+   * refused unless the stream is that space, a comment included, whose stream
+   * is its activity's. The documents are read through the session of the user
+   * acting in the thread, a system session when no user acts: a document that
+   * does not exist, or that the user cannot read, is left to the storage, so
+   * the answer tells the user nothing of it, but for a node whose stored data
+   * no longer matches its node types, which fails closed; a shortcut the user
+   * reads is decided on its target. {@code originalActivityId} and the
+   * {@code Shared_*} parameters are not decided here.
+   *
+   * @param streamOwner the owner of the stream, a space or a user; null lies in
+   *          no space
+   * @param activity the activity, comment or share copy about to be stored
+   * @param storedActivity its stored version on an update, the activity shared
+   *          on a share, null on a creation
+   * @throws io.meeds.social.space.security.exception.ActivityAttachmentRefusedException
+   *           when a document it adds is refused: nothing is stored
+   * @throws IllegalStateException when the repository or the space store fails
+   *           to read a document or its space, or a path cannot be parsed; any
+   *           other failure, the space store's on the stream's space included,
+   *           is thrown as it is, and social stores nothing on either
+   */
+  void checkActivityDocuments(Identity streamOwner, ExoSocialActivity activity, ExoSocialActivity storedActivity);
 
   /**
    * @param documentId the document's identifier

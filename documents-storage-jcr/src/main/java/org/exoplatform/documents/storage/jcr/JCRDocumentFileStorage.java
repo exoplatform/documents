@@ -451,6 +451,46 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     }
   }
 
+  @Override
+  public List<KeptInsideDocument> getKeptInsideDocuments(Collection<String> documentIds,
+                                                         Collection<String> paths,
+                                                         Identity aclIdentity) {
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    SessionProvider userSessionProvider = aclIdentity == null ? null : getUserSessionProvider(repositoryService, aclIdentity);
+    try {
+      ManageableRepository repository = repositoryService.getCurrentRepository();
+      String workspace = repository.getConfiguration().getDefaultWorkspaceName();
+      Session systemSession = sessionProvider.getSession(workspace, repository);
+      Session readingSession = userSessionProvider == null ? systemSession : userSessionProvider.getSession(workspace, repository);
+      DocumentSpaceGuard guard = getDocumentSpaceGuard();
+      Map<Long, Boolean> decided = new HashMap<>();
+      List<KeptInsideDocument> documents = new ArrayList<>();
+      for (String documentId : documentIds) {
+        Node node = getReadNode(readingSession, systemSession, documentId);
+        if (node != null) {
+          addKeptInsideDocument(documents, documentId, node, guard, decided);
+        }
+      }
+      for (String path : paths) {
+        Item item = getReadItem(readingSession, systemSession, path);
+        if (item != null && item.isNode()) {
+          addKeptInsideDocument(documents, path, (Node) item, guard, decided);
+        }
+      }
+      return documents;
+    } catch (RepositoryException | RuntimeException e) {
+      // the engine (a path's same-name index, a path climbing above the root)
+      // and the space store also fail with runtime exceptions
+      throw new IllegalStateException("Whether the spaces of documents " + documentIds + " and of paths " + paths
+          + " keep their documents inside could not be read", e);
+    } finally {
+      sessionProvider.close();
+      if (userSessionProvider != null) {
+        userSessionProvider.close();
+      }
+    }
+  }
+
   /**
    * {@inheritDoc}
    * <p>
@@ -6576,4 +6616,77 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       return null;
     }
   }
+
+  /**
+   * Answers the node a reference names, read through the system session once
+   * the reading session reads it; null when it does not exist or the reading
+   * session cannot read it, both answered alike.
+   */
+  private Node getReadNode(Session readingSession, Session systemSession, String documentId) throws RepositoryException {
+    try {
+      Node read = ((ExtendedSession) readingSession).getNodeByIdentifier(documentId);
+      return readsDocument(readingSession, read) ? ((ExtendedSession) systemSession).getNodeByIdentifier(documentId) : null;
+    } catch (ItemNotFoundException | PathNotFoundException | AccessDeniedException e) {
+      return null;
+    }
+  }
+
+  /**
+   * Answers the item at a path, read through the system session once the
+   * reading session reads it; null when it does not exist, when the path
+   * crosses a property, which the engine tells before any read check, or when
+   * the reading session cannot read it, all answered alike. Unlike
+   * Session#itemExists, which answers false on any failure, a repository
+   * failure is thrown, and so is a path the repository cannot parse, or an
+   * item whose stored data no longer matches its node types, which the engine
+   * builds before its read check.
+   */
+  private Item getReadItem(Session readingSession, Session systemSession, String path) throws RepositoryException {
+    try {
+      Item read = readingSession.getItem(path);
+      return readsDocument(readingSession, read) ? systemSession.getItem(path) : null;
+    } catch (PathNotFoundException | AccessDeniedException | org.exoplatform.services.jcr.datamodel.IllegalPathException e) {
+      return null;
+    }
+  }
+
+  /**
+   * Tells whether the reading session reads the document an item it read
+   * stands for. Every session reads a version, so a version, or its frozen
+   * node, is read when the file it versions is, as the storage tells a version
+   * elsewhere. A history's root version versions no content: it has no frozen
+   * node, whose read throws PathNotFoundException, so it stands for none.
+   */
+  private boolean readsDocument(Session readingSession, Item item) throws RepositoryException {
+    if (!item.isNode()) {
+      return true;
+    }
+    Node node = (Node) item;
+    if (node.isNodeType(NodeTypeConstants.NT_VERSION)) {
+      node = node.getNode(NodeTypeConstants.JCR_FROZEN_NODE);
+    }
+    if (!node.isNodeType(NodeTypeConstants.NT_FROZEN_NODE)) {
+      return true;
+    }
+    try {
+      readingSession.getNodeByUUID(node.getProperty(NodeTypeConstants.JCR_FROZEN_UUID).getString());
+      return true;
+    } catch (ItemNotFoundException | AccessDeniedException e) {
+      return false;
+    }
+  }
+
+  private void addKeptInsideDocument(List<KeptInsideDocument> documents,
+                                     String reference,
+                                     Node node,
+                                     DocumentSpaceGuard guard,
+                                     Map<Long, Boolean> decided) throws RepositoryException {
+    // the guard reads a version by its frozen node, as getDocumentSpace hands it
+    Node document = node.isNodeType(NodeTypeConstants.NT_VERSION) ? node.getNode(NodeTypeConstants.JCR_FROZEN_NODE) : node;
+    Space space = guard.getKeptInsideSpace(document, decided);
+    if (space != null) {
+      documents.add(new KeptInsideDocument(reference, guard.getDocumentIdentifier(node), space.getSpaceId()));
+    }
+  }
+
 }

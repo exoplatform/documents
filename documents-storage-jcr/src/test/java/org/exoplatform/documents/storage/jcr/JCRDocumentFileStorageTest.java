@@ -2027,6 +2027,222 @@ public class JCRDocumentFileStorageTest {
   }
 
   /**
+   * With no user acting, the documents an activity names are decided through a
+   * system session, by identifier and by path, as the guard decides a node's
+   * space, each space's settings once per call; a node that does not exist, or
+   * that no space keeping its documents inside holds, is left out, and a
+   * repository failure, by identifier or by path, fails the call (eXip
+   * 7.3.0.51, row #11). Mutants: a missing node failing the call, the paths
+   * left out, a decision map per node, the reference's identifier instead of
+   * the guard's, a path's failure answered as a missing path, an engine's or
+   * the space store's runtime failure escaping the call's failure.
+   */
+  @Test
+  @SuppressWarnings({ "unchecked", "rawtypes" })
+  public void getKeptInsideDocuments() throws RepositoryException {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName("repository");
+    repositoryEntry.setDefaultWorkspaceName("collaboration");
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl systemSession = mock(SessionImpl.class);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    Node shortcut = mock(Node.class);
+    Node free = mock(Node.class);
+    NodeImpl file = mock(NodeImpl.class);
+    when(file.isNode()).thenReturn(true);
+    when(systemSession.getNodeByIdentifier("shortcut")).thenReturn(shortcut);
+    when(systemSession.getNodeByIdentifier("free")).thenReturn(free);
+    when(systemSession.getNodeByIdentifier("missing")).thenThrow(new ItemNotFoundException("missing"));
+    when(systemSession.getItem("/Groups/spaces/team/Documents/a.pdf")).thenReturn(file);
+    when(systemSession.getItem("/Groups/spaces/team/Documents/gone.pdf")).thenThrow(new PathNotFoundException("gone"));
+    Space space = new Space();
+    space.setId(7L);
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    when(guard.getKeptInsideSpace(eq(shortcut), any())).thenReturn(space);
+    when(guard.getKeptInsideSpace(eq(file), any())).thenReturn(space);
+    when(guard.getDocumentIdentifier(shortcut)).thenReturn("target");
+    when(guard.getDocumentIdentifier(file)).thenReturn("file-id");
+
+    List<KeptInsideDocument> documents =
+                                       this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of("shortcut", "free", "missing"),
+                                                                                          List.of("/Groups/spaces/team/Documents/a.pdf",
+                                                                                                  "/Groups/spaces/team/Documents/gone.pdf"),
+                                                                                          null);
+
+    assertEquals(List.of(new KeptInsideDocument("shortcut", "target", 7L),
+                         new KeptInsideDocument("/Groups/spaces/team/Documents/a.pdf", "file-id", 7L)),
+                 documents);
+    ArgumentCaptor<Map<Long, Boolean>> decided = (ArgumentCaptor) ArgumentCaptor.forClass(Map.class);
+    verify(guard, times(3)).getKeptInsideSpace(any(), decided.capture());
+    assertSame(decided.getAllValues().get(0), decided.getAllValues().get(1));
+    assertSame(decided.getAllValues().get(0), decided.getAllValues().get(2));
+    verify(systemSessionProvider).close();
+
+    when(systemSession.getNodeByIdentifier("unreadable")).thenThrow(new RepositoryException("unreadable"));
+    assertThrows(IllegalStateException.class,
+                 () -> this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of("unreadable"), List.of(), null));
+    when(guard.getKeptInsideSpace(eq(file), any())).thenThrow(new RepositoryException("unreadable"));
+    assertThrows(IllegalStateException.class,
+                 () -> this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of(),
+                                                                          List.of("/Groups/spaces/team/Documents/a.pdf"),
+                                                                          null));
+    when(systemSession.getItem("/Groups/spaces/team/Documents/broken.pdf")).thenThrow(new RepositoryException("broken"));
+    assertThrows(IllegalStateException.class,
+                 () -> this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of(),
+                                                                          List.of("/Groups/spaces/team/Documents/broken.pdf"),
+                                                                          null));
+    // as the engine parses a same-name index, with Integer#parseInt
+    when(systemSession.getItem("/Groups/spaces/team/Documents/a.pdf[x]")).thenThrow(new NumberFormatException("x"));
+    assertThrows(IllegalStateException.class,
+                 () -> this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of(),
+                                                                          List.of("/Groups/spaces/team/Documents/a.pdf[x]"),
+                                                                          null));
+    // the space store's failure, a runtime one
+    when(guard.getKeptInsideSpace(eq(shortcut), any())).thenThrow(new IllegalArgumentException("store"));
+    assertThrows(IllegalStateException.class,
+                 () -> this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of("shortcut"), List.of(), null));
+    verify(systemSessionProvider, times(6)).close();
+  }
+
+  /**
+   * A version named by its own identifier is decided on its document, through
+   * its frozen node, as getDocumentSpace hands a version to the guard, and the
+   * entry names the version as the activity does; a history's root version,
+   * which versions no content, has no entry and fails nothing (eXip 7.3.0.51,
+   * row #11). Mutants: the version node handed to the guard as is, a version
+   * not read as its file.
+   */
+  @Test
+  public void getKeptInsideDocumentsDecidesAVersionOnItsDocument() throws RepositoryException {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName("repository");
+    repositoryEntry.setDefaultWorkspaceName("collaboration");
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl systemSession = mock(SessionImpl.class);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    Node version = mock(Node.class);
+    Node frozen = mock(Node.class);
+    when(version.isNode()).thenReturn(true);
+    when(version.isNodeType(NodeTypeConstants.NT_VERSION)).thenReturn(true);
+    when(version.getNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(frozen);
+    when(frozen.isNodeType(NodeTypeConstants.NT_FROZEN_NODE)).thenReturn(true);
+    Property frozenUuid = mock(Property.class);
+    when(frozenUuid.getString()).thenReturn("document");
+    when(frozen.getProperty(NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn(frozenUuid);
+    when(systemSession.getNodeByUUID("document")).thenReturn(mock(Node.class));
+    when(systemSession.getNodeByIdentifier("version")).thenReturn(version);
+    Node rootVersion = mock(Node.class);
+    when(rootVersion.isNode()).thenReturn(true);
+    when(rootVersion.isNodeType(NodeTypeConstants.NT_VERSION)).thenReturn(true);
+    // as the engine answers a root version, which has no frozen node
+    when(rootVersion.getNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenThrow(new PathNotFoundException("jcr:frozenNode"));
+    when(systemSession.getNodeByIdentifier("root")).thenReturn(rootVersion);
+    Space space = new Space();
+    space.setId(7L);
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    when(guard.getKeptInsideSpace(eq(frozen), any())).thenReturn(space);
+    when(guard.getDocumentIdentifier(version)).thenReturn("version");
+
+    assertEquals(List.of(new KeptInsideDocument("version", "version", 7L)),
+                 this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of("version", "root"), List.of(), null));
+  }
+
+  /**
+   * With a user acting, the documents an activity names are read through the
+   * user's session: a node the user cannot read, by identifier or by path, is
+   * left out as one that does not exist, so a refusal tells the user nothing
+   * of it, and the space of a node the user reads, by identifier or by path,
+   * is decided on the node the system session reads (eXip 7.3.0.51, row #11).
+   * A version, which every session reads, is read when the user reads the file
+   * it versions, and a path crossing a property, which the engine tells before
+   * any read check, is answered as a missing one. Mutants: the system session
+   * reading the nodes, by identifier or by path, a denied node failing the
+   * call, the space decided on the user's node or item, a version read
+   * whatever the user reads of its file, a path crossing a property failing
+   * the call, the user's session left open.
+   */
+  @Test
+  public void getKeptInsideDocumentsReadsTheNodesAsTheUser() throws RepositoryException {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName("repository");
+    repositoryEntry.setDefaultWorkspaceName("collaboration");
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl systemSession = mock(SessionImpl.class);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("john");
+    SessionImpl userSession = mock(SessionImpl.class);
+    SessionProvider userSessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, aclIdentity))
+                      .thenReturn(userSessionProvider);
+    when(userSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(userSession);
+    Node readByUser = mock(Node.class);
+    Node read = mock(Node.class);
+    Node hidden = mock(Node.class);
+    NodeImpl hiddenFile = mock(NodeImpl.class);
+    when(hiddenFile.isNode()).thenReturn(true);
+    String hiddenPath = "/Groups/spaces/secret/Documents/a.pdf";
+    String readPath = "/Groups/spaces/team/Documents/b.pdf";
+    NodeImpl readFileByUser = mock(NodeImpl.class);
+    NodeImpl readFile = mock(NodeImpl.class);
+    when(readFile.isNode()).thenReturn(true);
+    when(userSession.getItem(readPath)).thenReturn(readFileByUser);
+    when(systemSession.getItem(readPath)).thenReturn(readFile);
+    when(userSession.getNodeByIdentifier("read")).thenReturn(readByUser);
+    when(systemSession.getNodeByIdentifier("read")).thenReturn(read);
+    when(userSession.getNodeByIdentifier("hidden")).thenThrow(new AccessDeniedException("hidden"));
+    when(systemSession.getNodeByIdentifier("hidden")).thenReturn(hidden);
+    when(userSession.getItem(hiddenPath)).thenThrow(new AccessDeniedException("hidden"));
+    String crossingPath = hiddenPath + "/jcr:primaryType/a";
+    when(userSession.getItem(crossingPath)).thenThrow(new org.exoplatform.services.jcr.datamodel.IllegalPathException("crossing"));
+    when(systemSession.getItem(hiddenPath)).thenReturn(hiddenFile);
+    Node versionReadByUser = mock(Node.class);
+    Node frozenReadByUser = mock(Node.class);
+    when(versionReadByUser.isNode()).thenReturn(true);
+    when(versionReadByUser.isNodeType(NodeTypeConstants.NT_VERSION)).thenReturn(true);
+    when(versionReadByUser.getNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(frozenReadByUser);
+    when(frozenReadByUser.isNodeType(NodeTypeConstants.NT_FROZEN_NODE)).thenReturn(true);
+    Property hiddenUuid = mock(Property.class);
+    when(hiddenUuid.getString()).thenReturn("hidden-document");
+    when(frozenReadByUser.getProperty(NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn(hiddenUuid);
+    when(userSession.getNodeByIdentifier("hidden-version")).thenReturn(versionReadByUser);
+    when(userSession.getNodeByUUID("hidden-document")).thenThrow(new AccessDeniedException("hidden-document"));
+    Node hiddenVersion = mock(Node.class);
+    when(systemSession.getNodeByIdentifier("hidden-version")).thenReturn(hiddenVersion);
+    Space space = new Space();
+    space.setId(7L);
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    when(guard.getKeptInsideSpace(eq(read), any())).thenReturn(space);
+    when(guard.getKeptInsideSpace(eq(hidden), any())).thenReturn(space);
+    when(guard.getKeptInsideSpace(eq(hiddenFile), any())).thenReturn(space);
+    when(guard.getKeptInsideSpace(eq(readFile), any())).thenReturn(space);
+    when(guard.getKeptInsideSpace(eq(hiddenVersion), any())).thenReturn(space);
+    when(guard.getDocumentIdentifier(hiddenVersion)).thenReturn("hidden-version");
+    when(guard.getDocumentIdentifier(readFile)).thenReturn("read-file");
+    when(guard.getDocumentIdentifier(read)).thenReturn("read");
+    when(guard.getDocumentIdentifier(hidden)).thenReturn("hidden");
+    when(guard.getDocumentIdentifier(hiddenFile)).thenReturn("hidden-file");
+
+    assertEquals(List.of(new KeptInsideDocument("read", "read", 7L), new KeptInsideDocument(readPath, "read-file", 7L)),
+                 this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of("read", "hidden", "hidden-version"),
+                                                                    List.of(hiddenPath, crossingPath, readPath),
+                                                                    aclIdentity));
+    verify(userSessionProvider).close();
+    verify(systemSessionProvider).close();
+  }
+
+  /**
    * The access a change is decided on is read through a system session: the
    * access list the document reads, one identity per entry whatever its
    * permission types; what a save of the request writes, as

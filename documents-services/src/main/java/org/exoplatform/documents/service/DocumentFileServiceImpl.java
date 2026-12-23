@@ -67,7 +67,6 @@ import org.exoplatform.documents.plugin.DocumentsImageThumbnailPlugin;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.RecycleBinStorage;
-import org.exoplatform.documents.util.SpaceAccessClassifier;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
@@ -76,6 +75,8 @@ import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.thumbnail.ImageThumbnailService;
+import org.exoplatform.social.core.activity.model.ActivityFile;
+import org.exoplatform.social.core.activity.model.ExoSocialActivity;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.provider.SpaceIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
@@ -89,8 +90,10 @@ import io.meeds.analytics.utils.AnalyticsUtils;
 import io.meeds.portal.thumbnail.model.FileContent;
 import io.meeds.social.category.model.CategoryObject;
 import io.meeds.social.category.service.CategoryLinkService;
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 import io.meeds.social.space.security.model.SpaceSecuritySettings;
 import io.meeds.social.space.security.service.SpaceSecurityService;
+import io.meeds.social.space.security.util.SpaceAccessClassifier;
 import lombok.SneakyThrows;
 
 public class DocumentFileServiceImpl implements DocumentFileService {
@@ -106,6 +109,21 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   private static final Set<String> MANAGING_MEMBERSHIP_TYPES = Set.of("manager", "redactor", "publisher");
 
   private static final String   VIDEO_THUMBNAIL_TYPE = "videoThumbnail";
+
+  /** The separator of the values an activity template parameter holds */
+  private static final String   ACTIVITY_PARAM_SEPARATOR = "|@|";
+
+  /**
+   * The activity template parameters naming a document by its identifier, in
+   * lower case: their readers also accept the lower-cased key
+   */
+  private static final Set<String> ACTIVITY_DOCUMENT_ID_PARAMS = Set.of("id", "nodeuuid");
+
+  /**
+   * The activity template parameters naming a document by its path, in lower
+   * case: ecms reads nodePath when DOCPATH is absent, and either key lower-cased
+   */
+  private static final Set<String> ACTIVITY_DOCUMENT_PATH_PARAMS = Set.of("docpath", "nodepath");
 
   /** The provider id of the identities of a group of the organization. */
   private static final String   GROUP_PROVIDER_ID    = "group";
@@ -697,6 +715,29 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   }
 
   @Override
+  public void checkActivityDocuments(Identity streamOwner, ExoSocialActivity activity, ExoSocialActivity storedActivity) {
+    Set<String> documentIds = getActivityDocumentIds(activity);
+    Set<String> paths = getActivityDocumentPaths(activity);
+    if (storedActivity != null) {
+      documentIds.removeAll(getActivityDocumentIds(storedActivity));
+      paths.removeAll(getActivityDocumentPaths(storedActivity));
+    }
+    if (documentIds.isEmpty() && paths.isEmpty()) {
+      return;
+    }
+    Space streamSpace = streamOwner != null && streamOwner.isSpace() ? spaceService.getSpaceByPrettyName(streamOwner.getRemoteId())
+                                                                     : null;
+    for (KeptInsideDocument document : documentFileStorage.getKeptInsideDocuments(documentIds, paths, getActingAclIdentity())) {
+      if (streamSpace == null || streamSpace.getSpaceId() != document.spaceId()) {
+        throw new ActivityAttachmentRefusedException(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH,
+                                                     document.spaceId(),
+                                                     document.documentId(),
+                                                     ActivityAttachmentRefusedException.ATTACH_ACTION);
+      }
+    }
+  }
+
+  @Override
   public DocumentSpaceAccess getSpaceAccess(String documentId, long userIdentityId) {
     try {
       Identity userIdentity = identityManager.getIdentity(userIdentityId);
@@ -950,6 +991,17 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     if (!hasEditPermissionOnDocument(documentId, userIdentityId)) {
       throw new IllegalAccessException("User " + userIdentityId + " cannot edit document " + documentId);
     }
+  }
+
+  /**
+   * Answers the user acting in the thread, whose session reads the documents
+   * an activity names; null when no user acts, in a job's thread or the
+   * system's.
+   */
+  private org.exoplatform.services.security.Identity getActingAclIdentity() {
+    ConversationState conversationState = ConversationState.getCurrent();
+    org.exoplatform.services.security.Identity aclIdentity = conversationState == null ? null : conversationState.getIdentity();
+    return aclIdentity == null || IdentityConstants.SYSTEM.equals(aclIdentity.getUserId()) ? null : aclIdentity;
   }
 
   private org.exoplatform.services.security.Identity getAclUserIdentity(long userIdentityId) throws IllegalAccessException{
@@ -1937,4 +1989,60 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     }
     return groupsPath;
   }
+
+  /**
+   * @return the identifiers of the documents an activity names: its files' and
+   *         those of its {@code id} and {@code nodeUUID} parameters
+   */
+  private Set<String> getActivityDocumentIds(ExoSocialActivity activity) {
+    Set<String> documentIds = new LinkedHashSet<>();
+    if (activity.getFiles() != null) {
+      activity.getFiles()
+              .stream()
+              .map(ActivityFile::getId)
+              .filter(StringUtils::isNotBlank)
+              .forEach(documentIds::add);
+    }
+    documentIds.addAll(getActivityParamValues(activity, ACTIVITY_DOCUMENT_ID_PARAMS));
+    return documentIds;
+  }
+
+  /**
+   * @return the paths an activity names: those of its {@code DOCPATH} and
+   *         {@code nodePath} parameters, and the destination folder of a file
+   *         it uploads, whose space holds the document the upload creates
+   */
+  private Set<String> getActivityDocumentPaths(ExoSocialActivity activity) {
+    Set<String> paths = new LinkedHashSet<>(getActivityParamValues(activity, ACTIVITY_DOCUMENT_PATH_PARAMS));
+    if (activity.getFiles() != null) {
+      activity.getFiles()
+              .stream()
+              .filter(file -> StringUtils.isBlank(file.getId()) && StringUtils.isNotBlank(file.getUploadId()))
+              .map(ActivityFile::getDestinationFolder)
+              .filter(StringUtils::isNotBlank)
+              .forEach(paths::add);
+    }
+    return paths;
+  }
+
+  /**
+   * @param params the parameter names, in lower case, matched whatever the
+   *          case of the activity's keys
+   */
+  private List<String> getActivityParamValues(ExoSocialActivity activity, Set<String> params) {
+    if (activity.getTemplateParams() == null) {
+      return List.of();
+    }
+    return activity.getTemplateParams()
+                   .entrySet()
+                   .stream()
+                   .filter(param -> param.getKey() != null && params.contains(param.getKey().toLowerCase(Locale.ROOT)))
+                   .map(Map.Entry::getValue)
+                   .filter(StringUtils::isNotBlank)
+                   .flatMap(value -> Arrays.stream(StringUtils.splitByWholeSeparator(value, ACTIVITY_PARAM_SEPARATOR)))
+                   .map(StringUtils::trim)
+                   .filter(StringUtils::isNotBlank)
+                   .toList();
+  }
+
 }
