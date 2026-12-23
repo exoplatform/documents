@@ -114,9 +114,17 @@ class RecycleBinDriveChangelogTest {
 
   @Test
   void theChangesetRollsBackAndAppliesAgain() throws Exception {
+    // A database of its own, tagged before the changeset of the Recycle Bin
+    // drives, the fourth HSQLDB applies.
+    closeDatabase();
+    connection = DriverManager.getConnection("jdbc:hsqldb:mem:documents-recycle-bin-rollback-" + System.nanoTime(), "sa", "");
+    Liquibase liquibase = liquibase(connection);
+    liquibase.update(3, new Contexts(), new LabelExpression());
+    liquibase.tag("before-recycle-bin");
+    update(connection);
     assertTrue(tableExists());
 
-    liquibase(connection).rollback(1, "");
+    liquibase(connection).rollback("before-recycle-bin", "");
     assertFalse(tableExists());
     // The table of the public links, created by an earlier changeset, stays.
     execute("SELECT COUNT(*) FROM DOCUMENTS_PUBLIC_ACCESS");
