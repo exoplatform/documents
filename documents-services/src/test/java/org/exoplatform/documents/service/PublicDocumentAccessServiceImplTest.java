@@ -45,7 +45,7 @@ public class PublicDocumentAccessServiceImplTest {
   }
 
   @Test
-  public void createDocumentPublicAccess() {
+  public void createDocumentPublicAccess() throws Exception {
     PublicDocumentAccess publicDocumentAccess = new PublicDocumentAccess();
     publicDocumentAccess.setId(1L);
     publicDocumentAccess.setNodeId("123");
@@ -62,7 +62,7 @@ public class PublicDocumentAccessServiceImplTest {
    * it.
    */
   @Test
-  public void createDocumentPublicAccessKeepsTheFirstCreator() {
+  public void createDocumentPublicAccessKeepsTheFirstCreator() throws Exception {
     ArgumentCaptor<PublicDocumentAccess> saved = ArgumentCaptor.forClass(PublicDocumentAccess.class);
     when(publicDocumentAccessStorage.savePublicDocumentAccess(saved.capture(), anyLong())).thenAnswer(invocation -> invocation.getArgument(0));
 

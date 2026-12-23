@@ -2374,12 +2374,17 @@ public class DocumentMcpTool implements McpToolPlugin {
       }
     }
     long expiration = expirationDate == null ? 0L : expirationDate.longValue();
-    PublicDocumentAccess access = publicDocumentAccessService.createPublicDocumentAccess(userIdentityId,
-                                                                                        documentId,
-                                                                                        StringUtils.isBlank(password) ? null
-                                                                                                                      : password,
-                                                                                        expiration,
-                                                                                        false);
+    PublicDocumentAccess access;
+    try {
+      access = publicDocumentAccessService.createPublicDocumentAccess(userIdentityId,
+                                                                     documentId,
+                                                                     StringUtils.isBlank(password) ? null : password,
+                                                                     expiration,
+                                                                     false);
+    } catch (ObjectAlreadyExistsException e) {
+      throw new IllegalStateException("A public link was created for document %s at the same time. Retry to set its options."
+          .formatted(documentId));
+    }
     if (access == null) {
       throw new IllegalStateException("The public link could not be created for document %s. Verify the document id and retry."
           .formatted(documentId));
