@@ -27,7 +27,9 @@ import org.springframework.stereotype.Component;
 import org.exoplatform.container.PortalContainer;
 import org.exoplatform.documents.model.AbstractNode;
 import org.exoplatform.documents.model.FolderNode;
+import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.service.DocumentFileService;
+import org.exoplatform.documents.service.ExternalDownloadService;
 import org.exoplatform.documents.service.PublicDocumentAccessService;
 import org.exoplatform.documents.utils.DocumentLinkReadersUtils;
 import org.exoplatform.services.security.Identity;
@@ -63,6 +65,9 @@ public class FolderContentLinkPlugin implements ContentLinkPlugin {
   private PortalContainer                   container;
 
   @Autowired
+  private ExternalDownloadService           externalDownloadService;
+
+  @Autowired
   private PublicDocumentAccessService       publicDocumentAccessService;
 
   @Autowired
@@ -86,7 +91,19 @@ public class FolderContentLinkPlugin implements ContentLinkPlugin {
 
   @Override
   public ContentLinkReaders getReaders(String objectId, Locale locale) {
-    return DocumentLinkReadersUtils.getReaders(objectId, getContentTitle(objectId, locale), documentFileService, publicDocumentAccessService);
+    ContentLinkReaders readers = DocumentLinkReadersUtils.getReaders(objectId, getContentTitle(objectId, locale), documentFileService, publicDocumentAccessService);
+    return readers.address() == null || isDownloadable(objectId) ? readers
+                                                                 : new ContentLinkReaders(readers.allUsers(), readers.groups(), readers.title(), null);
+  }
+
+  /** A folder's public link also needs who made it to still read the folder: its page opens without, and its download is refused */
+  private boolean isDownloadable(String folderId) {
+    try {
+      externalDownloadService.checkDocumentDownload(folderId);
+      return true;
+    } catch (ObjectNotFoundException e) {
+      return false;
+    }
   }
 
   @Override
