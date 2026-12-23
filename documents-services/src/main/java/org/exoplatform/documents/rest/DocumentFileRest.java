@@ -1407,6 +1407,7 @@ public class DocumentFileRest implements ResourceContainer {
   @ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Request fulfilled"),
       @ApiResponse(responseCode = "400", description = "Invalid query input"),
       @ApiResponse(responseCode = "401", description = "Unauthorized operation"),
+      @ApiResponse(responseCode = "409", description = "A link was created for the document at the same time"),
       @ApiResponse(responseCode = "500", description = "Internal server error"), })
   public Response createPublicAccessLink(@javax.ws.rs.core.Context HttpServletRequest request,
                                          @Parameter(description = "target file node identifier", required = true)
@@ -1436,13 +1437,19 @@ public class DocumentFileRest implements ResourceContainer {
       if (!hasEditPermission) {
           return Response.status(Response.Status.UNAUTHORIZED).build();
       }
-      return Response.ok(EntityBuilder.toPublicDocumentAccessEntity(publicDocumentAccessService.createPublicDocumentAccess(userIdentityId,
-                      nodeId,
-                      password,
-                      expirationDate,
-                      hasPassword)))
-              .build();
-
+      PublicDocumentAccess publicDocumentAccess = publicDocumentAccessService.createPublicDocumentAccess(userIdentityId,
+                                                                                                        nodeId,
+                                                                                                        password,
+                                                                                                        expirationDate,
+                                                                                                        hasPassword);
+      if (publicDocumentAccess == null) {
+        // The service has logged why
+        return Response.serverError().build();
+      }
+      return Response.ok(EntityBuilder.toPublicDocumentAccessEntity(publicDocumentAccess)).build();
+    } catch (ObjectAlreadyExistsException e) {
+      LOG.debug("A public link was created at the same time for document: {}", nodeId, e);
+      return Response.status(Status.CONFLICT).build();
     } catch (Exception e) {
       LOG.error("Error while creating a document public access for document: {}", nodeId, e);
       return Response.serverError().build();
