@@ -1071,6 +1071,32 @@ public class DocumentFileServiceTest {
   }
 
   /**
+   * An image thumbnail's read carries its space's decision, the one taken
+   * before the thumbnail is read: whether the document's space keeps its
+   * documents inside, so that its answer is never stored; another thumbnail
+   * type, not decided on the space, carries false. Mutants: the decision's
+   * answer dropped (always false); true for every type.
+   */
+  @Test
+  public void testGetImageThumbnailReadCarriesItsSpaceDecision() throws Exception {
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("user");
+    when(identityRegistry.getIdentity("user")).thenReturn(aclIdentity);
+    when(documentFileStorage.canAccess(anyString(), eq(aclIdentity))).thenReturn(true);
+    when(documentFileStorage.checkContentRead("image", "user", ContentReadKind.IMAGE)).thenReturn(true);
+    when(documentFileStorage.checkContentRead("free", "user", ContentReadKind.IMAGE)).thenReturn(false);
+    FileItem fileItem = mock(FileItem.class);
+    FileInfo fileInfo = new FileInfo(3L, "image.png", "image/png", "documents", 10, new Date(), "user", null, false);
+    when(fileItem.getFileInfo()).thenReturn(fileInfo);
+    when(imageThumbnailService.getOrCreateThumbnail(anyString(), anyString(), eq("user"), eq(250), eq(250))).thenReturn(fileItem);
+
+    DocumentContentRead protectedRead = documentFileService.getImageThumbnailRead("imageThumbnail", "image", "user", 0, 0);
+    assertTrue(protectedRead.keptInsideSpace());
+    assertEquals("image.png", protectedRead.content().getName());
+    assertFalse(documentFileService.getImageThumbnailRead("imageThumbnail", "free", "user", 0, 0).keptInsideSpace());
+    assertFalse(documentFileService.getImageThumbnailRead("videoThumbnail", "image", "user", 0, 0).keptInsideSpace());
+  }
+
+  /**
    * The documents REST's read of a content is decided by its space before the
    * content is opened: a refused read opens nothing; a read it lets through is
    * answered with whether the space keeps its documents inside; download=true
