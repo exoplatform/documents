@@ -60,7 +60,8 @@ Vue.prototype.$nextTick(() => {
   }
 });
 
-export async function init(appId, canEdit,  settings, settingsSaveUrl) {
+export async function init(appId, canEdit,  settings, settingsSaveUrl, isAdministrator) {
+  Vue.prototype.$isPlatformAdministrator = !!isAdministrator;
 
   const i18n = await exoi18n.loadLanguageAsync(lang, urls);
 

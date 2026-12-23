@@ -171,7 +171,7 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
   enabled: (file) => {
     return file && !file.cloudDriveFolder
                 && file.acl.canEdit
-                && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator)
+                && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || Vue.prototype.$isPlatformAdministrator)
                 && Vue.prototype?.$supportedDocuments.filter(doc => doc.edit && doc.mimeType === file?.mimeType).length > 0;
   },
   enabledForMultiSelection: () => false,
@@ -189,7 +189,7 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
   width: '190px',
   rank: 20,
   enabled: (file) => {
-    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator);
+    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || Vue.prototype.$isPlatformAdministrator);
   },
   enabledForMultiSelection: () => false,
   componentOptions: {
@@ -208,7 +208,7 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
   rank: 61,
   parent: 'copyMoveGroup',
   enabled: (file) => {
-    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator);
+    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || Vue.prototype.$isPlatformAdministrator);
   },
   enabledForMultiSelection: () => true,
   componentOptions: {
@@ -243,7 +243,7 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
   rank: 64,
   parent: 'copyMoveGroup',
   enabled: (file) => {
-    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator);
+    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || Vue.prototype.$isPlatformAdministrator);
   },
   enabledForMultiSelection: () => false,
   componentOptions: {
@@ -261,7 +261,7 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
   rank: 72,
   parent: 'visibilityGroup',
   enabled: (file) => {
-    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator) && !file.sourceID;
+    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || Vue.prototype.$isPlatformAdministrator) && !file.sourceID;
   },
   enabledForMultiSelection: () => false,
   componentOptions: {
@@ -285,7 +285,7 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
     }
     return file && !file.cloudDriveFolder
                 && file.acl.canEdit
-                && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator)
+                && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || Vue.prototype.$isPlatformAdministrator)
                 && !file.sourceID
                 && !file.path?.includes('News Attachments');
   },
@@ -304,7 +304,7 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
   width: '190px',
   rank: 100,
   enabled: (file,isMobile,currentView) => {
-    return file && currentView === 'folder' && file.folder && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator);
+    return file && currentView === 'folder' && file.folder && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || Vue.prototype.$isPlatformAdministrator);
   },
   enabledForMultiSelection: () => false,
   componentOptions: {
@@ -398,7 +398,7 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
   width: '190px',
   rank: 110,
   enabled: (file) => {
-    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator);
+    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || Vue.prototype.$isPlatformAdministrator);
   },
   enabledForMultiSelection: () => true,
   componentOptions: {
@@ -609,7 +609,7 @@ extensionRegistry.registerExtension('DocumentMenu', 'menuActionMenu', {
   rank: 62,
   parent: 'copyMoveGroup',
   enabled: (file) => {
-    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || eXo.env.portal.isAdministrator);
+    return file && !file.cloudDriveFolder && file.acl.canEdit && (eXo.env.portal.spaceIdentityId === '' || file.creatorUserName!=='__system' || Vue.prototype.$isPlatformAdministrator);
   },
   enabledForMultiSelection: () => false,
   componentOptions: {
