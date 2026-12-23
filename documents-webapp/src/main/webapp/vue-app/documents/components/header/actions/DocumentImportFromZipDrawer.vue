@@ -411,8 +411,8 @@ export default {
       if (this.uploadId===parseInt(importData.actionId)){
         this.importData=importData;
         this.status=importData.status.toLowerCase();
-        if (importData.files && importData.files.length>0){
-          this.totalNumber=importData.files.length;
+        if (importData.numberOfItems>0){
+          this.totalNumber=importData.numberOfItems;
           this.progress= (importData.importedFilesCount*100)/this.totalNumber;
           this.$root.$emit('set-progress', this.progress);
         }

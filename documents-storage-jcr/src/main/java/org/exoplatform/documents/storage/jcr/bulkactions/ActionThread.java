@@ -840,6 +840,7 @@ public class ActionThread implements Runnable {
         listFiles(new File(fixedTempFolder), files);
       }
       actionData.setFiles(files);
+      actionData.setNumberOfItems(files.size());
       uploadService.removeUploadResource(actionData.getActionId());
       actionData.setStatus(ActionStatus.CREATING_DOCUMENTS.name());
       brodcastEvent();
@@ -866,6 +867,8 @@ public class ActionThread implements Runnable {
   public void createItems(String tempFolderPath) throws RepositoryException {
     Map<String, String> folderReplaced = new HashMap<>();
     Map<String, String> folderCreated = new HashMap<>();
+    // written as the paths of the files are, so that it is taken off each of them
+    tempFolderPath = new File(tempFolderPath).getAbsolutePath().replace("\\", "/");
     for (String filePath : actionData.getFiles()) {
       try {
         boolean ignored = false;
@@ -873,7 +876,6 @@ public class ActionThread implements Runnable {
         filePath = filePath.replace("\\", "/");
         actionData.setDocumentInProgress(filePath.replace(tempFolderPath, ""));
         brodcastEvent();
-        tempFolderPath = tempFolderPath.replace("\\", "/");
         String folderPath = filePath.substring(0, filePath.lastIndexOf("/"));
         folderPath = folderPath.replace(tempFolderPath, "");
         if (hasDotName(folderPath, file.getName())) {
