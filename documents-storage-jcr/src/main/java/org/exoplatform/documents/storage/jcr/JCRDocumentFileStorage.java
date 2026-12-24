@@ -2389,14 +2389,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   /**
-   * The node name is computed after the title is checked: its transliteration
-   * turns full-width signs into their plain form, which the decoding of the
-   * node name gives back unescaped, and a + decodes to a space.
-   *
    * @param nodeName the node name computed from a title
-   * @return true for a name that is not empty, neither starts nor ends with a
-   *         space, is neither . nor .., holds no character a JCR name can't
-   *         hold, and fits the item table
+   * @return true for a node name the repository can store
    */
   private static boolean isValidImportNodeName(String nodeName) {
     if (nodeName.isEmpty() || nodeName.length() > MAX_IMPORT_NODE_NAME_SIZE || nodeName.startsWith(" ") || nodeName.endsWith(" ")
@@ -2566,7 +2560,6 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       throw importConflictAfterRefusal(session, folder.getPath(), name, nodeName, authorIdentity);
     }
     if (!importedNode.getParent().getPath().equals(folder.getPath())) {
-      // A node name that is a relative path adds the node elsewhere
       throw new IllegalArgumentException(DocumentImportError.NAME_INVALID);
     }
     if (folder.isNodeType(NodeTypeConstants.EXO_HIDDENABLE)) {

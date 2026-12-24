@@ -513,7 +513,7 @@ class DocumentImportStorageContainerTest {
   }
 
   @Test
-  void aNodeNameThatIsARelativePathIsRefusedAndNothingIsCreatedOutsideTheFolder() throws Exception {
+  void aNodeNameThatIsNotValidIsRefused() throws Exception {
     Node parent = folder("Parent", AUTHOR);
     Node folder = parent.addNode("requested", "nt:folder");
     setPermissions(folder, permissions(AUTHOR));
