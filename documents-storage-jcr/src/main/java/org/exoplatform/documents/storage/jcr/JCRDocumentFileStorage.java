@@ -329,7 +329,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    */
   private static final int                          MAX_IMPORT_NODE_NAME_SIZE   = 510;
 
-  /** The characters a JCR name can't hold, which the computed node name may decode back. */
+  /** The characters a JCR name can't hold: each is {@code _} in a computed node name. */
   private static final String                       ILLEGAL_NODE_NAME_CHARS     = "/:[]*|\t\r\n\f";
 
   /** Gives an imported file the type of the name it is imported under. */
@@ -1968,7 +1968,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       } else {
         node = getUserNodeOrThrow(session, documentID, aclIdentity);
       }
-      String name = cleanedNodeName(title, node.getPrimaryNodeType().getName());
+      // The node name has no space at an end; the title is not trimmed
+      String name = cleanedNodeName(title.trim(), node.getPrimaryNodeType().getName());
       if (name.indexOf('.') == -1) {
         String oldName = node.getName().indexOf('.') == -1 && node.isNodeType(NodeTypeConstants.NT_FILE)
                          && node.hasProperty(NodeTypeConstants.EXO_TITLE) ?
@@ -1978,8 +1979,12 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         if (oldName.indexOf('.') != -1 && node.isNodeType(NodeTypeConstants.NT_FILE)) {
           String ext = oldName.substring(oldName.lastIndexOf('.'));
           title = title.concat(ext);
-          name = name.concat(ext);
+          // The extension is part of the computed node name
+          name = replaceIllegalNodeNameChars(name.concat(ext));
         }
+      }
+      if (isDotName(name)) {
+        throw new IllegalArgumentException("document title is not valid");
       }
 
       checkNodeExistence(session, node, name);
@@ -2017,7 +2022,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
     } catch (ObjectAlreadyExistsException e) {
       throw new ObjectAlreadyExistsException(e);
-    } catch (ObjectNotFoundException e) {
+    } catch (ObjectNotFoundException | IllegalArgumentException e) {
       throw e;
     } catch (Exception e) {
       throw new IllegalStateException("Error renaming document'" + documentID, e);
@@ -2211,6 +2216,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       // The node name and exo:title come from the same string, through the
       // helper renameDocument uses, so a clash with a renamed document is seen
       String name = cleanedNodeName(documentTitle, NodeTypeConstants.NT_FILE);
+      if (isDotName(name)) {
+        throw new IllegalArgumentException("title_is_not_valid");
+      }
       if (destinationNode.hasNode(name)) {
         throw new ObjectAlreadyExistsException("A document named '" + documentTitle + "' already exists in the target folder");
       }
@@ -2393,11 +2401,28 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * @return true for a node name the repository can store
    */
   private static boolean isValidImportNodeName(String nodeName) {
-    if (nodeName.isEmpty() || nodeName.length() > MAX_IMPORT_NODE_NAME_SIZE || nodeName.startsWith(" ") || nodeName.endsWith(" ")
-        || ".".equals(nodeName) || "..".equals(nodeName)) {
-      return false;
+    return !nodeName.isEmpty() && nodeName.length() <= MAX_IMPORT_NODE_NAME_SIZE && !nodeName.startsWith(" ")
+        && !nodeName.endsWith(" ") && !isDotName(nodeName);
+  }
+
+  /**
+   * @param name a computed node name
+   * @return true for . and .., which no node can be named
+   */
+  private static boolean isDotName(String name) {
+    return ".".equals(name) || "..".equals(name);
+  }
+
+  /**
+   * @param name a computed node name
+   * @return the name with each character a JCR name can't hold replaced by
+   *         {@code _}
+   */
+  private static String replaceIllegalNodeNameChars(String name) {
+    for (char illegal : ILLEGAL_NODE_NAME_CHARS.toCharArray()) {
+      name = name.replace(illegal, '_');
     }
-    return nodeName.chars().noneMatch(c -> ILLEGAL_NODE_NAME_CHARS.indexOf(c) >= 0);
+    return name;
   }
 
   /**
@@ -2883,7 +2908,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                                                   oldNode.getName();
     boolean inPlace = ((NodeImpl) destinationNode).getIdentifier().equals(((NodeImpl) parentNode).getIdentifier());
     if (inPlace && StringUtils.isNotEmpty(prefixClone)) {
-      name = prefixClone.concat(" ").concat(name);
+      // The node name holds none of these characters, whether they come from the
+      // prefix or from the stored name; the title keeps both as given
+      name = replaceIllegalNodeNameChars(prefixClone.concat(" ").concat(name));
       title = prefixClone.concat(" ").concat(title);
     }
     // A file's counter goes before the extension, a folder's at the end: see the
@@ -2927,7 +2954,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * the creation from a template document: the special characters replaced, the
    * accents removed, the JCR-illegal characters escaped, then one URL-decoding,
    * which undoes the second escaping of {@code %} (and turns a {@code +} into a
-   * space, as the rename always did). createFolder and getNewName compute a
+   * space, as the rename always did). A node name then holds no character a JCR
+   * name can't hold: each is {@code _}. createFolder and getNewName compute a
    * folder's name apart.
    *
    * @param title the title the user gave
@@ -2938,7 +2966,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   private String cleanedNodeName(String title, String nodeType) throws UnsupportedEncodingException {
     String name = Text.escapeIllegalJcrChars(cleanName(title.toLowerCase(), nodeType));
     name = cleanNameWithAccents(name, nodeType);
-    return URLDecoder.decode(name, "UTF-8");
+    return replaceIllegalNodeNameChars(URLDecoder.decode(name, "UTF-8"));
   }
 
   /**
@@ -2946,15 +2974,18 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * @param inPlace true for a copy into the source's own folder
    * @param folder true for an {@code nt:folder}
    * @return the name the copy's node is added under: lower-cased for an
-   *         in-place copy, then URL-decoded, then lower-cased for an
-   *         {@code nt:folder}, so a percent-escape of an upper-case letter is
-   *         lower-cased too, then {@code %25} for a name that is {@code %}
-   *         alone ({@link NodeNameUtil#appNodeName})
+   *         in-place copy, then URL-decoded, a {@code %} that starts no escape
+   *         being kept, then lower-cased for an {@code nt:folder}, so a
+   *         percent-escape of an upper-case letter is lower-cased too, then
+   *         {@code %25} for a name that is {@code %} alone
+   *         ({@link NodeNameUtil#appNodeName}), then {@code _} for each
+   *         character a JCR name can't hold
    * @throws UnsupportedEncodingException never, UTF-8 being supported
    */
   private static String addedName(String name, boolean inPlace, boolean folder) throws UnsupportedEncodingException {
-    String decoded = URLDecoder.decode(inPlace ? name.toLowerCase() : name, "UTF-8");
-    return NodeNameUtil.appNodeName(folder ? decoded.toLowerCase() : decoded);
+    String escaped = (inPlace ? name.toLowerCase() : name).replaceAll("%(?![0-9a-fA-F]{2})", "%25");
+    String decoded = URLDecoder.decode(escaped, "UTF-8");
+    return replaceIllegalNodeNameChars(NodeNameUtil.appNodeName(folder ? decoded.toLowerCase() : decoded));
   }
 
   private void addProperties(Node oldNode, Node newNode, String title) throws RepositoryException {
