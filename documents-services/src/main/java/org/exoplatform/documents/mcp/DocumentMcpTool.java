@@ -128,6 +128,7 @@ import io.meeds.mcp.server.util.McpToolUtils;
 import io.meeds.mcp.server.tool.model.UserModel;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.tool.util.UserToolUtils;
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 import io.meeds.social.translation.service.TranslationService;
 
 import lombok.SneakyThrows;
@@ -653,6 +654,11 @@ public class DocumentMcpTool implements McpToolPlugin {
    * @param documentId the id of the document to attach
    * @param contentType the target content type the document is attached to
    * @param contentId the target content id the document is attached to
+   * @throws IllegalAccessException when the user may not access the document,
+   *           or, its message the code documents.space.keptInside.attach, when
+   *           the document's space keeps its documents inside and the content
+   *           does not lie in that space alone: nothing is linked, and the
+   *           refusal is audited on the MCP channel
    */
   public void attachDocumentToContent(String documentId,
                                       String contentType,
@@ -662,7 +668,14 @@ public class DocumentMcpTool implements McpToolPlugin {
     contentId = fixNoteContentId(contentType, contentId);
     // FIXME Why using this content type name ??!!
     contentType = fixNoteContentType(contentType);
-    attachmentService.linkAttachmentToEntity(getCurrentUserIdentityId(), contentId, contentType, documentId);
+    try {
+      attachmentService.linkAttachmentToEntity(getCurrentUserIdentityId(), contentId, contentType, documentId);
+    } catch (ActivityAttachmentRefusedException e) {
+      e.audit(getCurrentUserName(), ActivityAttachmentRefusedException.MCP_CHANNEL);
+      // a refusal, as the MCP server reads an IllegalAccessException: its code
+      // is the tool's error, and it is no invalid argument to log
+      throw new IllegalAccessException(e.getMessageCode());
+    }
   }
 
   public void updateDocumentDescription(String documentId, String htmlDescription) throws IllegalAccessException, Exception { // NOSONAR

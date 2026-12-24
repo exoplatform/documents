@@ -193,6 +193,9 @@ export default {
       maxProgress: 100,
       maxUploadInProgressCount: 2,
       uploadingFilesQueue: [],
+      attachRefusedAt: 0,
+      // social's Notifications opens an alert after 500 ms and shows it for 10 s
+      ALERT_DISPLAY_TIME: 10500,
       MESSAGES_DISPLAY_TIME: 5000,
       pathDestinationFolder: '',
       showDestinationPath: false,
@@ -694,9 +697,28 @@ export default {
         this.processNextQueuedUpload();
       }).catch(e => {
         console.error(e);
+        if (this.isAttachRefusal(e)) {
+          this.attachRefusedAt = Date.now();
+          // the uploaded document stays in its folder, not linked: it leaves the list its owner keeps and its row
+          this.$root.$emit('remove-refused-uploaded-file', file);
+          const row = this.newUploadedFiles.findIndex(f => f === file || (file.uploadId && f.uploadId === file.uploadId));
+          if (row >= 0) {
+            this.newUploadedFiles.splice(row, 1);
+          }
+          this.uploadingCount--;
+          this.$emit('uploadingCountChanged', this.uploadingCount);
+          this.processNextQueuedUpload();
+        }
         this.$refs.attachmentsAppDrawer.endLoading();
-        this.$root.$emit('alert-message', this.$t('attachments.link.failed'), 'error');
+        this.$root.$emit('alert-message', this.linkFailureLabel(e), 'error');
       });
+    },
+    // A link its space's settings refuse shows its rule's label, any other failure the generic one
+    linkFailureLabel(e) {
+      return this.isAttachRefusal(e) ? this.$t(e.message) : this.$t('attachments.link.failed');
+    },
+    isAttachRefusal(e) {
+      return e?.message === 'documents.space.keptInside.attach';
     },
     updateLinkedAttachmentsToEntity() {
       const attachmentIds = this.attachments.filter(attachment => attachment.id).map(attachment => attachment.id);
@@ -710,9 +732,13 @@ export default {
             this.displaySuccessMessage();
           })
           .catch(e => {
+            // a list its space's settings refuse is not stored at all: its label says why, the list left as it is
             console.error(e);
+            if (this.isAttachRefusal(e)) {
+              this.attachRefusedAt = Date.now();
+            }
             this.$refs.attachmentsAppDrawer.endLoading();
-            this.$root.$emit('alert-message', this.$t('attachments.link.failed'), 'error');
+            this.$root.$emit('alert-message', this.linkFailureLabel(e), 'error');
           });
       }
     },
@@ -728,6 +754,11 @@ export default {
       });
     },
     displaySuccessMessage() {
+      // no success alert in the time a refusal's label is shown, which it would replace (an alert replaces the
+      // one on screen): it is not shown, even when the user closed the label earlier
+      if (Date.now() - this.attachRefusedAt < this.ALERT_DISPLAY_TIME) {
+        return;
+      }
       this.$root.$emit('alert-message', this.filesUploadedSuccessLabel, 'success');
     },
     openSelectFromDrivesDrawer() {

@@ -90,6 +90,7 @@ import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.BasePath;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -451,6 +452,46 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     }
   }
 
+  @Override
+  public List<KeptInsideDocument> getKeptInsideDocuments(Collection<String> documentIds,
+                                                         Collection<String> paths,
+                                                         Identity aclIdentity) {
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    SessionProvider userSessionProvider = aclIdentity == null ? null : getUserSessionProvider(repositoryService, aclIdentity);
+    try {
+      ManageableRepository repository = repositoryService.getCurrentRepository();
+      String workspace = repository.getConfiguration().getDefaultWorkspaceName();
+      Session systemSession = sessionProvider.getSession(workspace, repository);
+      Session readingSession = userSessionProvider == null ? systemSession : userSessionProvider.getSession(workspace, repository);
+      DocumentSpaceGuard guard = getDocumentSpaceGuard();
+      Map<Long, Boolean> decided = new HashMap<>();
+      List<KeptInsideDocument> documents = new ArrayList<>();
+      for (String documentId : documentIds) {
+        Node node = getReadNode(readingSession, systemSession, documentId);
+        if (node != null) {
+          addKeptInsideDocument(documents, documentId, node, guard, decided);
+        }
+      }
+      for (String path : paths) {
+        Item item = getReadItem(readingSession, systemSession, path);
+        if (item != null && item.isNode()) {
+          addKeptInsideDocument(documents, path, (Node) item, guard, decided);
+        }
+      }
+      return documents;
+    } catch (RepositoryException | RuntimeException e) {
+      // the engine (a path's same-name index, a path climbing above the root)
+      // and the space store also fail with runtime exceptions
+      throw new IllegalStateException("Whether the spaces of documents " + documentIds + " and of paths " + paths
+          + " keep their documents inside could not be read", e);
+    } finally {
+      sessionProvider.close();
+      if (userSessionProvider != null) {
+        userSessionProvider.close();
+      }
+    }
+  }
+
   /**
    * {@inheritDoc}
    * <p>
@@ -510,6 +551,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
     return DocumentSpaceGuard.getInstance();
+  }
+
+  protected NodeFinder getNodeFinder() {
+    return CommonsUtils.getService(NodeFinder.class);
   }
 
   /** @return the path of the folder holding the spaces' drives */
@@ -6576,4 +6621,109 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       return null;
     }
   }
+
+  /**
+   * Answers the node a reference names, read through the system session once
+   * the reading session reads it; null when it does not exist or the reading
+   * session cannot read it, both answered alike.
+   */
+  private Node getReadNode(Session readingSession, Session systemSession, String documentId) throws RepositoryException {
+    try {
+      Node read = ((ExtendedSession) readingSession).getNodeByIdentifier(documentId);
+      return readsDocument(readingSession, read) ? ((ExtendedSession) systemSession).getNodeByIdentifier(documentId) : null;
+    } catch (ItemNotFoundException | PathNotFoundException | AccessDeniedException e) {
+      return null;
+    }
+  }
+
+  /**
+   * Answers the item at a path, read through the system session once the
+   * reading session reads it; null when it does not exist, or when the
+   * reading session cannot read it, both answered alike. A path the reading
+   * session does not find as written, or that crosses a property, which the
+   * engine tells before any read check, is resolved as ecms resolves the
+   * paths an activity names when it shows or files their documents (through
+   * a folder shortcut, with escaped characters or an escaped quote): the node
+   * found is the one decided, once the reading session reads it. Unlike
+   * Session#itemExists, which answers false on any failure, a
+   * repository failure of the read as written is thrown, and so is a path the
+   * repository cannot parse, or an item whose stored data no longer matches
+   * its node types, which the engine builds before its read check.
+   */
+  private Item getReadItem(Session readingSession, Session systemSession, String path) throws RepositoryException {
+    try {
+      Item read = readingSession.getItem(path);
+      return readsDocument(readingSession, read) ? systemSession.getItem(path) : null;
+    } catch (AccessDeniedException e) {
+      return null;
+    } catch (PathNotFoundException | org.exoplatform.services.jcr.datamodel.IllegalPathException e) {
+      return getResolvedNode(readingSession, systemSession, path);
+    }
+  }
+
+  /**
+   * Answers the node ecms finds at a path, resolved through the system
+   * session, a shortcut's target included, then read through the system
+   * session by its identifier once the reading session reads it; null when
+   * ecms finds nothing there, finds no node, or the reading session cannot
+   * read the node found. A shortcut's target is read through a system
+   * session, ecms' LinkManager taking the thread's system session provider
+   * (creating one, left to the thread's request filter, when the thread holds
+   * none), never through the thread's user session provider, which ecms reads
+   * it with otherwise and which may be empty or another user's: so a node
+   * reached through a shortcut the reading session cannot follow is still
+   * decided when that session reads it.
+   */
+  private Node getResolvedNode(Session readingSession, Session systemSession, String path) throws RepositoryException {
+    Item resolved;
+    try {
+      resolved = getNodeFinder().getItemTarget(systemSession, path, false, true);
+    } catch (PathNotFoundException e) {
+      return null;
+    }
+    if (resolved == null || !resolved.isNode()) {
+      return null;
+    }
+    return getReadNode(readingSession, systemSession, ((ExtendedNode) resolved).getIdentifier());
+  }
+
+  /**
+   * Tells whether the reading session reads the document an item it read
+   * stands for. Every session reads a version, so a version, or its frozen
+   * node, is read when the file it versions is, as the storage tells a version
+   * elsewhere. A history's root version versions no content: it has no frozen
+   * node, whose read throws PathNotFoundException, so it stands for none.
+   */
+  private boolean readsDocument(Session readingSession, Item item) throws RepositoryException {
+    if (!item.isNode()) {
+      return true;
+    }
+    Node node = (Node) item;
+    if (node.isNodeType(NodeTypeConstants.NT_VERSION)) {
+      node = node.getNode(NodeTypeConstants.JCR_FROZEN_NODE);
+    }
+    if (!node.isNodeType(NodeTypeConstants.NT_FROZEN_NODE)) {
+      return true;
+    }
+    try {
+      readingSession.getNodeByUUID(node.getProperty(NodeTypeConstants.JCR_FROZEN_UUID).getString());
+      return true;
+    } catch (ItemNotFoundException | AccessDeniedException e) {
+      return false;
+    }
+  }
+
+  private void addKeptInsideDocument(List<KeptInsideDocument> documents,
+                                     String reference,
+                                     Node node,
+                                     DocumentSpaceGuard guard,
+                                     Map<Long, Boolean> decided) throws RepositoryException {
+    // the guard reads a version by its frozen node, as getDocumentSpace hands it
+    Node document = node.isNodeType(NodeTypeConstants.NT_VERSION) ? node.getNode(NodeTypeConstants.JCR_FROZEN_NODE) : node;
+    Space space = guard.getKeptInsideSpace(document, decided);
+    if (space != null) {
+      documents.add(new KeptInsideDocument(reference, guard.getDocumentIdentifier(node), space.getSpaceId()));
+    }
+  }
+
 }

@@ -28,6 +28,7 @@ import io.meeds.analytics.api.service.AnalyticsService;
 import io.meeds.portal.thumbnail.model.FileContent;
 import org.exoplatform.documents.exception.DocumentContentRefusedException;
 import io.meeds.social.space.security.SpaceSecurityAudit;
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 import org.mockito.MockedStatic;
 import io.meeds.social.space.security.model.SpaceSecuritySettings;
 import io.meeds.social.space.security.service.SpaceSecurityService;
@@ -57,6 +58,9 @@ import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.thumbnail.ImageThumbnailService;
+import org.exoplatform.social.core.activity.model.ActivityFile;
+import org.exoplatform.social.core.activity.model.ExoSocialActivity;
+import org.exoplatform.social.core.activity.model.ExoSocialActivityImpl;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
@@ -77,6 +81,8 @@ public class DocumentFileServiceTest {
   private static final String     ADMINISTRATORS = "*:/platform/administrators";
 
   private static final String     TEAM_MEMBERS   = "*:/spaces/team";
+
+  private static final String     TEAM_DRIVE     = "/Groups/spaces/team/Documents";
 
   private DocumentFileStorage     documentFileStorage;
 
@@ -2111,6 +2117,113 @@ public class DocumentFileServiceTest {
     assertFalse(documentFileService.isKeptInsideSpace("123"));
   }
 
+  /**
+   * Under "Keep documents inside the space", an activity, a comment or a share
+   * copy that adds a document of a space keeping its documents inside to
+   * another space's stream, a user's, or a stream that cannot be told, is
+   * refused, whatever names the document: a file, an upload's destination
+   * folder, the id, nodeUUID, DOCPATH or nodePath parameter, whatever the case
+   * of its key (eXip 7.3.0.51, row #11). In the document's own space's stream
+   * it is accepted. Mutants: the stream's space not compared, a stream that
+   * cannot be told accepted, each reference kind left out, the keys matched by
+   * case, the values not split.
+   */
+  @Test
+  public void testCheckActivityDocumentsRefusesADocumentKeptInsideFromAnotherStream() {
+    Identity teamStream = keepTeamDocumentsInside();
+    Identity otherStream = new Identity(SpaceIdentityProvider.NAME, "other");
+    Identity userStream = new Identity(OrganizationIdentityProvider.NAME, "john");
+    Map<String, ExoSocialActivity> activities = new LinkedHashMap<>();
+    activities.put("file", activity(List.of(new ActivityFile("doc", null, null, null)), Map.of()));
+    activities.put("id parameter", activity(List.of(), Map.of("id", "unknown|@|doc")));
+    activities.put("nodeUUID parameter", activity(List.of(), Map.of("nodeUUID", "doc")));
+    activities.put("DOCPATH parameter", activity(List.of(), Map.of("DOCPATH", TEAM_DRIVE + "/a.pdf")));
+    activities.put("nodePath parameter", activity(List.of(), Map.of("nodePath", TEAM_DRIVE + "/a.pdf")));
+    activities.put("lower-cased docpath key", activity(List.of(), Map.of("docpath", TEAM_DRIVE + "/a.pdf")));
+    activities.put("lower-cased nodeuuid key", activity(List.of(), Map.of("nodeuuid", "doc")));
+    activities.put("upload destination", activity(List.of(new ActivityFile(null, "upload", null, TEAM_DRIVE + "/folder")), Map.of()));
+
+    activities.forEach((kind, activity) -> {
+      for (Identity stream : Arrays.asList(otherStream, userStream, null)) {
+        ActivityAttachmentRefusedException refusal =
+                                                   assertThrows(kind,
+                                                                ActivityAttachmentRefusedException.class,
+                                                                () -> documentFileService.checkActivityDocuments(stream,
+                                                                                                                 activity,
+                                                                                                                 null, null));
+        assertEquals(kind, ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH, refusal.getMessageCode());
+        assertEquals(kind, 7L, refusal.getSpaceId());
+        assertEquals(kind, ActivityAttachmentRefusedException.ATTACH_ACTION, refusal.getAction());
+        assertEquals(kind, kind.equals("upload destination") ? "folder" : "doc", refusal.getDocumentId());
+      }
+      documentFileService.checkActivityDocuments(teamStream, activity, null, null);
+    });
+  }
+
+  /**
+   * Only what the activity adds is decided: what its stored version, or the
+   * activity a copy shares, already names is not decided again, nor the
+   * originalActivityId and Shared_* parameters; a document no space keeping
+   * its documents inside holds, or that does not exist, is accepted. Mutants:
+   * the stored version not subtracted, the Shared_* parameters decided.
+   */
+  @Test
+  public void testCheckActivityDocumentsDecidesOnlyWhatTheActivityAdds() {
+    keepTeamDocumentsInside();
+    Identity otherStream = new Identity(SpaceIdentityProvider.NAME, "other");
+    ExoSocialActivity stored = activity(List.of(), Map.of("id", "doc", "DOCPATH", TEAM_DRIVE + "/a.pdf"));
+
+    // an update that keeps the stored documents, as a file and as a parameter
+    documentFileService.checkActivityDocuments(otherStream,
+                                               activity(List.of(new ActivityFile("doc", null, null, null)),
+                                                        Map.of("DOCPATH", TEAM_DRIVE + "/a.pdf")),
+                                               stored, null);
+    // a share copy names the activity shared, and its documents under Shared_*
+    documentFileService.checkActivityDocuments(otherStream,
+                                               activity(List.of(), Map.of("originalActivityId", "1", "Shared_id", "doc2")),
+                                               stored, null);
+    verify(documentFileStorage, never()).getKeptInsideDocuments(any(), any(), any());
+
+    // an update that adds a document is decided on it alone
+    documentFileService.checkActivityDocuments(otherStream, activity(List.of(), Map.of("id", "doc|@|free")), stored, null);
+    verify(documentFileStorage).getKeptInsideDocuments(eq(Set.of("free")), eq(Set.of()), any());
+  }
+
+  /**
+   * A document or a space that cannot be read is no "no space": the failure
+   * reaches social, which stores nothing (fails closed).
+   */
+  @Test
+  public void testCheckActivityDocumentsFailsWhenADocumentCannotBeRead() {
+    keepTeamDocumentsInside();
+    doThrow(new IllegalStateException("unreadable")).when(documentFileStorage).getKeptInsideDocuments(any(), any(), any());
+
+    assertThrows(IllegalStateException.class,
+                 () -> documentFileService.checkActivityDocuments(new Identity(SpaceIdentityProvider.NAME, "team"),
+                                                                  activity(List.of(), Map.of("id", "doc")),
+                                                                  null, null));
+  }
+
+  /**
+   * The documents an activity names are read through the session of the user
+   * given, so that a refusal tells the user nothing of a document they cannot
+   * read, and through a system session when none is given (eXip 7.3.0.51,
+   * row #11). Mutant: the user given not passed to the storage.
+   */
+  @Test
+  public void testCheckActivityDocumentsReadsThemAsTheUserGiven() {
+    keepTeamDocumentsInside();
+    Identity otherStream = new Identity(SpaceIdentityProvider.NAME, "other");
+    ExoSocialActivity activity = activity(List.of(), Map.of("id", "free"));
+    org.exoplatform.services.security.Identity john = new org.exoplatform.services.security.Identity("john");
+
+    documentFileService.checkActivityDocuments(otherStream, activity, null, john);
+    verify(documentFileStorage).getKeptInsideDocuments(Set.of("free"), Set.of(), john);
+
+    documentFileService.checkActivityDocuments(otherStream, activity, null, null);
+    verify(documentFileStorage).getKeptInsideDocuments(Set.of("free"), Set.of(), null);
+  }
+
   @Test
   public void testIsKeptInsideSpaceWhenItsSettingsCannotBeRead() throws Exception {
     SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of());
@@ -2497,6 +2610,50 @@ public class DocumentFileServiceTest {
       destinationSpace.setGroupId(groupId);
       when(spaceService.getSpaceByPrettyName(remoteId)).thenReturn(destinationSpace);
     }
+  }
+
+  /**
+   * The space "team" (7) keeps its documents inside and holds "doc", "doc2", the file
+   * at TEAM_DRIVE/a.pdf and the folder TEAM_DRIVE/folder; any other node is in
+   * none.
+   *
+   * @return the team space's stream owner
+   */
+  private Identity keepTeamDocumentsInside() {
+    Space team = new Space();
+    team.setId(7L);
+    team.setPrettyName("team");
+    Space other = new Space();
+    other.setId(8L);
+    other.setPrettyName("other");
+    when(spaceService.getSpaceByPrettyName("team")).thenReturn(team);
+    when(spaceService.getSpaceByPrettyName("other")).thenReturn(other);
+    when(documentFileStorage.getKeptInsideDocuments(any(), any(), any())).thenAnswer(invocation -> {
+      Collection<String> documentIds = invocation.getArgument(0);
+      Collection<String> paths = invocation.getArgument(1);
+      List<KeptInsideDocument> documents = new ArrayList<>();
+      if (documentIds.contains("doc")) {
+        documents.add(new KeptInsideDocument("doc", "doc", 7L));
+      }
+      if (documentIds.contains("doc2")) {
+        documents.add(new KeptInsideDocument("doc2", "doc2", 7L));
+      }
+      if (paths.contains(TEAM_DRIVE + "/a.pdf")) {
+        documents.add(new KeptInsideDocument(TEAM_DRIVE + "/a.pdf", "doc", 7L));
+      }
+      if (paths.contains(TEAM_DRIVE + "/folder")) {
+        documents.add(new KeptInsideDocument(TEAM_DRIVE + "/folder", "folder", 7L));
+      }
+      return documents;
+    });
+    return new Identity(SpaceIdentityProvider.NAME, "team");
+  }
+
+  private static ExoSocialActivity activity(List<ActivityFile> files, Map<String, String> templateParams) {
+    ExoSocialActivity activity = new ExoSocialActivityImpl();
+    activity.setFiles(new ArrayList<>(files));
+    activity.setTemplateParams(new HashMap<>(templateParams));
+    return activity;
   }
 
 }
