@@ -224,6 +224,41 @@
         </properties-param>
       </init-params>
     </component-plugin>
+    <component-plugin profiles="layout">
+      <name>DownloadDocumentPageApplicationReferenceUpgrade</name>
+      <set-method>addUpgradePlugin</set-method>
+      <type>io.meeds.layout.plugin.upgrade.LayoutApplicationReferenceUpgradePlugin</type>
+      <description>Names the portlet application of the download application on the stored document download page, so that the page preloads its scripts</description>
+      <init-params>
+        <value-param>
+          <name>product.group.id</name>
+          <value>org.exoplatform.social</value>
+        </value-param>
+        <value-param>
+          <name>plugin.execution.order</name>
+          <value>210</value>
+        </value-param>
+        <value-param>
+          <name>plugin.upgrade.execute.once</name>
+          <value>true</value>
+        </value-param>
+        <value-param>
+          <name>enabled</name>
+          <value>true</value>
+        </value-param>
+        <object-param>
+          <name>downloadDocumentsPublicAccess</name>
+          <object type="io.meeds.layout.model.ApplicationReferenceUpgrade">
+            <field name="oldContentId">
+              <string>documents/DownloadDocumentsPublicAccess</string>
+            </field>
+            <field name="newContentId">
+              <string>documents-portlet/DownloadDocumentsPublicAccess</string>
+            </field>
+          </object>
+        </object-param>
+      </init-params>
+    </component-plugin>
     <component-plugin>
       <name>DocumentsPercentFolderNameUpgrade</name>
       <set-method>addUpgradePlugin</set-method>
