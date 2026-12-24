@@ -868,6 +868,8 @@ public class DocumentFileRest implements ResourceContainer {
           long userIdentityId = RestUtils.getCurrentUserIdentityId(identityManager);
           documentFileService.renameDocument(ownerId, documentId, newName, userIdentityId);
           return Response.ok().build();
+        } catch (IllegalArgumentException ex) {
+          return Response.status(Status.BAD_REQUEST).entity(ex.getMessage()).build();
         } catch (ObjectAlreadyExistsException ex) {
           LOG.warn("Document with same name already exists", ex);
           return Response.status(HTTPStatus.CONFLICT).build();

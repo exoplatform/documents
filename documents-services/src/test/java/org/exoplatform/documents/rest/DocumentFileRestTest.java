@@ -1772,6 +1772,27 @@ public class DocumentFileRestTest {
     assertEquals(Response.Status.CONFLICT.getStatusCode(), response.getStatus());
   }
 
+  @Test
+  public void testRenameWithATitleNotAcceptedIsABadRequest() throws Exception {
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(2L);
+    DocumentFileService service = mock(DocumentFileService.class);
+    doThrow(new IllegalArgumentException("document title is not valid")).when(service)
+                                                                       .renameDocument(2L, "123", "..", 2L);
+    DocumentFileRest rest = new DocumentFileRest(service,
+                                                 spaceService,
+                                                 identityManager,
+                                                 metadataService,
+                                                 settingService,
+                                                 publicDocumentAccessService,
+                                                 externalDownloadService,
+                                                 documentWebDavService);
+
+    Response response = rest.updateDocument("name", "123", 2L, "..", null, null);
+
+    assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+    assertEquals("document title is not valid", response.getEntity());
+  }
+
   private MockedStatic<RestUtils> mockRestUtils() {
     if (REST_UTILS == null) {
       REST_UTILS = mockStatic(RestUtils.class);
