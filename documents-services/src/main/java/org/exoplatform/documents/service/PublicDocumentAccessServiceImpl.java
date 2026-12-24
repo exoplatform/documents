@@ -17,6 +17,8 @@
 package org.exoplatform.documents.service;
 
 import org.apache.commons.codec.binary.Hex;
+import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.exoplatform.commons.ObjectAlreadyExistsException;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.model.DownloadItem;
 import org.exoplatform.documents.model.PublicDocumentAccess;
@@ -28,6 +30,7 @@ import org.exoplatform.services.log.Log;
 import org.exoplatform.web.security.codec.AbstractCodec;
 import org.exoplatform.web.security.codec.CodecInitializer;
 import org.exoplatform.web.security.security.TokenServiceInitializationException;
+import org.hibernate.exception.ConstraintViolationException;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
@@ -72,7 +75,7 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
                                                          String nodeId,
                                                          String password,
                                                          Long expirationDate,
-                                                         boolean hasPassword) {
+                                                         boolean hasPassword) throws ObjectAlreadyExistsException {
     try {
       PublicDocumentAccess publicDocumentAccess = publicDocumentAccessStorage.getPublicDocumentAccessByNodeId(nodeId);
       Date expiration = expirationDate != 0L ? new Date(expirationDate) : null;
@@ -97,7 +100,14 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
       publicDocumentAccess.setDecodedPassword(password);
       return publicDocumentAccess;
     } catch (Exception e) {
-      LOG.error("Error while creating document public access", e);
+      // The unique index on the document id refused a second link. The
+      // violation is wrapped or not according to when the database makes the
+      // insert, at once or at the commit
+      if (ExceptionUtils.indexOfType(e, ConstraintViolationException.class) >= 0) {
+        LOG.debug("The document {} already has a public link", nodeId, e);
+        throw new ObjectAlreadyExistsException("The document %s already has a public link".formatted(nodeId));
+      }
+      LOG.error("Error while creating document public access for document: {}", nodeId, e);
     }
     return null;
   }

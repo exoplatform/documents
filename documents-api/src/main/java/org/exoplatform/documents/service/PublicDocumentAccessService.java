@@ -16,6 +16,7 @@
  */
 package org.exoplatform.documents.service;
 
+import org.exoplatform.commons.ObjectAlreadyExistsException;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.model.PublicDocumentInfo;
@@ -30,13 +31,16 @@ public interface PublicDocumentAccessService {
    * @param password       password of the public access
    * @param expirationDate public access expiration date
    * @param hasPassword document has already old password
-   * @return {@link PublicDocumentAccess}
+   * @return {@link PublicDocumentAccess}, null when the link could not be saved
+   * @throws ObjectAlreadyExistsException when another creation gave the document
+   *           its link at the same time: a document has one link, and nothing of
+   *           this call is saved
    */
   PublicDocumentAccess createPublicDocumentAccess(long docOwnerId,
                                                   String nodeId,
                                                   String password,
                                                   Long expirationDate,
-                                                  boolean hasPassword);
+                                                  boolean hasPassword) throws ObjectAlreadyExistsException;
 
   /**
    * Gets a document public access by its node id
