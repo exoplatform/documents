@@ -255,6 +255,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   public static final String                        TEXT_EXTRACTION_TIMEOUT_SECONDS_PROPERTY =
                                                                                          "exo.documents.textExtraction.timeoutSeconds";
 
+  /** A permission given to every member of a group, whatever their role there */
+  private static final String                       ALL_MEMBERS_PREFIX                       = "*:/";
+
   // the same as the search index's own content extraction: FileindexingConnector's
   // documents.content.max.size.mb, not set by the platform configuration, so 10 MB
   private static final long                         DEFAULT_TEXT_EXTRACTION_MAX_SIZE_MB      = 10;
@@ -4222,6 +4225,54 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         sessionProvider.close();
       }
     }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public DocumentReaders getDocumentReaders(String documentId) {
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    try {
+      Session session = sessionProvider.getSession(COLLABORATION, repositoryService.getCurrentRepository());
+      Node node = getNodeByIdentifier(session, documentId);
+      if (node == null || isInTrashOrUnresolved(node)) {
+        return null;
+      }
+      DocumentReaders readers = toReaders(node);
+      if (!node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
+        return readers;
+      }
+      Node target = getNodeByIdentifier(session, node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
+      return target == null || isInTrashOrUnresolved(target) ? null : intersect(readers, toReaders(target));
+    } catch (RepositoryException e) {
+      return null;
+    } finally {
+      sessionProvider.close();
+    }
+  }
+
+  private DocumentReaders toReaders(Node node) throws RepositoryException {
+    Set<String> readers = ((ExtendedNode) node).getACL()
+                                               .getPermissionEntries()
+                                               .stream()
+                                               .filter(entry -> PermissionType.READ.equals(entry.getPermission()))
+                                               .map(AccessControlEntry::getIdentity)
+                                               .collect(Collectors.toSet());
+    return new DocumentReaders(readers.contains(IdentityConstants.ANY),
+                               readers.stream()
+                                      .filter(reader -> reader.startsWith(ALL_MEMBERS_PREFIX))
+                                      .map(reader -> reader.substring(ALL_MEMBERS_PREFIX.length() - 1))
+                                      .collect(Collectors.toSet()));
+  }
+
+  private DocumentReaders intersect(DocumentReaders first, DocumentReaders second) {
+    if (first.allUsers()) {
+      return second;
+    } else if (second.allUsers()) {
+      return first;
+    }
+    return new DocumentReaders(false, first.groups().stream().filter(second.groups()::contains).collect(Collectors.toSet()));
   }
 
   /**

@@ -891,6 +891,16 @@ public interface DocumentFileStorage {
   AbstractNode getDocumentById(String documentId);
 
   /**
+   * Who may read a document or a folder, for a call that carries no user. A
+   * shortcut is read by those both the shortcut and its target admit.
+   *
+   * @param documentId the node's id
+   * @return {@link DocumentReaders}, null when no node has the identifier, when
+   *         it can't be read, or when it or its target is in the trash
+   */
+  DocumentReaders getDocumentReaders(String documentId);
+
+  /**
    * Retrieves the path of a document as reached from the drive of an owner:
    * the document's own path when it lies in that drive, otherwise the path
    * through a shortcut of that drive targeting the document or one of its
