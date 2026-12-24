@@ -2457,9 +2457,11 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * Looks for the item of a folder an import would clash with, in a system
    * session, since the results of a query are the items its session may read:
    * a direct child whose title is the name, whatever its case, or whose node
-   * name is the computed one. The case is ignored as the repository lowers a
-   * title, character by character: a title that holds {@code µ}, {@code ÿ},
-   * {@code İ} or a final {@code Σ} is found when it is the name exactly.
+   * name is the computed one. The repository's lower-case match misses some
+   * titles: it lowers a title character by character, which differs from the
+   * name lowered whole for {@code İ} and a final {@code Σ}, and scans a range of
+   * terms that is empty when a {@code µ} or a {@code ÿ} follows no lower-case
+   * letter. Such a title is found when it is the name exactly.
    *
    * @param folderPath the folder's path
    * @param name the name sent
