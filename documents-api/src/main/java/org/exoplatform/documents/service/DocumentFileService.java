@@ -755,7 +755,9 @@ public interface DocumentFileService {
    * does not exist, or that the user cannot read, is left to the storage, so
    * the answer tells the user nothing of it, but for a node whose stored data
    * no longer matches its node types, which fails closed; a shortcut the user
-   * reads is decided on its target. {@code originalActivityId} and the
+   * reads is decided on its target. A path the user's session does not find
+   * as written is resolved as ecms resolves it, through a system session, and
+   * the node found is decided once the user reads it. {@code originalActivityId} and the
    * {@code Shared_*} parameters are not decided here.
    *
    * @param streamOwner the owner of the stream, a space or a user; null lies in

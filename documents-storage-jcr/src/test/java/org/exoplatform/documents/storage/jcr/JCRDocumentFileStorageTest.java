@@ -81,6 +81,9 @@ import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.link.NodeFinder;
+import org.exoplatform.services.jcr.ext.app.SessionProviderService;
+import org.exoplatform.services.cms.link.impl.LinkManagerImpl;
+import org.exoplatform.services.cms.link.impl.NodeFinderImpl;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.security.MembershipEntry;
@@ -2255,16 +2258,18 @@ public class JCRDocumentFileStorageTest {
   /**
    * A path the user's session does not find as written is resolved as ecms
    * resolves the paths an activity names when it shows or files their
-   * documents, through the user's session, and the node found is decided as
-   * the system session reads it by its identifier: one through a folder
-   * shortcut, escaped characters or an escaped quote is refused like the
-   * document itself (eXip 7.3.0.51, row #11). A path ecms does not resolve
-   * either, one that resolves to a property, to a version of a file the user
-   * cannot read, and a path the user's session is denied, which is not
-   * resolved again, are answered as missing. Mutants: the path left
-   * unresolved; a denied path resolved again; the space decided on the user's
-   * node; the resolved version decided whatever the user reads of its file;
-   * ecms' failure to resolve failing the call.
+   * documents, through the system session, a shortcut's target included,
+   * never through the thread's session provider; the node found is decided as
+   * the system session reads it by its identifier, once the user's session
+   * reads it: one through a folder shortcut, escaped characters or an escaped
+   * quote is refused like the document itself (eXip 7.3.0.51, row #11). A
+   * path ecms does not resolve, one that resolves to a property, to a node
+   * the user cannot read, to a version of a file the user cannot read, and a
+   * path the user's session is denied, which is not resolved again, are
+   * answered as missing. Mutants: the path left unresolved; resolved through
+   * the user's session; a shortcut's target read through the thread's
+   * session provider; a denied path resolved again; the node found decided
+   * whatever the user reads of it; ecms' failure to resolve failing the call.
    */
   @Test
   public void getKeptInsideDocumentsResolvesAPathAsEcmsDoes() throws RepositoryException {
@@ -2288,24 +2293,32 @@ public class JCRDocumentFileStorageTest {
     String crossingPath = "/Groups/spaces/team/Documents/a.pdf/jcr:primaryType/b";
     String unresolvedPath = "/Groups/spaces/team/Documents/gone.pdf";
     String propertyPath = "/Groups/spaces/team/Documents/c.pdf/jcr:content/jcr:data";
+    String hiddenPath = "/Groups/spaces/team/Documents/Shortcut/secret.pdf";
     String versionPath = "/jcr:system/jcr:versionStorage/x/1";
     String deniedPath = "/Groups/spaces/secret/Documents/d.pdf";
-    for (String path : List.of(resolvedPath, unresolvedPath, propertyPath, versionPath)) {
+    for (String path : List.of(resolvedPath, unresolvedPath, propertyPath, hiddenPath, versionPath)) {
       when(userSession.getItem(path)).thenThrow(new PathNotFoundException(path));
     }
     when(userSession.getItem(crossingPath)).thenThrow(new org.exoplatform.services.jcr.datamodel.IllegalPathException("crossing"));
     when(userSession.getItem(deniedPath)).thenThrow(new AccessDeniedException("denied"));
-    NodeImpl resolvedByUser = mock(NodeImpl.class);
-    when(resolvedByUser.isNode()).thenReturn(true);
-    when(resolvedByUser.getIdentifier()).thenReturn("target");
-    when(nodeFinder.getItem(userSession, resolvedPath)).thenReturn(resolvedByUser);
-    when(nodeFinder.getItem(userSession, crossingPath)).thenReturn(resolvedByUser);
-    when(nodeFinder.getItem(userSession, unresolvedPath)).thenThrow(new PathNotFoundException("unresolved"));
-    Property property = mock(Property.class);
-    when(nodeFinder.getItem(userSession, propertyPath)).thenReturn(property);
-    NodeImpl versionByUser = mock(NodeImpl.class);
+    NodeImpl resolvedBySystem = mock(NodeImpl.class);
+    when(resolvedBySystem.isNode()).thenReturn(true);
+    when(resolvedBySystem.getIdentifier()).thenReturn("target");
+    when(nodeFinder.getItemTarget(systemSession, resolvedPath, false, true)).thenReturn(resolvedBySystem);
+    when(nodeFinder.getItemTarget(systemSession, crossingPath, false, true)).thenReturn(resolvedBySystem);
+    when(nodeFinder.getItemTarget(systemSession, unresolvedPath, false, true)).thenThrow(new PathNotFoundException("unresolved"));
+    when(nodeFinder.getItemTarget(systemSession, propertyPath, false, true)).thenReturn(mock(Property.class));
+    NodeImpl hiddenBySystem = mock(NodeImpl.class);
+    when(hiddenBySystem.isNode()).thenReturn(true);
+    when(hiddenBySystem.getIdentifier()).thenReturn("hidden");
+    when(nodeFinder.getItemTarget(systemSession, hiddenPath, false, true)).thenReturn(hiddenBySystem);
+    when(userSession.getNodeByIdentifier("hidden")).thenThrow(new AccessDeniedException("hidden"));
+    NodeImpl versionBySystem = mock(NodeImpl.class);
+    when(versionBySystem.isNode()).thenReturn(true);
+    when(versionBySystem.getIdentifier()).thenReturn("hidden-version");
+    when(nodeFinder.getItemTarget(systemSession, versionPath, false, true)).thenReturn(versionBySystem);
+    Node versionByUser = mock(Node.class);
     when(versionByUser.isNode()).thenReturn(true);
-    when(versionByUser.getIdentifier()).thenReturn("hidden-version");
     when(versionByUser.isNodeType(NodeTypeConstants.NT_VERSION)).thenReturn(true);
     Node frozenByUser = mock(Node.class);
     when(versionByUser.getNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(frozenByUser);
@@ -2313,20 +2326,27 @@ public class JCRDocumentFileStorageTest {
     Property hiddenUuid = mock(Property.class);
     when(hiddenUuid.getString()).thenReturn("hidden-document");
     when(frozenByUser.getProperty(NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn(hiddenUuid);
+    when(userSession.getNodeByIdentifier("hidden-version")).thenReturn(versionByUser);
     when(userSession.getNodeByUUID("hidden-document")).thenThrow(new AccessDeniedException("hidden-document"));
-    when(nodeFinder.getItem(userSession, versionPath)).thenReturn(versionByUser);
+    Node targetByUser = mock(Node.class);
+    when(userSession.getNodeByIdentifier("target")).thenReturn(targetByUser);
     NodeImpl target = mock(NodeImpl.class);
     when(target.isNode()).thenReturn(true);
     when(systemSession.getNodeByIdentifier("target")).thenReturn(target);
+    NodeImpl hidden = mock(NodeImpl.class);
+    when(hidden.isNode()).thenReturn(true);
+    when(systemSession.getNodeByIdentifier("hidden")).thenReturn(hidden);
     Node hiddenVersion = mock(Node.class);
     when(hiddenVersion.isNode()).thenReturn(true);
     when(systemSession.getNodeByIdentifier("hidden-version")).thenReturn(hiddenVersion);
     Space space = new Space();
     space.setId(7L);
     DocumentSpaceGuard guard = mockDocumentSpaceGuard();
-    when(guard.getKeptInsideSpace(eq(target), any())).thenReturn(space);
-    when(guard.getKeptInsideSpace(eq(hiddenVersion), any())).thenReturn(space);
+    for (Node node : List.of(target, hidden, hiddenVersion)) {
+      when(guard.getKeptInsideSpace(eq(node), any())).thenReturn(space);
+    }
     when(guard.getDocumentIdentifier(target)).thenReturn("target");
+    when(guard.getDocumentIdentifier(hidden)).thenReturn("hidden");
     when(guard.getDocumentIdentifier(hiddenVersion)).thenReturn("hidden-version");
 
     assertEquals(List.of(new KeptInsideDocument(resolvedPath, "target", 7L), new KeptInsideDocument(crossingPath, "target", 7L)),
@@ -2335,12 +2355,100 @@ public class JCRDocumentFileStorageTest {
                                                                             crossingPath,
                                                                             unresolvedPath,
                                                                             propertyPath,
+                                                                            hiddenPath,
                                                                             versionPath,
                                                                             deniedPath),
                                                                     aclIdentity));
-    verify(nodeFinder, never()).getItem(any(Session.class), eq(deniedPath));
+    verify(nodeFinder, never()).getItemTarget(any(Session.class), eq(deniedPath), anyBoolean(), anyBoolean());
+    verify(nodeFinder, never()).getItem(any(Session.class), anyString());
     verify(userSessionProvider).close();
     verify(systemSessionProvider).close();
+  }
+
+  /**
+   * Through ecms' own NodeFinderImpl and LinkManagerImpl, a path through a
+   * folder shortcut is resolved with the shortcut's target read through the
+   * thread's system session provider, whatever the thread's user session
+   * provider holds: none (a thread no filter set it on) or another user's
+   * provider that cannot reach the target. The node found is decided once the
+   * user reads it (eXip 7.3.0.51, row #11). Mutant: the shortcut's target read
+   * through the thread's user session provider (system flag false), which
+   * fails the call with no provider and misses the target with another
+   * user's.
+   */
+  @Test
+  public void getKeptInsideDocumentsReadsAShortcutTargetThroughASystemSessionWhateverTheThreadHolds() throws Exception {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName("repository");
+    repositoryEntry.setDefaultWorkspaceName("collaboration");
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl systemSession = mock(SessionImpl.class);
+    when(systemSession.getRepository()).thenReturn(manageableRepository);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("john");
+    SessionImpl userSession = mock(SessionImpl.class);
+    SessionProvider userSessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, aclIdentity))
+                      .thenReturn(userSessionProvider);
+    when(userSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(userSession);
+    String shortcutPath = "/Groups/spaces/team/Documents/Shortcut";
+    String path = shortcutPath + "/a.pdf";
+    String targetPath = "/Groups/spaces/secret/Documents/Folder";
+    when(userSession.getItem(path)).thenThrow(new PathNotFoundException(path));
+    // the shortcut, found through the system session
+    NodeImpl shortcut = mock(NodeImpl.class);
+    when(shortcut.isNodeType("exo:symlink")).thenReturn(true);
+    when(shortcut.getSession()).thenReturn(systemSession);
+    Property workspace = mock(Property.class);
+    when(workspace.getString()).thenReturn("collaboration");
+    when(shortcut.getProperty("exo:workspace")).thenReturn(workspace);
+    Property uuid = mock(Property.class);
+    when(uuid.getString()).thenReturn("folder-uuid");
+    when(shortcut.getProperty("exo:uuid")).thenReturn(uuid);
+    when(systemSession.itemExists(shortcutPath)).thenReturn(true);
+    when(systemSession.getItem(shortcutPath)).thenReturn(shortcut);
+    // its target, reached only through a system session
+    SessionImpl linkSystemSession = mock(SessionImpl.class);
+    NodeImpl folder = mock(NodeImpl.class);
+    when(folder.getPath()).thenReturn(targetPath);
+    when(folder.getSession()).thenReturn(linkSystemSession);
+    when(linkSystemSession.getNodeByUUID("folder-uuid")).thenReturn(folder);
+    NodeImpl file = mock(NodeImpl.class);
+    when(file.isNode()).thenReturn(true);
+    when(file.getIdentifier()).thenReturn("secret-file");
+    when(linkSystemSession.itemExists(targetPath + "/a.pdf")).thenReturn(true);
+    when(linkSystemSession.getItem(targetPath + "/a.pdf")).thenReturn(file);
+    SessionProvider threadSystemProvider = mock(SessionProvider.class);
+    when(threadSystemProvider.getSession("collaboration", manageableRepository)).thenReturn(linkSystemSession);
+    SessionProviderService providerService = mock(SessionProviderService.class);
+    when(providerService.getSystemSessionProvider(null)).thenReturn(threadSystemProvider);
+    this.nodeFinder = new NodeFinderImpl(repositoryService, new LinkManagerImpl(providerService));
+    // the user reads the node found
+    when(userSession.getNodeByIdentifier("secret-file")).thenReturn(mock(Node.class));
+    NodeImpl decided = mock(NodeImpl.class);
+    when(decided.isNode()).thenReturn(true);
+    when(systemSession.getNodeByIdentifier("secret-file")).thenReturn(decided);
+    Space space = new Space();
+    space.setId(7L);
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    when(guard.getKeptInsideSpace(eq(decided), any())).thenReturn(space);
+    when(guard.getDocumentIdentifier(decided)).thenReturn("secret-file");
+    // another user's provider, which reaches no target
+    SessionImpl otherSession = mock(SessionImpl.class);
+    when(otherSession.getNodeByUUID("folder-uuid")).thenThrow(new ItemNotFoundException("folder-uuid"));
+    SessionProvider otherProvider = mock(SessionProvider.class);
+    when(otherProvider.getSession("collaboration", manageableRepository)).thenReturn(otherSession);
+
+    for (SessionProvider threadUserProvider : java.util.Arrays.asList(null, otherProvider)) {
+      when(providerService.getSessionProvider(null)).thenReturn(threadUserProvider);
+      assertEquals(String.valueOf(threadUserProvider),
+                   List.of(new KeptInsideDocument(path, "secret-file", 7L)),
+                   this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of(), List.of(path), aclIdentity));
+    }
   }
 
   /**

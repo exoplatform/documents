@@ -6642,10 +6642,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * reading session cannot read it, both answered alike. A path the reading
    * session does not find as written, or that crosses a property, which the
    * engine tells before any read check, is resolved as ecms resolves the
-   * paths an activity names when it shows or files their documents
-   * ({@link NodeFinder#getItem(Session, String)}, through a folder shortcut,
-   * with escaped characters or an escaped quote): the node found is the one
-   * decided. Unlike Session#itemExists, which answers false on any failure, a
+   * paths an activity names when it shows or files their documents (through
+   * a folder shortcut, with escaped characters or an escaped quote): the node
+   * found is the one decided, once the reading session reads it. Unlike
+   * Session#itemExists, which answers false on any failure, a
    * repository failure of the read as written is thrown, and so is a path the
    * repository cannot parse, or an item whose stored data no longer matches
    * its node types, which the engine builds before its read check.
@@ -6662,21 +6662,29 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   /**
-   * Answers the node ecms finds at a path through the reading session, read
-   * through the system session by its identifier once the reading session
-   * reads it; null when ecms finds nothing there, or finds no node.
+   * Answers the node ecms finds at a path, resolved through the system
+   * session, a shortcut's target included, then read through the system
+   * session by its identifier once the reading session reads it; null when
+   * ecms finds nothing there, finds no node, or the reading session cannot
+   * read the node found. A shortcut's target is read through a system
+   * session, ecms' LinkManager taking the thread's system session provider
+   * (creating one, left to the thread's request filter, when the thread holds
+   * none), never through the thread's user session provider, which ecms reads
+   * it with otherwise and which may be empty or another user's: so a node
+   * reached through a shortcut the reading session cannot follow is still
+   * decided when that session reads it.
    */
   private Node getResolvedNode(Session readingSession, Session systemSession, String path) throws RepositoryException {
     Item resolved;
     try {
-      resolved = getNodeFinder().getItem(readingSession, path);
-    } catch (PathNotFoundException | AccessDeniedException e) {
+      resolved = getNodeFinder().getItemTarget(systemSession, path, false, true);
+    } catch (PathNotFoundException e) {
       return null;
     }
-    if (resolved == null || !resolved.isNode() || !readsDocument(readingSession, resolved)) {
+    if (resolved == null || !resolved.isNode()) {
       return null;
     }
-    return ((ExtendedSession) systemSession).getNodeByIdentifier(((ExtendedNode) resolved).getIdentifier());
+    return getReadNode(readingSession, systemSession, ((ExtendedNode) resolved).getIdentifier());
   }
 
   /**

@@ -632,7 +632,8 @@ public interface DocumentFileStorage {
    * session does not find as written is resolved as ecms resolves the paths
    * an activity names when it shows or files their documents (through a
    * folder shortcut, with escaped characters), and the node found is
-   * decided. A space's settings are read once per call.
+   * decided once the user reads it. A space's settings are read once per
+   * call.
    *
    * @param documentIds identifiers of documents, versions or folders
    * @param paths paths, in the default workspace, of documents or folders
