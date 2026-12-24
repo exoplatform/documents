@@ -715,7 +715,10 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   }
 
   @Override
-  public void checkActivityDocuments(Identity streamOwner, ExoSocialActivity activity, ExoSocialActivity storedActivity) {
+  public void checkActivityDocuments(Identity streamOwner,
+                                     ExoSocialActivity activity,
+                                     ExoSocialActivity storedActivity,
+                                     org.exoplatform.services.security.Identity aclIdentity) {
     Set<String> documentIds = getActivityDocumentIds(activity);
     Set<String> paths = getActivityDocumentPaths(activity);
     if (storedActivity != null) {
@@ -727,7 +730,7 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     }
     Space streamSpace = streamOwner != null && streamOwner.isSpace() ? spaceService.getSpaceByPrettyName(streamOwner.getRemoteId())
                                                                      : null;
-    for (KeptInsideDocument document : documentFileStorage.getKeptInsideDocuments(documentIds, paths, getActingAclIdentity())) {
+    for (KeptInsideDocument document : documentFileStorage.getKeptInsideDocuments(documentIds, paths, aclIdentity)) {
       if (streamSpace == null || streamSpace.getSpaceId() != document.spaceId()) {
         throw new ActivityAttachmentRefusedException(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH,
                                                      document.spaceId(),
@@ -991,17 +994,6 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     if (!hasEditPermissionOnDocument(documentId, userIdentityId)) {
       throw new IllegalAccessException("User " + userIdentityId + " cannot edit document " + documentId);
     }
-  }
-
-  /**
-   * Answers the user acting in the thread, whose session reads the documents
-   * an activity names; null when no user acts, in a job's thread or the
-   * system's.
-   */
-  private org.exoplatform.services.security.Identity getActingAclIdentity() {
-    ConversationState conversationState = ConversationState.getCurrent();
-    org.exoplatform.services.security.Identity aclIdentity = conversationState == null ? null : conversationState.getIdentity();
-    return aclIdentity == null || IdentityConstants.SYSTEM.equals(aclIdentity.getUserId()) ? null : aclIdentity;
   }
 
   private org.exoplatform.services.security.Identity getAclUserIdentity(long userIdentityId) throws IllegalAccessException{

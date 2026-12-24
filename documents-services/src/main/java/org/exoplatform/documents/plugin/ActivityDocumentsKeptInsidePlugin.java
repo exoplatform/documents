@@ -21,6 +21,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import org.exoplatform.documents.service.DocumentFileService;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
 import org.exoplatform.social.core.identity.model.Identity;
 
@@ -42,9 +44,24 @@ public class ActivityDocumentsKeptInsidePlugin implements ActivityDocumentsGuard
   @Autowired
   private DocumentFileService documentFileService;
 
+  /**
+   * {@inheritDoc} The documents are read through the session of the user
+   * acting in the thread, a system session when no user acts, in a job's
+   * thread or the system's: social passes no user.
+   */
   @Override
   public void checkActivityDocuments(Identity streamOwner, ExoSocialActivity activity, ExoSocialActivity storedActivity) {
-    documentFileService.checkActivityDocuments(streamOwner, activity, storedActivity);
+    documentFileService.checkActivityDocuments(streamOwner, activity, storedActivity, getActingAclIdentity());
+  }
+
+  /**
+   * @return the security identity of the user acting in the thread; null when
+   *         no user acts, in a job's thread or the system's
+   */
+  private static org.exoplatform.services.security.Identity getActingAclIdentity() {
+    ConversationState conversationState = ConversationState.getCurrent();
+    org.exoplatform.services.security.Identity aclIdentity = conversationState == null ? null : conversationState.getIdentity();
+    return aclIdentity == null || IdentityConstants.SYSTEM.equals(aclIdentity.getUserId()) ? null : aclIdentity;
   }
 
 }

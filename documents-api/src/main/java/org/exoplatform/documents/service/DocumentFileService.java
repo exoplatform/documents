@@ -751,7 +751,7 @@ public interface DocumentFileService {
    * already names. A document whose space keeps its documents inside is
    * refused unless the stream is that space, a comment included, whose stream
    * is its activity's. The documents are read through the session of the user
-   * acting in the thread, a system session when no user acts: a document that
+   * given, a system session for none: a document that
    * does not exist, or that the user cannot read, is left to the storage, so
    * the answer tells the user nothing of it, but for a node whose stored data
    * no longer matches its node types, which fails closed; a shortcut the user
@@ -763,6 +763,8 @@ public interface DocumentFileService {
    * @param activity the activity, comment or share copy about to be stored
    * @param storedActivity its stored version on an update, the activity shared
    *          on a share, null on a creation
+   * @param aclIdentity the security identity of the user posting it, whose
+   *          session reads the documents; null when no user acts
    * @throws io.meeds.social.space.security.exception.ActivityAttachmentRefusedException
    *           when a document it adds is refused: nothing is stored
    * @throws IllegalStateException when the repository or the space store fails
@@ -770,7 +772,10 @@ public interface DocumentFileService {
    *           other failure, the space store's on the stream's space included,
    *           is thrown as it is, and social stores nothing on either
    */
-  void checkActivityDocuments(Identity streamOwner, ExoSocialActivity activity, ExoSocialActivity storedActivity);
+  void checkActivityDocuments(Identity streamOwner,
+                              ExoSocialActivity activity,
+                              ExoSocialActivity storedActivity,
+                              org.exoplatform.services.security.Identity aclIdentity);
 
   /**
    * @param documentId the document's identifier

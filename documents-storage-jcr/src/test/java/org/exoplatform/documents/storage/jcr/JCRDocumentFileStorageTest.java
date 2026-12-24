@@ -80,6 +80,7 @@ import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.security.MembershipEntry;
@@ -165,6 +166,8 @@ public class JCRDocumentFileStorageTest {
    */
   private DocumentSpaceGuard             spaceGuard;
 
+  private NodeFinder                     nodeFinder;
+
   /** The user's session provider of a restore mocked by mockRestoreWhosePutBackFails */
   private SessionProvider                restoreSessionProvider;
 
@@ -180,6 +183,8 @@ public class JCRDocumentFileStorageTest {
   @Before
   public void setUp() {
     this.spaceGuard = mock(DocumentSpaceGuard.class);
+    // finds nothing unless a test says otherwise
+    this.nodeFinder = mock(NodeFinder.class);
     this.jcrDocumentFileStorage = new JCRDocumentFileStorage(nodeHierarchyCreator,
                                                              repositoryService,
                                                              documentSearchServiceConnector,
@@ -195,6 +200,11 @@ public class JCRDocumentFileStorageTest {
       @Override
       protected DocumentSpaceGuard getDocumentSpaceGuard() {
         return spaceGuard;
+      }
+
+      @Override
+      protected NodeFinder getNodeFinder() {
+        return nodeFinder;
       }
     };
     // The rights the storage computes match the entries, the owner and the add
@@ -2238,6 +2248,97 @@ public class JCRDocumentFileStorageTest {
                  this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of("read", "hidden", "hidden-version"),
                                                                     List.of(hiddenPath, crossingPath, readPath),
                                                                     aclIdentity));
+    verify(userSessionProvider).close();
+    verify(systemSessionProvider).close();
+  }
+
+  /**
+   * A path the user's session does not find as written is resolved as ecms
+   * resolves the paths an activity names when it shows or files their
+   * documents, through the user's session, and the node found is decided as
+   * the system session reads it by its identifier: one through a folder
+   * shortcut, escaped characters or an escaped quote is refused like the
+   * document itself (eXip 7.3.0.51, row #11). A path ecms does not resolve
+   * either, one that resolves to a property, to a version of a file the user
+   * cannot read, and a path the user's session is denied, which is not
+   * resolved again, are answered as missing. Mutants: the path left
+   * unresolved; a denied path resolved again; the space decided on the user's
+   * node; the resolved version decided whatever the user reads of its file;
+   * ecms' failure to resolve failing the call.
+   */
+  @Test
+  public void getKeptInsideDocumentsResolvesAPathAsEcmsDoes() throws RepositoryException {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName("repository");
+    repositoryEntry.setDefaultWorkspaceName("collaboration");
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl systemSession = mock(SessionImpl.class);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("john");
+    SessionImpl userSession = mock(SessionImpl.class);
+    SessionProvider userSessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, aclIdentity))
+                      .thenReturn(userSessionProvider);
+    when(userSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(userSession);
+    String resolvedPath = "/Groups/spaces/team/Documents/Shortcut/a.pdf";
+    String crossingPath = "/Groups/spaces/team/Documents/a.pdf/jcr:primaryType/b";
+    String unresolvedPath = "/Groups/spaces/team/Documents/gone.pdf";
+    String propertyPath = "/Groups/spaces/team/Documents/c.pdf/jcr:content/jcr:data";
+    String versionPath = "/jcr:system/jcr:versionStorage/x/1";
+    String deniedPath = "/Groups/spaces/secret/Documents/d.pdf";
+    for (String path : List.of(resolvedPath, unresolvedPath, propertyPath, versionPath)) {
+      when(userSession.getItem(path)).thenThrow(new PathNotFoundException(path));
+    }
+    when(userSession.getItem(crossingPath)).thenThrow(new org.exoplatform.services.jcr.datamodel.IllegalPathException("crossing"));
+    when(userSession.getItem(deniedPath)).thenThrow(new AccessDeniedException("denied"));
+    NodeImpl resolvedByUser = mock(NodeImpl.class);
+    when(resolvedByUser.isNode()).thenReturn(true);
+    when(resolvedByUser.getIdentifier()).thenReturn("target");
+    when(nodeFinder.getItem(userSession, resolvedPath)).thenReturn(resolvedByUser);
+    when(nodeFinder.getItem(userSession, crossingPath)).thenReturn(resolvedByUser);
+    when(nodeFinder.getItem(userSession, unresolvedPath)).thenThrow(new PathNotFoundException("unresolved"));
+    Property property = mock(Property.class);
+    when(nodeFinder.getItem(userSession, propertyPath)).thenReturn(property);
+    NodeImpl versionByUser = mock(NodeImpl.class);
+    when(versionByUser.isNode()).thenReturn(true);
+    when(versionByUser.getIdentifier()).thenReturn("hidden-version");
+    when(versionByUser.isNodeType(NodeTypeConstants.NT_VERSION)).thenReturn(true);
+    Node frozenByUser = mock(Node.class);
+    when(versionByUser.getNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(frozenByUser);
+    when(frozenByUser.isNodeType(NodeTypeConstants.NT_FROZEN_NODE)).thenReturn(true);
+    Property hiddenUuid = mock(Property.class);
+    when(hiddenUuid.getString()).thenReturn("hidden-document");
+    when(frozenByUser.getProperty(NodeTypeConstants.JCR_FROZEN_UUID)).thenReturn(hiddenUuid);
+    when(userSession.getNodeByUUID("hidden-document")).thenThrow(new AccessDeniedException("hidden-document"));
+    when(nodeFinder.getItem(userSession, versionPath)).thenReturn(versionByUser);
+    NodeImpl target = mock(NodeImpl.class);
+    when(target.isNode()).thenReturn(true);
+    when(systemSession.getNodeByIdentifier("target")).thenReturn(target);
+    Node hiddenVersion = mock(Node.class);
+    when(hiddenVersion.isNode()).thenReturn(true);
+    when(systemSession.getNodeByIdentifier("hidden-version")).thenReturn(hiddenVersion);
+    Space space = new Space();
+    space.setId(7L);
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    when(guard.getKeptInsideSpace(eq(target), any())).thenReturn(space);
+    when(guard.getKeptInsideSpace(eq(hiddenVersion), any())).thenReturn(space);
+    when(guard.getDocumentIdentifier(target)).thenReturn("target");
+    when(guard.getDocumentIdentifier(hiddenVersion)).thenReturn("hidden-version");
+
+    assertEquals(List.of(new KeptInsideDocument(resolvedPath, "target", 7L), new KeptInsideDocument(crossingPath, "target", 7L)),
+                 this.jcrDocumentFileStorage.getKeptInsideDocuments(List.of(),
+                                                                    List.of(resolvedPath,
+                                                                            crossingPath,
+                                                                            unresolvedPath,
+                                                                            propertyPath,
+                                                                            versionPath,
+                                                                            deniedPath),
+                                                                    aclIdentity));
+    verify(nodeFinder, never()).getItem(any(Session.class), eq(deniedPath));
     verify(userSessionProvider).close();
     verify(systemSessionProvider).close();
   }

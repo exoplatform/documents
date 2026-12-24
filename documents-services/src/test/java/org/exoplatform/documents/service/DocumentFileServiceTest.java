@@ -2150,13 +2150,13 @@ public class DocumentFileServiceTest {
                                                                 ActivityAttachmentRefusedException.class,
                                                                 () -> documentFileService.checkActivityDocuments(stream,
                                                                                                                  activity,
-                                                                                                                 null));
+                                                                                                                 null, null));
         assertEquals(kind, ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH, refusal.getMessageCode());
         assertEquals(kind, 7L, refusal.getSpaceId());
         assertEquals(kind, ActivityAttachmentRefusedException.ATTACH_ACTION, refusal.getAction());
         assertEquals(kind, kind.equals("upload destination") ? "folder" : "doc", refusal.getDocumentId());
       }
-      documentFileService.checkActivityDocuments(teamStream, activity, null);
+      documentFileService.checkActivityDocuments(teamStream, activity, null, null);
     });
   }
 
@@ -2177,15 +2177,15 @@ public class DocumentFileServiceTest {
     documentFileService.checkActivityDocuments(otherStream,
                                                activity(List.of(new ActivityFile("doc", null, null, null)),
                                                         Map.of("DOCPATH", TEAM_DRIVE + "/a.pdf")),
-                                               stored);
+                                               stored, null);
     // a share copy names the activity shared, and its documents under Shared_*
     documentFileService.checkActivityDocuments(otherStream,
                                                activity(List.of(), Map.of("originalActivityId", "1", "Shared_id", "doc2")),
-                                               stored);
+                                               stored, null);
     verify(documentFileStorage, never()).getKeptInsideDocuments(any(), any(), any());
 
     // an update that adds a document is decided on it alone
-    documentFileService.checkActivityDocuments(otherStream, activity(List.of(), Map.of("id", "doc|@|free")), stored);
+    documentFileService.checkActivityDocuments(otherStream, activity(List.of(), Map.of("id", "doc|@|free")), stored, null);
     verify(documentFileStorage).getKeptInsideDocuments(eq(Set.of("free")), eq(Set.of()), any());
   }
 
@@ -2201,37 +2201,27 @@ public class DocumentFileServiceTest {
     assertThrows(IllegalStateException.class,
                  () -> documentFileService.checkActivityDocuments(new Identity(SpaceIdentityProvider.NAME, "team"),
                                                                   activity(List.of(), Map.of("id", "doc")),
-                                                                  null));
+                                                                  null, null));
   }
 
   /**
    * The documents an activity names are read through the session of the user
-   * acting in the thread, so that a refusal tells the user nothing of a
-   * document they cannot read; a thread no user acts in, or the system's,
-   * reads them through a system session (eXip 7.3.0.51, row #11). Mutants: no
-   * user passed, the system's identity passed, a thread with no conversation
-   * failing.
+   * given, so that a refusal tells the user nothing of a document they cannot
+   * read, and through a system session when none is given (eXip 7.3.0.51,
+   * row #11). Mutant: the user given not passed to the storage.
    */
   @Test
-  public void testCheckActivityDocumentsReadsThemAsTheActingUser() {
+  public void testCheckActivityDocumentsReadsThemAsTheUserGiven() {
     keepTeamDocumentsInside();
     Identity otherStream = new Identity(SpaceIdentityProvider.NAME, "other");
     ExoSocialActivity activity = activity(List.of(), Map.of("id", "free"));
-    ConversationState current = ConversationState.getCurrent();
-    try {
-      org.exoplatform.services.security.Identity john = new org.exoplatform.services.security.Identity("john");
-      ConversationState.setCurrent(new ConversationState(john));
-      documentFileService.checkActivityDocuments(otherStream, activity, null);
-      verify(documentFileStorage).getKeptInsideDocuments(Set.of("free"), Set.of(), john);
+    org.exoplatform.services.security.Identity john = new org.exoplatform.services.security.Identity("john");
 
-      ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity(IdentityConstants.SYSTEM)));
-      documentFileService.checkActivityDocuments(otherStream, activity, null);
-      ConversationState.setCurrent(null);
-      documentFileService.checkActivityDocuments(otherStream, activity, null);
-      verify(documentFileStorage, times(2)).getKeptInsideDocuments(Set.of("free"), Set.of(), null);
-    } finally {
-      ConversationState.setCurrent(current);
-    }
+    documentFileService.checkActivityDocuments(otherStream, activity, null, john);
+    verify(documentFileStorage).getKeptInsideDocuments(Set.of("free"), Set.of(), john);
+
+    documentFileService.checkActivityDocuments(otherStream, activity, null, null);
+    verify(documentFileStorage).getKeptInsideDocuments(Set.of("free"), Set.of(), null);
   }
 
   @Test

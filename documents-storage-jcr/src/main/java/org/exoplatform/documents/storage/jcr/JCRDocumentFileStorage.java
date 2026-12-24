@@ -90,6 +90,7 @@ import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.BasePath;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -550,6 +551,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
     return DocumentSpaceGuard.getInstance();
+  }
+
+  protected NodeFinder getNodeFinder() {
+    return CommonsUtils.getService(NodeFinder.class);
   }
 
   /** @return the path of the folder holding the spaces' drives */
@@ -6633,21 +6638,45 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
   /**
    * Answers the item at a path, read through the system session once the
-   * reading session reads it; null when it does not exist, when the path
-   * crosses a property, which the engine tells before any read check, or when
-   * the reading session cannot read it, all answered alike. Unlike
-   * Session#itemExists, which answers false on any failure, a repository
-   * failure is thrown, and so is a path the repository cannot parse, or an
-   * item whose stored data no longer matches its node types, which the engine
-   * builds before its read check.
+   * reading session reads it; null when it does not exist, or when the
+   * reading session cannot read it, both answered alike. A path the reading
+   * session does not find as written, or that crosses a property, which the
+   * engine tells before any read check, is resolved as ecms resolves the
+   * paths an activity names when it shows or files their documents
+   * ({@link NodeFinder#getItem(Session, String)}, through a folder shortcut,
+   * with escaped characters or an escaped quote): the node found is the one
+   * decided. Unlike Session#itemExists, which answers false on any failure, a
+   * repository failure of the read as written is thrown, and so is a path the
+   * repository cannot parse, or an item whose stored data no longer matches
+   * its node types, which the engine builds before its read check.
    */
   private Item getReadItem(Session readingSession, Session systemSession, String path) throws RepositoryException {
     try {
       Item read = readingSession.getItem(path);
       return readsDocument(readingSession, read) ? systemSession.getItem(path) : null;
-    } catch (PathNotFoundException | AccessDeniedException | org.exoplatform.services.jcr.datamodel.IllegalPathException e) {
+    } catch (AccessDeniedException e) {
+      return null;
+    } catch (PathNotFoundException | org.exoplatform.services.jcr.datamodel.IllegalPathException e) {
+      return getResolvedNode(readingSession, systemSession, path);
+    }
+  }
+
+  /**
+   * Answers the node ecms finds at a path through the reading session, read
+   * through the system session by its identifier once the reading session
+   * reads it; null when ecms finds nothing there, or finds no node.
+   */
+  private Node getResolvedNode(Session readingSession, Session systemSession, String path) throws RepositoryException {
+    Item resolved;
+    try {
+      resolved = getNodeFinder().getItem(readingSession, path);
+    } catch (PathNotFoundException | AccessDeniedException e) {
       return null;
     }
+    if (resolved == null || !resolved.isNode() || !readsDocument(readingSession, resolved)) {
+      return null;
+    }
+    return ((ExtendedSession) systemSession).getNodeByIdentifier(((ExtendedNode) resolved).getIdentifier());
   }
 
   /**

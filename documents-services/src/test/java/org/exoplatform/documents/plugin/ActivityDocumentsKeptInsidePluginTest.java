@@ -22,7 +22,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import java.lang.reflect.Modifier;
@@ -35,6 +39,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.stereotype.Service;
 
 import org.exoplatform.documents.service.DocumentFileService;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
 import org.exoplatform.social.core.activity.model.ExoSocialActivityImpl;
 import org.exoplatform.social.core.identity.model.Identity;
@@ -59,7 +65,36 @@ class ActivityDocumentsKeptInsidePluginTest {
 
     plugin.checkActivityDocuments(streamOwner, activity, storedActivity);
 
-    verify(documentFileService).checkActivityDocuments(streamOwner, activity, storedActivity);
+    // whichever user the thread carries: the next test pins it
+    verify(documentFileService).checkActivityDocuments(eq(streamOwner), eq(activity), eq(storedActivity), any());
+  }
+
+  /**
+   * Social passes no user: the plugin passes the user acting in the thread,
+   * whose session reads the documents, and none when no user acts, in a
+   * thread with no conversation or the system's (eXip 7.3.0.51, row #11).
+   * Mutants: no user passed; the system's identity passed; a thread with no
+   * conversation failing.
+   */
+  @Test
+  void theDocumentsAreReadAsTheUserActingInTheThread() {
+    Identity streamOwner = new Identity("space", "team");
+    ExoSocialActivity activity = new ExoSocialActivityImpl();
+    ConversationState current = ConversationState.getCurrent();
+    try {
+      org.exoplatform.services.security.Identity john = new org.exoplatform.services.security.Identity("john");
+      ConversationState.setCurrent(new ConversationState(john));
+      plugin.checkActivityDocuments(streamOwner, activity, null);
+      verify(documentFileService).checkActivityDocuments(streamOwner, activity, null, john);
+
+      ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity(IdentityConstants.SYSTEM)));
+      plugin.checkActivityDocuments(streamOwner, activity, null);
+      ConversationState.setCurrent(null);
+      plugin.checkActivityDocuments(streamOwner, activity, null);
+      verify(documentFileService, times(2)).checkActivityDocuments(streamOwner, activity, null, null);
+    } finally {
+      ConversationState.setCurrent(current);
+    }
   }
 
   @Test
@@ -70,7 +105,7 @@ class ActivityDocumentsKeptInsidePluginTest {
                                                                                       7L,
                                                                                       "doc",
                                                                                       ActivityAttachmentRefusedException.ATTACH_ACTION);
-    doThrow(refusal).when(documentFileService).checkActivityDocuments(null, activity, null);
+    doThrow(refusal).when(documentFileService).checkActivityDocuments(isNull(), eq(activity), isNull(), any());
 
     assertSame(refusal, assertThrows(ActivityAttachmentRefusedException.class, () -> plugin.checkActivityDocuments(null, activity, null)));
   }

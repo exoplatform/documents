@@ -628,8 +628,11 @@ public interface DocumentFileStorage {
    * content, has none. A node whose stored data no longer matches its node
    * types, which the engine fails to build before its read check, fails the
    * call, as a repository failure does. A shortcut the user reads is decided
-   * on its target, whether they read the target or not. A space's settings
-   * are read once per call.
+   * on its target, whether they read the target or not. A path the user's
+   * session does not find as written is resolved as ecms resolves the paths
+   * an activity names when it shows or files their documents (through a
+   * folder shortcut, with escaped characters), and the node found is
+   * decided. A space's settings are read once per call.
    *
    * @param documentIds identifiers of documents, versions or folders
    * @param paths paths, in the default workspace, of documents or folders
