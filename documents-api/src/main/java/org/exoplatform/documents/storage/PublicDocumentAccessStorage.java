@@ -16,6 +16,9 @@
  */
 package org.exoplatform.documents.storage;
 
+import java.util.Collection;
+import java.util.Set;
+
 import org.exoplatform.documents.model.PublicDocumentAccess;
 
 public interface PublicDocumentAccessStorage {
@@ -26,6 +29,15 @@ public interface PublicDocumentAccessStorage {
      * @return {@link PublicDocumentAccess}
      */
     PublicDocumentAccess getPublicDocumentAccessByNodeId(String nodeId);
+
+    /**
+     * Gives, in one read, the nodes of a set that have a public access link,
+     * whether the link has expired or not.
+     *
+     * @param nodeIds the ids of the nodes to check
+     * @return the ids among the given ones that have a link
+     */
+    Set<String> getNodeIdsWithPublicAccess(Collection<String> nodeIds);
 
     /**
      * Removes an existing document public access

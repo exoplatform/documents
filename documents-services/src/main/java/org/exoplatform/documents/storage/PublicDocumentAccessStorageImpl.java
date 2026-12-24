@@ -16,6 +16,10 @@
  */
 package org.exoplatform.documents.storage;
 
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.Set;
+
 import org.exoplatform.documents.dao.PublicDocumentAccessDAO;
 import org.exoplatform.documents.entity.PublicDocumentAccessEntity;
 import org.exoplatform.documents.model.PublicDocumentAccess;
@@ -37,6 +41,11 @@ public class PublicDocumentAccessStorageImpl implements PublicDocumentAccessStor
   @Override
   public PublicDocumentAccess getPublicDocumentAccessByNodeId(String nodeId) {
     return EntityMapper.toDocumentPublicAccess(publicDocumentAccessDAO.getPublicDocumentAccessByNodeId(nodeId));
+  }
+
+  @Override
+  public Set<String> getNodeIdsWithPublicAccess(Collection<String> nodeIds) {
+    return new HashSet<>(publicDocumentAccessDAO.findNodeIdsWithPublicAccess(nodeIds));
   }
 
   @Override

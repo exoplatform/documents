@@ -19,6 +19,7 @@ package org.exoplatform.documents.rest.util;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections.CollectionUtils;
@@ -67,15 +68,24 @@ public class EntityBuilder {
                                                                 List<? extends AbstractNode> documents,
                                                                 String expand,
                                                                 long authenticatedUserId) {
+    // The public access links of the whole page are read at once. Only a node
+    // holding an access list shows whether it has one.
+    List<String> nodeIds = documents.stream()
+                                    .filter(document -> document.getAcl() != null)
+                                    .map(AbstractNode::getId)
+                                    .filter(Objects::nonNull)
+                                    .toList();
+    Set<String> linkedNodeIds = nodeIds.isEmpty() ? Collections.emptySet()
+                                                  : publicDocumentAccessService.getDocumentIdsWithPublicAccess(nodeIds);
     return documents.stream()
-                    .map(document -> toDocumentItemEntity(documentFileService,
-                                                          identityManager,
-                                                          spaceService,
-                                                          metadataService,
-                            publicDocumentAccessService,
-                                                          document,
-                                                          expand,
-                                                          authenticatedUserId))
+                    .map(document -> toNodeEntity(documentFileService,
+                                                  identityManager,
+                                                  spaceService,
+                                                  metadataService,
+                                                  linkedNodeIds::contains,
+                                                  document,
+                                                  expand,
+                                                  authenticatedUserId))
                     .collect(Collectors.toList());
   }
 
@@ -110,6 +120,24 @@ public class EntityBuilder {
                                                         AbstractNode document,
                                                         String expand,
                                                         long authenticatedUserId) {
+    return toNodeEntity(documentFileService,
+                        identityManager,
+                        spaceService,
+                        metadataService,
+                        publicDocumentAccessService::hasDocumentPublicAccess,
+                        document,
+                        expand,
+                        authenticatedUserId);
+  }
+
+  private static AbstractNodeEntity toNodeEntity(DocumentFileService documentFileService,
+                                                 IdentityManager identityManager,
+                                                 SpaceService spaceService,
+                                                 MetadataService metadataService,
+                                                 Predicate<String> hasPublicAccess,
+                                                 AbstractNode document,
+                                                 String expand,
+                                                 long authenticatedUserId) {
     List<String> expandProperties =
                                   StringUtils.isBlank(expand) ? Collections.emptyList()
                                                               : Arrays.asList(StringUtils.split(expand.replaceAll(" ", ""), ","));
@@ -119,7 +147,7 @@ public class EntityBuilder {
                           identityManager,
                           spaceService,
                           metadataService,
-              publicDocumentAccessService,
+                          hasPublicAccess,
                           (FileNode) document,
                           expandProperties,
                           authenticatedUserId);
@@ -128,7 +156,7 @@ public class EntityBuilder {
                             identityManager,
                             spaceService,
                             metadataService,
-              publicDocumentAccessService,
+                            hasPublicAccess,
                             (FolderNode) document,
                             expandProperties,
                             authenticatedUserId);
@@ -140,7 +168,7 @@ public class EntityBuilder {
                                             IdentityManager identityManager,
                                             SpaceService spaceService,
                                             MetadataService metadataService,
-                                            PublicDocumentAccessService publicDocumentAccessService,
+                                            Predicate<String> hasPublicAccess,
                                             FileNode file,
                                             List<String> expandProperties,
                                             long authenticatedUserId) {
@@ -149,7 +177,7 @@ public class EntityBuilder {
            identityManager,
            spaceService,
            metadataService,
-            publicDocumentAccessService,
+           hasPublicAccess,
            file,
            fileEntity,
            expandProperties,
@@ -196,7 +224,7 @@ public class EntityBuilder {
                                                 IdentityManager identityManager,
                                                 SpaceService spaceService,
                                                 MetadataService metadataService,
-                                                PublicDocumentAccessService publicDocumentAccessService,
+                                                Predicate<String> hasPublicAccess,
                                                 FolderNode folder,
                                                 List<String> expandProperties,
                                                 long authenticatedUser) {
@@ -205,7 +233,7 @@ public class EntityBuilder {
            identityManager,
            spaceService,
            metadataService,
-            publicDocumentAccessService,
+           hasPublicAccess,
            folder,
            folderEntity,
            expandProperties,
@@ -256,7 +284,7 @@ public class EntityBuilder {
                              IdentityManager identityManager,
                              SpaceService spaceService,
                              MetadataService metadataService,
-                             PublicDocumentAccessService publicDocumentAccessService,
+                             Predicate<String> hasPublicAccess,
                              AbstractNode node,
                              AbstractNodeEntity nodeEntity,
                              List<String> expandProperties,
@@ -271,7 +299,7 @@ public class EntityBuilder {
                                                node,
                                                identityManager,
                                                spaceService,
-                                               publicDocumentAccessService,
+                                               hasPublicAccess,
                                                getCurrentAclIdentity()));
       nodeEntity.setCreatedDate(node.getCreatedDate());
       nodeEntity.setCreatorUserName(node.getCreatorUserName());
@@ -360,7 +388,7 @@ public class EntityBuilder {
    *          the caller
    * @param identityManager the identity manager
    * @param spaceService the space service
-   * @param publicDocumentAccessService the public access service
+   * @param hasPublicAccess tells whether a node id has a public access link
    * @param aclIdentity the caller's security identity, {@code null} when there is
    *          none
    * @return the node's access entity, {@code null} when the node holds none
@@ -369,7 +397,7 @@ public class EntityBuilder {
                                                              AbstractNode node,
                                                              IdentityManager identityManager,
                                                              SpaceService spaceService,
-                                                             PublicDocumentAccessService publicDocumentAccessService,
+                                                             Predicate<String> hasPublicAccess,
                                                              org.exoplatform.services.security.Identity aclIdentity) {
     String path = node.getPath();
     NodePermission nodePermission = node.getAcl();
@@ -407,7 +435,7 @@ public class EntityBuilder {
                                                                     identity,
                                                                     spaceService);
     boolean isPublic = nodePermission.isPublic();
-    boolean hasPublicAccessLink = publicDocumentAccessService.hasDocumentPublicAccess(node.getId());
+    boolean hasPublicAccessLink = hasPublicAccess.test(node.getId());
     String visibilityChoice;
     if (isPublic && !hasPublicAccessLink) {
       visibilityChoice = Visibility.ANYONE.name();

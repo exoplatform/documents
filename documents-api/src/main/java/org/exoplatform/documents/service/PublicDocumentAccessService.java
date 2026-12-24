@@ -16,6 +16,9 @@
  */
 package org.exoplatform.documents.service;
 
+import java.util.Collection;
+import java.util.Set;
+
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.model.PublicDocumentInfo;
@@ -72,6 +75,15 @@ public interface PublicDocumentAccessService {
    * @return true or false
    */
   boolean hasDocumentPublicAccess(String documentId);
+
+  /**
+   * Gives, in one read, the documents of a set that have a public access link:
+   * the set form of {@link #hasDocumentPublicAccess(String)}
+   *
+   * @param documentIds the ids of the documents to check
+   * @return the ids among the given ones that have a link
+   */
+  Set<String> getDocumentIdsWithPublicAccess(Collection<String> documentIds);
 
   /**
    * Gets what the public link page shows of a document that has a public
