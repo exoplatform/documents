@@ -1162,8 +1162,8 @@ public interface DocumentFileStorage {
 
   /**
    * Checks the name a document is imported under: a valid document title of
-   * at most 255 characters, whose computed node name is not empty and neither
-   * starts nor ends with a space.
+   * at most 255 characters, with no unpaired surrogate, whose node name is a
+   * valid name of at most 510 characters.
    *
    * @param name the name sent
    * @throws IllegalArgumentException with the code
@@ -1192,7 +1192,7 @@ public interface DocumentFileStorage {
    * @param modifierIdentity the last modifier's identity
    * @return the id of the document created
    * @throws ObjectNotFoundException when the folder, or a shortcut's target, is
-   *           missing or in the trash
+   *           missing, in the trash or the trash's own folder
    * @throws IllegalArgumentException when the id names no folder, or when a
    *           content check refuses the file
    * @throws IllegalAccessException when the author can't read the folder or

@@ -71,7 +71,7 @@ public class DocumentImportRest {
   @Operation(summary = "Imports a document with its original metadata", method = "POST",
              description = "Files an upload of the caller into a folder as a document owned by the author, with the creation date, the last modifier and the modification date given")
   @ApiResponses(value = { @ApiResponse(responseCode = "201", description = "Document created, its id in the body"),
-      @ApiResponse(responseCode = "400", description = "A field is missing or invalid, an account can't be used, the folder id names no folder or the file is refused"),
+      @ApiResponse(responseCode = "400", description = "A field is missing, unknown or invalid, an account can't be used, the folder id names no folder or the file is refused"),
       @ApiResponse(responseCode = "403", description = "The caller is no administrator, or the author can't add a document to the folder"),
       @ApiResponse(responseCode = "404", description = "The folder or the upload doesn't exist"),
       @ApiResponse(responseCode = "409", description = "The folder already holds an item of that title or name"), })

@@ -486,6 +486,8 @@ class DocumentImportStorageContainerTest {
     assertEquals(511, cleanedNodeName(tooLong).length());
     assertTrue(cleanedNodeName(longChinese).length() > 510);
     storage.checkImportName(fitting);
+    // A pair of surrogates is one character
+    storage.checkImportName("\ud83d\udcc4 report.pdf");
     for (String name : List.of("2024／01 report.pdf",
                                "．．／report.pdf",
                                "．．／public／report.pdf",
@@ -496,6 +498,8 @@ class DocumentImportStorageContainerTest {
                                "．",
                                "．．",
                                "a\fb.pdf",
+                               "r\udce9sum\u00e9.pdf",
+                               "\ud83d.pdf",
                                tooLong,
                                longChinese)) {
       assertCode(DocumentImportError.NAME_INVALID,

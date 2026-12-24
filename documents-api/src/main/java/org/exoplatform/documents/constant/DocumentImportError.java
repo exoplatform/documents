@@ -64,7 +64,7 @@ public final class DocumentImportError {
   /** The author can't read the folder or add a document to it. */
   public static final String AUTHOR_CANNOT_ADD         = "documents.import.authorCannotAdd";
 
-  /** The folder doesn't exist or is in the trash. */
+  /** The folder doesn't exist, is in the trash or is the trash's own folder. */
   public static final String FOLDER_NOT_FOUND          = "documents.import.folderNotFound";
 
   /** The upload is unknown, incomplete or owned by another account. */

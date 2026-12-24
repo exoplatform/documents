@@ -2375,12 +2375,14 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
   /**
    * @param name the name a document is imported under
-   * @return true for a valid document title of at most 255 characters, whose
+   * @return true for a valid document title of at most 255 characters, with
+   *         no unpaired surrogate, which UTF-8 would write as {@code ?}, whose
    *         node name is a valid name of at most 510 characters
    * @throws UnsupportedEncodingException never, UTF-8 being always supported
    */
   private boolean isValidImportName(String name) throws UnsupportedEncodingException {
-    if (name == null || name.length() > MAX_IMPORT_NAME_SIZE || !isValidDocumentTitle(name)) {
+    if (name == null || name.length() > MAX_IMPORT_NAME_SIZE || !isValidDocumentTitle(name)
+        || name.codePoints().anyMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE)) {
       return false;
     }
     return isValidImportNodeName(cleanedNodeName(name, NodeTypeConstants.NT_FILE));

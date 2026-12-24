@@ -41,7 +41,7 @@ public interface DocumentImportService {
    * @throws IllegalArgumentException when a field is missing or invalid, when
    *           the author or the modifier can't be used, when the folder id
    *           names no folder or when a content check refuses the file
-   * @throws ObjectNotFoundException when the folder is missing or in the trash,
+   * @throws ObjectNotFoundException when the folder is missing, in the trash or the trash's own folder,
    *           or when the upload is unknown, incomplete or the caller's not
    * @throws DocumentImportConflictException when the folder already holds an
    *           item of that title or node name
