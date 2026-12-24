@@ -329,10 +329,10 @@ public class WebdavReadCommandHandler {
 
   /**
    * @param node the item's node
-   * @return the creation date the Documents application shows:
-   *         {@code exo:dateCreated}, which an import sets to the document's
-   *         original date, then {@code jcr:created}, the date the node was
-   *         added; null when the node has neither
+   * @return {@code exo:dateCreated}, the creation date the Documents
+   *         application shows, which an import sets to the document's original
+   *         date, else {@code jcr:created}, the date the node was added; null
+   *         when the node has neither
    */
   @SneakyThrows
   Calendar getCreatedDate(Node node) {

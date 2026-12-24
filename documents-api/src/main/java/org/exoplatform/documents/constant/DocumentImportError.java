@@ -34,6 +34,9 @@ public final class DocumentImportError {
   /** No name is given. */
   public static final String NAME_MANDATORY            = "documents.import.nameMandatory";
 
+  /** The body holds a field the import doesn't know. */
+  public static final String FIELD_UNKNOWN             = "documents.import.fieldUnknown";
+
   /** The name is not one a document may take. */
   public static final String NAME_INVALID              = "documents.import.nameInvalid";
 

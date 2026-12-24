@@ -96,6 +96,10 @@ public class DocumentImportRest {
   }
 
   private static DocumentImport toDocumentImport(DocumentImportEntity entity) {
+    if (entity != null && !entity.getUnknownFields().isEmpty()) {
+      // A misspelled field would leave its value unset, the author included
+      throw new IllegalArgumentException(DocumentImportError.FIELD_UNKNOWN);
+    }
     // No body is a request with no field: the service names the first one missing
     return entity == null ? new DocumentImport()
                           : new DocumentImport(entity.getUploadId(),

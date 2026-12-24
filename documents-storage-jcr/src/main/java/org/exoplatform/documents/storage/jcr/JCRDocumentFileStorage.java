@@ -322,6 +322,16 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   /** The longest name a document is imported under. */
   private static final int                          MAX_IMPORT_NAME_SIZE        = 255;
 
+  /**
+   * The longest node name an import adds: the item table's name column holds
+   * 512 characters, the name stored after its namespace in brackets, {@code []}
+   * for a name with no prefix.
+   */
+  private static final int                          MAX_IMPORT_NODE_NAME_SIZE   = 510;
+
+  /** The characters a JCR name can't hold, which the computed node name may decode back. */
+  private static final String                       ILLEGAL_NODE_NAME_CHARS     = "/:[]*|\t\r\n\f";
+
   /** Gives an imported file the type of the name it is imported under. */
   private static final MimeTypeResolver             IMPORT_MIME_TYPE_RESOLVER   = new MimeTypeResolver();
 
@@ -2335,6 +2345,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                                             modifiedDate,
                                             authorIdentity);
         String documentId = ((NodeImpl) importedNode).getIdentifier();
+        if (!targetFolderId.equals(folderId)) {
+          LOG.info("The document {} is imported into the folder {}, the target of the shortcut {}", documentId, targetFolderId, folderId);
+        }
         try {
           VersionHistoryUtils.createVersion(importedNode);
         } catch (Exception e) {
@@ -2363,27 +2376,43 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   /**
    * @param name the name a document is imported under
    * @return true for a valid document title of at most 255 characters, whose
-   *         node name is not empty and neither starts nor ends with a space
+   *         node name is a valid name of at most 510 characters
    * @throws UnsupportedEncodingException never, UTF-8 being always supported
    */
   private boolean isValidImportName(String name) throws UnsupportedEncodingException {
     if (name == null || name.length() > MAX_IMPORT_NAME_SIZE || !isValidDocumentTitle(name)) {
       return false;
     }
-    // A + decodes to a space in the node name
-    String nodeName = cleanedNodeName(name, NodeTypeConstants.NT_FILE);
-    return !nodeName.isEmpty() && !nodeName.startsWith(" ") && !nodeName.endsWith(" ");
+    return isValidImportNodeName(cleanedNodeName(name, NodeTypeConstants.NT_FILE));
+  }
+
+  /**
+   * The node name is computed after the title is checked: its transliteration
+   * turns full-width signs into their plain form, which the decoding of the
+   * node name gives back unescaped, and a + decodes to a space.
+   *
+   * @param nodeName the node name computed from a title
+   * @return true for a name that is not empty, neither starts nor ends with a
+   *         space, is neither . nor .., holds no character a JCR name can't
+   *         hold, and fits the item table
+   */
+  private static boolean isValidImportNodeName(String nodeName) {
+    if (nodeName.isEmpty() || nodeName.length() > MAX_IMPORT_NODE_NAME_SIZE || nodeName.startsWith(" ") || nodeName.endsWith(" ")
+        || ".".equals(nodeName) || "..".equals(nodeName)) {
+      return false;
+    }
+    return nodeName.chars().noneMatch(c -> ILLEGAL_NODE_NAME_CHARS.indexOf(c) >= 0);
   }
 
   /**
    * Reads the folder of an import in a system session, which this read alone
    * uses: a shortcut is followed to its target, and a folder or a target in
-   * the trash is answered as a missing one.
+   * the trash, or the trash's own folder, is answered as a missing one.
    *
    * @param folderId the folder's id, or a shortcut's
    * @return the folder's id
    * @throws ObjectNotFoundException when the folder, or the shortcut's target,
-   *           is missing or in the trash
+   *           is missing, in the trash or the trash's own folder
    * @throws IllegalArgumentException when the node is not a folder
    */
   private String readImportFolder(String folderId) throws ObjectNotFoundException {
@@ -2396,7 +2425,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       if (folder != null && folder.isNodeType(EXO_SYMLINK)) {
         folder = getNodeOutsideTrash(systemSession, folder.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString());
       }
-      if (folder == null) {
+      if (folder == null || isTrashHome(folder)) {
         throw new ObjectNotFoundException(DocumentImportError.FOLDER_NOT_FOUND);
       }
       if (!JCRDocumentsUtil.isFolder(folder)) {
@@ -2411,10 +2440,24 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   }
 
   /**
+   * @param folder a folder
+   * @return true for the trash's own folder, which
+   *         {@link TrashStorage#isInTrash(Node)} doesn't count as in the trash
+   * @throws RepositoryException when a node can't be read
+   */
+  private boolean isTrashHome(Node folder) throws RepositoryException {
+    Node trashHome = trashStorage.getTrashHomeNode();
+    return trashHome != null && trashHome.getPath().equals(folder.getPath())
+        && trashHome.getSession().getWorkspace().getName().equals(folder.getSession().getWorkspace().getName());
+  }
+
+  /**
    * Looks for the item of a folder an import would clash with, in a system
    * session, since the results of a query are the items its session may read:
    * a direct child whose title is the name, whatever its case, or whose node
-   * name is the computed one.
+   * name is the computed one. The case is ignored as the repository lowers a
+   * title, character by character: a title that holds {@code µ}, {@code ÿ},
+   * {@code İ} or a final {@code Σ} is found when it is the name exactly.
    *
    * @param folderPath the folder's path
    * @param name the name sent
@@ -2429,7 +2472,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       Session systemSession = systemSessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(),
                                                                repository);
       String statement = "/jcr:root" + encodeXPathPath(folderPath) + "/element(*, nt:base)[fn:lower-case(@exo:title) = '"
-          + name.toLowerCase(Locale.ROOT).replace("'", "''") + "']";
+          + name.toLowerCase(Locale.ROOT).replace("'", "''") + "' or @exo:title = '" + name.replace("'", "''") + "']";
       NodeIterator titled = systemSession.getWorkspace().getQueryManager().createQuery(statement, Query.XPATH).execute().getNodes();
       if (titled.hasNext()) {
         return ((NodeImpl) titled.nextNode()).getIdentifier();
@@ -2517,6 +2560,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     if (importedNode.getIndex() != 1) {
       // An nt:unstructured folder takes it, under an index
       throw importConflictAfterRefusal(session, folder.getPath(), name, nodeName, authorIdentity);
+    }
+    if (!importedNode.getParent().getPath().equals(folder.getPath())) {
+      // A node name that is a relative path adds the node elsewhere
+      throw new IllegalArgumentException(DocumentImportError.NAME_INVALID);
     }
     if (folder.isNodeType(NodeTypeConstants.EXO_HIDDENABLE)) {
       importedNode.addMixin(NodeTypeConstants.EXO_HIDDENABLE);

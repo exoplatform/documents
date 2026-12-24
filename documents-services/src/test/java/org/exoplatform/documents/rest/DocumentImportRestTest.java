@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
@@ -103,6 +104,16 @@ class DocumentImportRestTest {
     assertEquals(DocumentImportError.UPLOAD_ID_MANDATORY, response.getContentAsString());
     assertNotCached(response);
     verify(service).importDocument(new DocumentImport(), "root");
+  }
+
+  @Test
+  void aFieldTheImportDoesntKnowIsRefusedWithItsCodeBeforeTheService() throws Exception {
+    MockHttpServletResponse response = call("{\"uploadId\":\"u1\",\"folderId\":\"f1\",\"name\":\"Report.pdf\",\"auhtor\":\"mary\"}");
+
+    assertEquals(400, response.getStatus());
+    assertEquals(DocumentImportError.FIELD_UNKNOWN, response.getContentAsString());
+    assertNotCached(response);
+    verifyNoInteractions(service);
   }
 
   @Test

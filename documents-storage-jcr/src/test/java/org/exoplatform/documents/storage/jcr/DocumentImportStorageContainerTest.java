@@ -161,6 +161,7 @@ class DocumentImportStorageContainerTest {
     TrashStorage trashStorage = Mockito.mock(TrashStorage.class);
     Mockito.when(trashStorage.isInTrash(ArgumentMatchers.any(Node.class)))
            .thenAnswer(invocation -> ((Node) invocation.getArgument(0)).getPath().startsWith(TRASH_HOME + "/"));
+    Mockito.when(trashStorage.getTrashHomeNode()).thenAnswer(invocation -> systemSession.getItem(TRASH_HOME));
     storage = Mockito.spy(new JCRDocumentFileStorage(null,
                                                      repositoryService,
                                                      null,
@@ -476,6 +477,109 @@ class DocumentImportStorageContainerTest {
     }
   }
 
+  @Test
+  void aNameWhoseNodeNameDecodesToASignAJcrNameCantHoldOrOutgrowsTheItemTableIsRefused() throws Exception {
+    String fitting = "ab" + "%".repeat(168) + ".pdf";
+    String tooLong = "abc" + "%".repeat(168) + ".pdf";
+    String longChinese = "报".repeat(140) + ".pdf";
+    assertEquals(510, cleanedNodeName(fitting).length());
+    assertEquals(511, cleanedNodeName(tooLong).length());
+    assertTrue(cleanedNodeName(longChinese).length() > 510);
+    storage.checkImportName(fitting);
+    for (String name : List.of("2024／01 report.pdf",
+                               "．．／report.pdf",
+                               "．．／public／report.pdf",
+                               "报告：2020.pdf",
+                               "报告［1］.pdf",
+                               "a｜b.pdf",
+                               "a＊b.pdf",
+                               "．",
+                               "．．",
+                               "a\fb.pdf",
+                               tooLong,
+                               longChinese)) {
+      assertCode(DocumentImportError.NAME_INVALID,
+                 assertThrows(IllegalArgumentException.class, () -> storage.checkImportName(name), name));
+    }
+
+    Node folder = folder("Long names", AUTHOR);
+    Node document = node(storage.importDocument(id(folder), fitting, file, CREATED, MODIFIED, AUTHOR, AUTHOR));
+    assertEquals(cleanedNodeName(fitting), document.getName());
+    assertEquals(folder.getPath(), document.getParent().getPath());
+  }
+
+  @Test
+  void aNodeNameThatIsARelativePathIsRefusedAndNothingIsCreatedOutsideTheFolder() throws Exception {
+    Node parent = folder("Parent", AUTHOR);
+    Node folder = parent.addNode("requested", "nt:folder");
+    setPermissions(folder, permissions(AUTHOR));
+    Node year = folder.addNode("2024", "nt:folder");
+    setPermissions(year, permissions(AUTHOR));
+    systemSession.save();
+
+    for (String name : List.of("2024／01 report.pdf", "．．／report.pdf")) {
+      assertTrue(cleanedNodeName(name).contains("/"), name);
+      assertCode(DocumentImportError.NAME_INVALID,
+                 assertThrows(IllegalArgumentException.class,
+                              () -> storage.importDocument(id(folder), name, file, CREATED, MODIFIED, AUTHOR, AUTHOR),
+                              name));
+    }
+
+    systemSession.refresh(false);
+    assertEquals(List.of(folder.getPath()), childPaths(parent));
+    assertEquals(List.of(year.getPath()), childPaths(folder));
+    assertEquals(List.of(), childPaths(year));
+    assertSame(CALLER, ConversationState.getCurrent().getIdentity());
+  }
+
+  @Test
+  void theTrashsOwnFolderIsAMissingFolderEvenForAnAdministratorAuthor() throws Exception {
+    Node trash = (Node) systemSession.getItem(TRASH_HOME);
+    Node shortcut = shortcut(trash);
+
+    for (String folderId : List.of(id(trash), id(shortcut))) {
+      assertCode(DocumentImportError.FOLDER_NOT_FOUND,
+                 assertThrows(ObjectNotFoundException.class,
+                              () -> storage.importDocument(folderId, "binned.pdf", file, CREATED, MODIFIED, CALLER, CALLER)));
+    }
+
+    systemSession.refresh(false);
+    assertFalse(((Node) systemSession.getItem(TRASH_HOME)).hasNode(cleanedNodeName("binned.pdf")));
+  }
+
+  @Test
+  void anIdenticalTitleIsAConflictForTheLettersTheRepositoryLowersApart() throws Exception {
+    Node folder = folder("Exact titles", AUTHOR);
+    Map<String, String> existing = new HashMap<>();
+    int index = 0;
+    for (String title : List.of("10 µF.pdf", "10 Ÿ.pdf", "İstanbul.pdf", "ΟΔΟΣ 1.pdf", "Report 1.pdf")) {
+      existing.put(title, addTitledFile(folder, "titled-" + index++, title));
+    }
+
+    for (Map.Entry<String, String> entry : existing.entrySet()) {
+      DocumentImportConflictException conflict =
+                                               assertThrows(DocumentImportConflictException.class,
+                                                            () -> storage.importDocument(id(folder),
+                                                                                         entry.getKey(),
+                                                                                         file,
+                                                                                         CREATED,
+                                                                                         MODIFIED,
+                                                                                         AUTHOR,
+                                                                                         AUTHOR),
+                                                            entry.getKey());
+      assertEquals(entry.getValue(), conflict.getExistingId(), entry.getKey());
+    }
+    DocumentImportConflictException conflict = assertThrows(DocumentImportConflictException.class,
+                                                            () -> storage.importDocument(id(folder),
+                                                                                         "REPORT 1.PDF",
+                                                                                         file,
+                                                                                         CREATED,
+                                                                                         MODIFIED,
+                                                                                         AUTHOR,
+                                                                                         AUTHOR));
+    assertEquals(existing.get("Report 1.pdf"), conflict.getExistingId());
+  }
+
   private String concurrentImportAfterCheck(Node folder) throws Exception {
     AtomicBoolean done = new AtomicBoolean();
     String[] concurrent = new String[1];
@@ -507,6 +611,27 @@ class DocumentImportStorageContainerTest {
     }
     assertEquals(List.of(concurrent), children);
     assertSame(CALLER, ConversationState.getCurrent().getIdentity());
+  }
+
+  /** A file of that title under a node name of its own, as WebDAV can add one. */
+  private static String addTitledFile(Node folder, String nodeName, String title) throws Exception {
+    Node titled = folder.addNode(nodeName, "nt:file");
+    titled.addMixin("exo:rss-enable");
+    titled.setProperty("exo:title", title);
+    Node content = titled.addNode("jcr:content", "nt:resource");
+    content.setProperty("jcr:data", "titled");
+    content.setProperty("jcr:mimeType", "application/pdf");
+    content.setProperty("jcr:lastModified", Calendar.getInstance());
+    systemSession.save();
+    return ((NodeImpl) titled).getIdentifier();
+  }
+
+  private static List<String> childPaths(Node node) throws Exception {
+    List<String> paths = new java.util.ArrayList<>();
+    for (javax.jcr.NodeIterator nodes = ((Node) systemSession.getItem(node.getPath())).getNodes(); nodes.hasNext();) {
+      paths.add(nodes.nextNode().getPath());
+    }
+    return paths;
   }
 
   /** Another import of the same node name, saved in a session of its own. */

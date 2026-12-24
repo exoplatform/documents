@@ -16,7 +16,12 @@
  */
 package org.exoplatform.documents.rest.model;
 
-import lombok.AllArgsConstructor;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
@@ -26,7 +31,6 @@ import lombok.NoArgsConstructor;
  */
 @Data
 @NoArgsConstructor
-@AllArgsConstructor
 public class DocumentImportEntity {
 
   /** Id of the upload holding the file, uploaded by the caller. */
@@ -49,5 +53,37 @@ public class DocumentImportEntity {
 
   /** ISO 8601 modification date with its time zone; now when absent. */
   private String modifiedDate;
+
+  /** The names of the fields of the body that are none of the above. */
+  @JsonIgnore
+  private final Set<String> unknownFields = new LinkedHashSet<>();
+
+  public DocumentImportEntity(String uploadId, // NOSONAR the fields of the body
+                              String folderId,
+                              String name,
+                              String author,
+                              String createdDate,
+                              String lastModifier,
+                              String modifiedDate) {
+    this.uploadId = uploadId;
+    this.folderId = folderId;
+    this.name = name;
+    this.author = author;
+    this.createdDate = createdDate;
+    this.lastModifier = lastModifier;
+    this.modifiedDate = modifiedDate;
+  }
+
+  /**
+   * Keeps the name of a field the body holds and the import doesn't know, so
+   * that a misspelled field is refused rather than ignored.
+   *
+   * @param field the field's name
+   * @param value its value, unused
+   */
+  @JsonAnySetter
+  public void addUnknownField(String field, Object value) {
+    unknownFields.add(field);
+  }
 
 }
