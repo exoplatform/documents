@@ -208,7 +208,9 @@ export default {
           .catch(e => {
             this.attachmentListUpdated = false;
             console.error(e);
-            this.$root.$emit('alert-message', this.$t('attachments.link.failed'), 'error');
+            // a list its space's settings refuse is not stored at all: its label says why, the list left as it is
+            const refused = e?.message === 'documents.space.keptInside.attach';
+            this.$root.$emit('alert-message', refused ? this.$t(e.message) : this.$t('attachments.link.failed'), 'error');
           });
       }
     },

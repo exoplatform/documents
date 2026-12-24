@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -615,6 +616,41 @@ public interface DocumentFileStorage {
    *           fails closed
    */
   Space getDocumentSpace(String documentId);
+
+  /**
+   * Decides the space keeping its documents inside that holds each named node
+   * the acting user reads, as the ecms DocumentSpaceGuard#getKeptInsideSpace
+   * decides it, through a system session: a shortcut by its target, a version
+   * by its document, a trashed node by its restore path. A reference the user
+   * cannot read is answered as one that does not exist, so the answer tells
+   * the user nothing of it: a version, which every session reads, is read when
+   * the file it versions is, and a history's root version, which versions no
+   * content, has none. A node whose stored data no longer matches its node
+   * types, which the engine fails to build before its read check, fails the
+   * call, as a repository failure does. A shortcut the user reads is decided
+   * on its target, whether they read the target or not. A path the user's
+   * session does not find as written is resolved as ecms resolves the paths
+   * an activity names when it shows or files their documents (through a
+   * folder shortcut, with escaped characters), and the node found is
+   * decided once the user reads it. A space's settings are read once per
+   * call.
+   *
+   * @param documentIds identifiers of documents, versions or folders
+   * @param paths paths, in the default workspace, of documents or folders
+   * @param aclIdentity the user acting in the thread, whose session reads the
+   *          nodes: that session acts as the thread's user, whatever identity
+   *          is given; null when no user acts, the nodes then read through the
+   *          system session
+   * @return one entry per named node, read, that a space keeping its documents
+   *         inside holds; a node that does not exist, that the user cannot
+   *         read, or that no such space holds, has none
+   * @throws IllegalStateException when the repository or the space store fails
+   *           to read a node or its space, or a path cannot be parsed: the
+   *           caller fails closed
+   */
+  List<KeptInsideDocument> getKeptInsideDocuments(Collection<String> documentIds,
+                                                  Collection<String> paths,
+                                                  Identity aclIdentity);
 
   /**
    * Decides a user's read of a document's content on the committed settings of

@@ -42,7 +42,6 @@ import org.springframework.stereotype.Component;
 import org.exoplatform.documents.model.ExposedDocument;
 import org.exoplatform.documents.storage.SpaceDocumentsExposureStorage;
 import org.exoplatform.documents.storage.TrashStorage;
-import org.exoplatform.documents.util.SpaceAccessClassifier;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.cms.documents.TrashService;
@@ -57,6 +56,8 @@ import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.social.core.space.model.Space;
+
+import io.meeds.social.space.security.util.SpaceAccessClassifier;
 
 /**
  * Reads what a space's documents expose outside the space through a system

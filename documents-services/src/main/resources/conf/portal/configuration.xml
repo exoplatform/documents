@@ -41,4 +41,24 @@
             </init-params>
         </component-plugin>
     </external-component-plugins>
+    <!-- The spaces a note's or an activity's attachment lies in, decided under
+         "Keep documents inside the space" (eXip 7.3.0.51, row #13) -->
+    <external-component-plugins>
+        <target-component>org.exoplatform.services.attachments.service.AttachmentService</target-component>
+        <component-plugin>
+            <name>NotePageVersionAttachmentEntityTypePlugin</name>
+            <set-method>addAttachmentEntityTypePlugin</set-method>
+            <type>org.exoplatform.documents.plugin.attachment.NotePageVersionAttachmentEntityTypePlugin</type>
+        </component-plugin>
+        <component-plugin>
+            <name>NoteDraftAttachmentEntityTypePlugin</name>
+            <set-method>addAttachmentEntityTypePlugin</set-method>
+            <type>org.exoplatform.documents.plugin.attachment.NoteDraftAttachmentEntityTypePlugin</type>
+        </component-plugin>
+        <component-plugin>
+            <name>ActivityAttachmentEntityTypePlugin</name>
+            <set-method>addAttachmentEntityTypePlugin</set-method>
+            <type>org.exoplatform.documents.plugin.attachment.ActivityAttachmentEntityTypePlugin</type>
+        </component-plugin>
+    </external-component-plugins>
 </configuration>

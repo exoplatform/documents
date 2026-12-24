@@ -224,7 +224,12 @@ export function linkUploadedAttachmentToEntity(entityId, entityType, attachmentI
     credentials: 'include',
     method: 'POST'
   }).then((resp) => {
-    if (!resp || !resp.ok) {
+    if (resp?.status === 403) {
+      // the body names the refusal: the caller shows the label of a rule's code
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
+    } else if (!resp || !resp.ok) {
       throw new Error('Error linking attachments to the entity');
     } else {
       return resp.json();
@@ -254,7 +259,12 @@ export function updateLinkedAttachmentsToEntity(entityId, entityType, attachment
     },
     body: new URLSearchParams(formData).toString(),
   }).then((resp) => {
-    if (!resp || !resp.ok) {
+    if (resp?.status === 403) {
+      // the body names the refusal: the caller shows the label of a rule's code
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
+    } else if (!resp || !resp.ok) {
       throw new Error('Error updating entity\'s linked attachments list');
     }
   });

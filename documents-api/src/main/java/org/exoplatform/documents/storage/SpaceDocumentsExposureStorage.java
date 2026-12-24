@@ -55,7 +55,7 @@ public interface SpaceDocumentsExposureStorage {
    * restore, or such an entry they inherited, which they take as their own
    * list when restored to the root of their drive. A folder's children that inherit its access list are
    * not listed; shortcuts are not listed. An entry's place is decided by
-   * {@link org.exoplatform.documents.util.SpaceAccessClassifier}, with the
+   * {@link io.meeds.social.space.security.util.SpaceAccessClassifier}, with the
    * identities of the access list of the space's drive root.
    *
    * @param space a space

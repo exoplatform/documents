@@ -72,6 +72,10 @@ export default {
     this.$root.$on('add-new-uploaded-file', file => {
       this.attachments.push(file);
     });
+    this.$root.$on('remove-refused-uploaded-file', file => {
+      const fileIndex = this.attachments.indexOf(file);
+      this.attachments.splice(fileIndex, fileIndex >= 0 ? 1 : 0);
+    });
     this.$root.$on('attachments-changed-from-drives', (selectedFromDrives, removedFilesFromDrive) => {
       this.updateAttachmentsFromDrives(selectedFromDrives, removedFilesFromDrive);
     });
