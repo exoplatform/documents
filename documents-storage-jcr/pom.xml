@@ -121,6 +121,7 @@
                 <exclude>**/WebdavLockOwnerTest.java</exclude>
                 <exclude>**/ActionThreadSessionTest.java</exclude>
                 <exclude>**/PercentFolderNameUpgradePluginTest.java</exclude>
+                <exclude>**/DocumentImportStorageContainerTest.java</exclude>
               </excludes>
             </configuration>
           </execution>
@@ -146,6 +147,7 @@
                 <include>**/WebdavLockOwnerTest.java</include>
                 <include>**/ActionThreadSessionTest.java</include>
                 <include>**/PercentFolderNameUpgradePluginTest.java</include>
+                <include>**/DocumentImportStorageContainerTest.java</include>
               </includes>
             </configuration>
           </execution>
