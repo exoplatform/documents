@@ -20,6 +20,9 @@ import java.io.IOException;
 
 import javax.portlet.*;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import org.exoplatform.commons.api.portlet.GenericDispatchedViewPortlet;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.portal.config.UserACL;
@@ -31,6 +34,12 @@ import org.exoplatform.social.core.space.model.Space;
 import io.meeds.social.space.plugin.SpaceAclPlugin;
 
 public class DocumentPortlet extends GenericDispatchedViewPortlet {
+
+  // the value portlet.xml ships for the settings of the block
+  private static final String DEFAULT_SETTINGS = """
+      {"enabledViewList":[],"defaultView":"timeline","expendedTreeView":true,
+      "allowFilteringPerCategory":true,"categoryDepth":4,"categoryIds":[]}
+      """;
 
   private UserACL         userAcl;
 
@@ -53,6 +62,22 @@ public class DocumentPortlet extends GenericDispatchedViewPortlet {
     preferences.setValue("settings", settings);
     preferences.store();
     response.setPortletMode(PortletMode.VIEW);
+  }
+
+  /**
+   * @param settings the stored settings of the block, a JSON object, or null
+   * @return the script object literal of these settings, every '&lt;' written as
+   *         its unicode escape; the literal of the shipped settings when the
+   *         stored text can't be read
+   */
+  public static String toScriptSettings(String settings) {
+    JSONObject object;
+    try {
+      object = new JSONObject(settings == null ? DEFAULT_SETTINGS : settings);
+    } catch (JSONException e) {
+      object = new JSONObject(DEFAULT_SETTINGS);
+    }
+    return object.toString().replace("<", "\\u003c");
   }
 
   private Identity getCurrentIdentity() {
