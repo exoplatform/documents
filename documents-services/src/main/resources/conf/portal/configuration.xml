@@ -41,4 +41,17 @@
             </init-params>
         </component-plugin>
     </external-component-plugins>
+    <external-component-plugins>
+        <target-component>org.exoplatform.services.attachments.service.AttachmentService</target-component>
+        <component-plugin>
+            <name>WikiDraftPageAttachmentACLPlugin</name>
+            <set-method>addACLPlugin</set-method>
+            <type>org.exoplatform.documents.plugin.WikiDraftPageAttachmentACLPlugin</type>
+        </component-plugin>
+        <component-plugin>
+            <name>WikiPageVersionAttachmentACLPlugin</name>
+            <set-method>addACLPlugin</set-method>
+            <type>org.exoplatform.documents.plugin.WikiPageVersionAttachmentACLPlugin</type>
+        </component-plugin>
+    </external-component-plugins>
 </configuration>
