@@ -340,7 +340,7 @@ export default {
     },
     close() {
       if (this.uploading || this.status==='done_successfully' || this.status==='done_with_errors' || this.status==='failed' || this.status==='cannot_unzip_file'){
-        this.value = [];
+        this.$root.$emit('delete-uploaded-file');
         this.selected = 'ignore';
         this.stepper = 1;
         this.importing=false;

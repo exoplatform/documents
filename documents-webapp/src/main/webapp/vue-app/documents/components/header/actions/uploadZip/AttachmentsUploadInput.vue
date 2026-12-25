@@ -139,12 +139,15 @@ export default {
 
       const fileExists = this.attachments.some(f => f.name === file.name);
       if (fileExists) {
-        this.sameFileErrorMessage = this.sameFileErrorMessage.replace('{0}', file.name);
         this.sameFileError = true;
         return;
       }
       this.$root.$emit('add-new-uploaded-file', file);
       this.attachments.push(file);
+      // this component is destroyed while a file is listed, and the drawer empties its whole list on a removal:
+      // the event is what tells an upload that its file is gone
+      file.onRemoval = () => file.aborted = true;
+      this.$root.$once('delete-uploaded-file', file.onRemoval);
       if (this.uploadingCount < this.maxUploadInProgressCount) {
         this.sendFileToServer(file);
       } else {
@@ -154,14 +157,16 @@ export default {
     sendFileToServer(file) {
       if (!file.aborted) {
         this.uploadingCount++;
+        file.uploadPending = true;
         this.$uploadService.upload(file.originalFileObject, file.uploadId, file.signal)
-          .catch(() => {
-            this.removeAttachedFile(file);
-            this.$root.$emit('show-alert', {
-              message: this.uploadErrorMassage,
-              type: 'error',
-            });
-          });
+          .then(uploadId => {
+            if (!uploadId) {
+              throw new Error('Upload request failed');
+            }
+            file.uploadAnswered = true;
+          })
+          .catch(() => this.handleUploadFailure(file))
+          .finally(() => file.uploadPending = false);
         this.controlUpload(file);
       } else {
         this.processNextQueuedUpload();
@@ -173,32 +178,43 @@ export default {
         this.processNextQueuedUpload();
       } else {
         window.setTimeout(() => {
-          if (!file.countFirstProgressError) {
-            file.countFirstProgressError=0;
+          if (file.uploadFailed) {
+            return;
+          } else if (file.aborted) {
+            this.controlUpload(file);
+            return;
           }
+          const sentWhileUploadPending = file.uploadPending;
+          const sentAfterUploadAnswered = file.uploadAnswered;
           this.$uploadService.getUploadProgress(file.uploadId)
             .then(percent => {
-              delete file.countFirstProgressError;
-              file.uploadProgress = Number(percent);
+              if (file.uploadFailed) {
+                return;
+              } else if (file.aborted) {
+                this.controlUpload(file);
+                return;
+              }
+              // Only a poll sent after the upload request answered completes the file:
+              // the server may still refuse a file whose body it has received
+              file.uploadProgress = sentAfterUploadAnswered ? Number(percent) : Math.min(Number(percent), 99);
               if (!file.uploadProgress || file.uploadProgress < 100) {
                 this.controlUpload(file);
               } else {
+                this.$root.$off('delete-uploaded-file', file.onRemoval);
                 this.uploadingCount--;
                 this.processNextQueuedUpload();
               }
             })
-            .catch((err) => {
-              if (err.message==='Uploaded resource not found' && file.countFirstProgressError != null && file.countFirstProgressError < 5) {
-                //if the upload request take more than 200ms to initialize, then the progress request arrives too early.
-                //In this case, redo the progress, until 5 errors to be sure
-                file.countFirstProgressError++;
+            .catch(error => {
+              if (file.uploadFailed) {
+                return;
+              } else if (file.aborted) {
+                this.controlUpload(file);
+              } else if (sentWhileUploadPending && error?.message !== 'Upload error') {
+                // the server knows an upload only once its request reaches it
                 this.controlUpload(file);
               } else {
-                this.removeAttachedFile(file);
-                this.$root.$emit('show-alert', {
-                  message: this.uploadErrorMassage,
-                  type: 'error',
-                });
+                this.handleUploadFailure(file);
               }
             });
         }, 200);
@@ -209,8 +225,21 @@ export default {
         this.sendFileToServer(this.uploadingFilesQueue.shift());
       }
     },
-    removeAttachedFile: function() {
-      this.$root.$emit('delete-uploaded-file', this.attachment);
+    handleUploadFailure(file) {
+      if (file.uploadFailed || file.aborted) {
+        return;
+      }
+      file.uploadFailed = true;
+      this.removeAttachedFile(file);
+      this.$root.$emit('show-alert', {
+        message: this.uploadErrorMassage,
+        type: 'error',
+      });
+      this.uploadingCount--;
+      this.processNextQueuedUpload();
+    },
+    removeAttachedFile: function(file) {
+      this.$root.$emit('delete-uploaded-file', file);
     },
   }
 };
