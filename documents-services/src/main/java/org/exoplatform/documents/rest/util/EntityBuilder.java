@@ -19,6 +19,7 @@ package org.exoplatform.documents.rest.util;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -77,11 +78,12 @@ public class EntityBuilder {
                                     .toList();
     Set<String> linkedNodeIds = nodeIds.isEmpty() ? Collections.emptySet()
                                                   : publicDocumentAccessService.getDocumentIdsWithPublicAccess(nodeIds);
+    Map<String, List<MetadataItem>> metadataItems = getMetadataItemsOfPage(metadataService, documents, expand);
     return documents.stream()
                     .map(document -> toNodeEntity(documentFileService,
                                                   identityManager,
                                                   spaceService,
-                                                  metadataService,
+                                                  id -> metadataItems.getOrDefault(id, Collections.emptyList()),
                                                   linkedNodeIds::contains,
                                                   document,
                                                   expand,
@@ -123,30 +125,44 @@ public class EntityBuilder {
     return toNodeEntity(documentFileService,
                         identityManager,
                         spaceService,
-                        metadataService,
+                        id -> metadataService.getMetadataItemsByObject(new MetadataObject(FILE_METADATA_OBJECT_TYPE, id)),
                         publicDocumentAccessService::hasDocumentPublicAccess,
                         document,
                         expand,
                         authenticatedUserId);
   }
 
+  private static Map<String, List<MetadataItem>> getMetadataItemsOfPage(MetadataService metadataService,
+                                                                       List<? extends AbstractNode> documents,
+                                                                       String expand) {
+    if (!toExpandProperties(expand).contains("metadatas")) {
+      return Collections.emptyMap();
+    }
+    List<String> nodeIds = documents.stream().map(AbstractNode::getId).filter(Objects::nonNull).toList();
+    return nodeIds.isEmpty() ? Collections.emptyMap()
+                             : metadataService.getMetadataItemsByObjects(FILE_METADATA_OBJECT_TYPE, nodeIds);
+  }
+
+  private static List<String> toExpandProperties(String expand) {
+    return StringUtils.isBlank(expand) ? Collections.emptyList()
+                                       : Arrays.asList(StringUtils.split(expand.replaceAll(" ", ""), ","));
+  }
+
   private static AbstractNodeEntity toNodeEntity(DocumentFileService documentFileService,
                                                  IdentityManager identityManager,
                                                  SpaceService spaceService,
-                                                 MetadataService metadataService,
+                                                 Function<String, List<MetadataItem>> metadataItemsOf,
                                                  Predicate<String> hasPublicAccess,
                                                  AbstractNode document,
                                                  String expand,
                                                  long authenticatedUserId) {
-    List<String> expandProperties =
-                                  StringUtils.isBlank(expand) ? Collections.emptyList()
-                                                              : Arrays.asList(StringUtils.split(expand.replaceAll(" ", ""), ","));
+    List<String> expandProperties = toExpandProperties(expand);
 
     if (document instanceof FileNode) {
       return toFileEntity(documentFileService,
                           identityManager,
                           spaceService,
-                          metadataService,
+                          metadataItemsOf,
                           hasPublicAccess,
                           (FileNode) document,
                           expandProperties,
@@ -155,7 +171,7 @@ public class EntityBuilder {
       return toFolderEntity(documentFileService,
                             identityManager,
                             spaceService,
-                            metadataService,
+                            metadataItemsOf,
                             hasPublicAccess,
                             (FolderNode) document,
                             expandProperties,
@@ -167,7 +183,7 @@ public class EntityBuilder {
   public static FileNodeEntity toFileEntity(DocumentFileService documentFileService,
                                             IdentityManager identityManager,
                                             SpaceService spaceService,
-                                            MetadataService metadataService,
+                                            Function<String, List<MetadataItem>> metadataItemsOf,
                                             Predicate<String> hasPublicAccess,
                                             FileNode file,
                                             List<String> expandProperties,
@@ -176,7 +192,7 @@ public class EntityBuilder {
     toNode(documentFileService,
            identityManager,
            spaceService,
-           metadataService,
+           metadataItemsOf,
            hasPublicAccess,
            file,
            fileEntity,
@@ -223,7 +239,7 @@ public class EntityBuilder {
   public static FolderNodeEntity toFolderEntity(DocumentFileService documentFileService,
                                                 IdentityManager identityManager,
                                                 SpaceService spaceService,
-                                                MetadataService metadataService,
+                                                Function<String, List<MetadataItem>> metadataItemsOf,
                                                 Predicate<String> hasPublicAccess,
                                                 FolderNode folder,
                                                 List<String> expandProperties,
@@ -232,7 +248,7 @@ public class EntityBuilder {
     toNode(documentFileService,
            identityManager,
            spaceService,
-           metadataService,
+           metadataItemsOf,
            hasPublicAccess,
            folder,
            folderEntity,
@@ -283,7 +299,7 @@ public class EntityBuilder {
   private static void toNode(DocumentFileService documentFileService,
                              IdentityManager identityManager,
                              SpaceService spaceService,
-                             MetadataService metadataService,
+                             Function<String, List<MetadataItem>> metadataItemsOf,
                              Predicate<String> hasPublicAccess,
                              AbstractNode node,
                              AbstractNodeEntity nodeEntity,
@@ -336,8 +352,7 @@ public class EntityBuilder {
         // so limit = 1
       }
       if (expandProperties.contains("metadatas")) {
-        List<MetadataItem> metadataItems = metadataService.getMetadataItemsByObject(new MetadataObject(FILE_METADATA_OBJECT_TYPE,
-                                                                                                       node.getId()));
+        List<MetadataItem> metadataItems = metadataItemsOf.apply(node.getId());
         Map<String, List<MetadataItem>> metadatas = new HashMap<>();
         metadataItems.forEach(metadataItem -> {
           String type = metadataItem.getMetadata().getType().getName();
