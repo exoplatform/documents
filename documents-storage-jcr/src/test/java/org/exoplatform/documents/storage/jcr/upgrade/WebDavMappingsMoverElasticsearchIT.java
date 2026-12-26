@@ -18,6 +18,11 @@ package org.exoplatform.documents.storage.jcr.upgrade;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -43,13 +48,16 @@ import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
+import org.springframework.data.elasticsearch.core.IndexOperations;
 import org.springframework.data.elasticsearch.repository.config.EnableElasticsearchRepositories;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import io.meeds.spring.kernel.KernelElasticsearchConfiguration;
 
 import org.exoplatform.documents.storage.jcr.search.AbstractElasticsearchIT;
 import org.exoplatform.documents.storage.jcr.webdav.dao.WebDavPathMappingDao;
 import org.exoplatform.documents.storage.jcr.webdav.entity.WebDavPathMappingEntity;
+import org.exoplatform.documents.storage.jcr.webdav.index.WebDavIndexInitializer;
 import org.exoplatform.documents.storage.jcr.webdav.storage.WebDavPathMappingStorage;
 
 /**
@@ -59,6 +67,9 @@ import org.exoplatform.documents.storage.jcr.webdav.storage.WebDavPathMappingSto
  * stores and matches the {@code jcrPath} and {@code parentJcrPath} keywords,
  * for paths that hold {@code %25}, {@code % (1)} and {@code %}, is the
  * engine's answer, which the in-memory stand-in of the unit tests cannot give.
+ * So are the mapping of the index {@link WebDavIndexInitializer} creates before
+ * the first write, the refusal of a second creation, which it takes as done, and
+ * the delete query it empties an index with.
  * The client is the platform's own ({@link KernelElasticsearchConfiguration}).
  * <p>
  * Opt-in: the default build runs no {@code *IT} class, so the unit suite never
@@ -224,6 +235,43 @@ class WebDavMappingsMoverElasticsearchIT extends AbstractElasticsearchIT {
     assertEquals(0, new WebDavMappingsMover(storage, oldPath, newPath).move(), "a second run changes nothing");
   }
 
+  @Test
+  void theIndexTheFirstWriteFindsHoldsTheEntitysMapping() {
+    add(privatePath, "%", oldPath, "%");
+
+    Map<String, Object> mapping = context.getBean(ElasticsearchOperations.class)
+                                         .indexOps(WebDavPathMappingEntity.class)
+                                         .getMapping();
+
+    Map<?, ?> properties = (Map<?, ?>) mapping.get("properties");
+    assertEquals("keyword", ((Map<?, ?>) properties.get("jcrPath")).get("type"));
+  }
+
+  @Test
+  void aCreationAnotherServerMadeFirstCountsAsDone() {
+    context.getBean(WebDavIndexInitializer.class).ensureIndex(WebDavPathMappingEntity.class);
+    IndexOperations index = context.getBean(ElasticsearchOperations.class).indexOps(WebDavPathMappingEntity.class);
+    IndexOperations unaware = mock(IndexOperations.class, delegatesTo(index));
+    doReturn(false).when(unaware).exists();
+    ElasticsearchOperations anotherServer = mock(ElasticsearchOperations.class);
+    when(anotherServer.indexOps(WebDavPathMappingEntity.class)).thenReturn(unaware);
+    WebDavIndexInitializer initializer = new WebDavIndexInitializer();
+    ReflectionTestUtils.setField(initializer, "elasticsearchOperations", anotherServer);
+
+    initializer.ensureIndex(WebDavPathMappingEntity.class);
+
+    verify(unaware).createWithMapping();
+  }
+
+  @Test
+  void anEmptiedIndexHoldsNothingAtTheNextSearch() {
+    add(privatePath, "%", oldPath, "%");
+
+    context.getBean(WebDavIndexInitializer.class).emptyIndex(WebDavPathMappingEntity.class);
+
+    assertTrue(storage.findByJcrPath(oldPath).isEmpty());
+  }
+
   private WebDavPathMappingEntity mappingAt(String jcrPath) {
     Optional<WebDavPathMappingEntity> found = storage.findByJcrPath(jcrPath);
     assertTrue(found.isPresent(), "a mapping at " + jcrPath);
@@ -263,7 +311,7 @@ class WebDavMappingsMoverElasticsearchIT extends AbstractElasticsearchIT {
   @EnableElasticsearchRepositories(basePackageClasses = WebDavPathMappingDao.class,
                                    includeFilters = @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE,
                                                                           classes = WebDavPathMappingDao.class))
-  @Import({ KernelElasticsearchConfiguration.class, WebDavPathMappingStorage.class })
+  @Import({ KernelElasticsearchConfiguration.class, WebDavPathMappingStorage.class, WebDavIndexInitializer.class })
   static class ElasticsearchConfiguration {
   }
 

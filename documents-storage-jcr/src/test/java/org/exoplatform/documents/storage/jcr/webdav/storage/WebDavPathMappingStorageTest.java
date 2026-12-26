@@ -18,10 +18,14 @@ package org.exoplatform.documents.storage.jcr.webdav.storage;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
@@ -30,12 +34,15 @@ import java.util.Optional;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.dao.DataAccessResourceFailureException;
 
 import org.exoplatform.documents.storage.jcr.webdav.dao.WebDavPathMappingDao;
 import org.exoplatform.documents.storage.jcr.webdav.entity.WebDavPathMappingEntity;
+import org.exoplatform.documents.storage.jcr.webdav.index.WebDavIndexInitializer;
 
 @RunWith(MockitoJUnitRunner.class)
 public class WebDavPathMappingStorageTest {
@@ -50,6 +57,9 @@ public class WebDavPathMappingStorageTest {
 
   @Mock
   private WebDavPathMappingDao     dao;
+
+  @Mock
+  private WebDavIndexInitializer   indexInitializer;
 
   @InjectMocks
   private WebDavPathMappingStorage storage;
@@ -128,6 +138,36 @@ public class WebDavPathMappingStorageTest {
 
     assertEquals(entity, result);
     verify(dao).save(entity);
+  }
+
+  @Test
+  public void testTheIndexIsEnsuredBeforeTheFirstSave() {
+    storage.save(entity);
+
+    InOrder inOrder = inOrder(indexInitializer, dao);
+    inOrder.verify(indexInitializer).ensureIndex(WebDavPathMappingEntity.class);
+    inOrder.verify(dao).save(entity);
+  }
+
+  @Test
+  public void testNoUseOfTheMappingsReachesTheRepositoryBeforeTheIndexIsEnsured() {
+    doThrow(new DataAccessResourceFailureException("Connection refused")).when(indexInitializer)
+                                                                        .ensureIndex(WebDavPathMappingEntity.class);
+    List<Runnable> uses = List.of(() -> storage.findByJcrPath(JCR_PATH),
+                                  () -> storage.findByNodeIdentifier(NODE_ID),
+                                  () -> storage.findByParentJcrPathAndNormalizedVisibleName(PARENT_JCR_PATH, FILE_NAME),
+                                  () -> storage.findByParentJcrPath(PARENT_JCR_PATH),
+                                  () -> storage.findByParentWebDavPath("/drive"),
+                                  () -> storage.findByWebDavPath("/drive/rapport.docx"),
+                                  () -> storage.findJcrPath(PARENT_JCR_PATH, FILE_NAME),
+                                  () -> storage.save(entity),
+                                  () -> storage.delete(entity),
+                                  () -> storage.deleteById("mapping-id"),
+                                  () -> storage.deleteMapping(JCR_PATH));
+
+    uses.forEach(use -> assertThrows(DataAccessResourceFailureException.class, use::run));
+
+    verifyNoInteractions(dao);
   }
 
   @Test
