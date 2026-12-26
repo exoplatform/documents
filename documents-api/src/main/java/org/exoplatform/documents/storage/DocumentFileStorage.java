@@ -962,11 +962,13 @@ public interface DocumentFileStorage {
   byte[] getDownloadZipBytes(int actionId, String userName) throws IOException;
 
   /**
-   * Cancel any bulk action by action ID
+   * Cancel any bulk action by action ID. Cancelling an action that ended lately
+   * does nothing.
    *
    * @param actionId action id
    * @param userName current user name
-   * @throws ObjectNotFoundException when the user has no action with this identifier
+   * @throws ObjectNotFoundException when the user has no action with this
+   *           identifier, running or ended lately
    */
   void cancelBulkAction(String actionId, String userName) throws ObjectNotFoundException;
 

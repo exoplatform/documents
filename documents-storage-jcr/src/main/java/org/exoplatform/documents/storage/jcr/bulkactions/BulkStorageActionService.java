@@ -20,14 +20,20 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import org.picocontainer.Startable;
 
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 
 import org.exoplatform.commons.utils.CommonsUtils;
@@ -58,6 +64,12 @@ public class BulkStorageActionService implements Startable {
 
   private static final String           ZIP_PREFIX          = "downloadzip";
 
+  /**
+   * How long the archive of a download waits for its page, which fetches it as
+   * soon as it is told the archive is ready.
+   */
+  static final Duration                 DOWNLOAD_ARCHIVE_RETENTION  = Duration.ofHours(1);
+
   /** The actions going on, read and written by the threads of the requests and of the actions. */
   private static final List<ActionData> actionList = new CopyOnWriteArrayList<>();
 
@@ -65,7 +77,18 @@ public class BulkStorageActionService implements Startable {
   Runnable                              afterEarlierEntriesRemoved  = () -> {
                                                                     };
 
+  /**
+   * The user and identifier of the actions that are over, with nothing else of
+   * them, for a cancellation that arrives late.
+   */
+  private final Cache<List<String>, Boolean> overActions = CacheBuilder.newBuilder()
+                                                                       .expireAfterWrite(1, TimeUnit.HOURS)
+                                                                       .maximumSize(10000)
+                                                                       .build();
+
   private ExecutorService               bulkActionThreadPool;
+
+  private ScheduledExecutorService      downloadExpiryExecutor;
 
   private long                          DEFAULT_ZIP_UPLOAD_LIMIT    = 3000;
 
@@ -122,17 +145,17 @@ public class BulkStorageActionService implements Startable {
     // after the removal, outside the lock: the thread of a download sets the path, then checks the list
     toDiscard.forEach(this::discardDownloadArchive);
     checkTotalUplaodsLimit(actionData.getIdentity(), true);
-    bulkActionThreadPool.execute(new ActionThread(documentFileStorage,
-                                                  jcrDeleteFileStorage,
-                                                  this,
-                                                  listenerService,
-                                                  uploadService,
-                                                  actionData,
-                                                  parentFolderId,
-                                                  params,
-                                                  repositoryService,
-                                                  items,
-                                                  authenticatedUserId));
+    execute(new ActionThread(documentFileStorage,
+                             jcrDeleteFileStorage,
+                             this,
+                             listenerService,
+                             uploadService,
+                             actionData,
+                             parentFolderId,
+                             params,
+                             repositoryService,
+                             items,
+                             authenticatedUserId));
   }
 
   /**
@@ -158,23 +181,66 @@ public class BulkStorageActionService implements Startable {
 
   /** Forgets an action that is over. */
   void releaseActionData(ActionData actionData) {
+    // remembered first, so that a cancellation never misses it in between
+    if (actionData.getActionId() != null && actionData.getIdentity() != null) {
+      overActions.put(List.of(actionData.getIdentity().getUserId(), actionData.getActionId()), Boolean.TRUE);
+    }
+    // by instance: ActionData compares by value and an equal entry of a newer action must stay
     actionList.removeIf(entry -> entry == actionData);
+  }
+
+  /**
+   * Called when the thread of an action ends, whatever the end. The action is
+   * forgotten and an archive it still holds is deleted, but a download whose
+   * archive is ready waits for its page to fetch it, for
+   * {@link #DOWNLOAD_ARCHIVE_RETENTION} at most.
+   *
+   * @param actionData the action
+   */
+  void endAction(ActionData actionData) {
+    if (ActionStatus.DONE_SUCCESSFULLY.name().equals(actionData.getStatus()) && actionData.getDownloadZipPath() != null) {
+      try {
+        // the fetch or this task takes the archive's path, whichever comes first
+        schedule(() -> forget(actionData), DOWNLOAD_ARCHIVE_RETENTION);
+        return;
+      } catch (RejectedExecutionException e) {
+        LOG.debug("The service is stopped: the archive of the download {} is not kept", actionData.getActionId());
+      }
+    }
+    forget(actionData);
+  }
+
+  private void forget(ActionData actionData) {
+    discardDownloadArchive(actionData);
+    releaseActionData(actionData);
   }
 
   void execute(Runnable action) {
     bulkActionThreadPool.execute(action);
   }
 
+  void schedule(Runnable task, Duration delay) {
+    downloadExpiryExecutor.schedule(task, delay.toMillis(), TimeUnit.MILLISECONDS);
+  }
+
   @Override
   public void start() {
     bulkActionThreadPool = Executors.newCachedThreadPool(new ThreadFactoryBuilder().setNameFormat("documents-bulk-action-%d")
                                                                                    .build());
+    downloadExpiryExecutor =
+                           Executors.newSingleThreadScheduledExecutor(new ThreadFactoryBuilder().setNameFormat("documents-bulk-download-expiry-%d")
+                                                                                                .setDaemon(true)
+                                                                                                .build());
   }
 
   @Override
   public void stop() {
     if (bulkActionThreadPool != null) {
       bulkActionThreadPool.shutdownNow();
+    }
+    if (downloadExpiryExecutor != null) {
+      // the archives still waiting are deleted below with the other temporary files
+      downloadExpiryExecutor.shutdownNow();
     }
     File temp = new File(System.getProperty(TEMP_DIRECTORY_PATH));
     if (cleanTempFiles(temp)) {
@@ -210,6 +276,16 @@ public class BulkStorageActionService implements Startable {
   }
 
   /**
+   * @param actionId an action's identifier
+   * @param userId a user
+   * @return true when an action of this user with this identifier is over, as
+   *         far as the actions that ended lately are remembered
+   */
+  public boolean isOver(String actionId, String userId) {
+    return overActions.getIfPresent(List.of(userId, actionId)) != null;
+  }
+
+  /**
    * @param actionData an action
    * @return true when this very action is still in the running list, false once
    *         it was removed or replaced by a newer action of the same user and id
@@ -230,14 +306,13 @@ public class BulkStorageActionService implements Startable {
       try {
         Files.deleteIfExists(Path.of(zipPath));
       } catch (IOException e) {
-        LOG.warn("Cannot delete the archive of a replaced download", e);
+        LOG.warn("Cannot delete the archive of a download", e);
       }
     }
   }
 
   public void removeActionData(ActionData actionData) {
-    // by instance: ActionData compares by value and an equal entry of a newer action must stay
-    actionList.removeIf(entry -> entry == actionData);
+    releaseActionData(actionData);
     checkTotalUplaodsLimit(actionData.getIdentity(), true);
   }
 
