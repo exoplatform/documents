@@ -72,12 +72,33 @@ export default {
     pageSize: 20,
     drivesLimit: 20,
     drivesOffset: 0,
+    treeRequested: false,
+    openingOwnerId: null,
+    openingFolderPath: null,
+    drivesRequest: null,
   }),
+  watch: {
+    treeViewExpended() {
+      if (this.treeViewExpended && !this.treeRequested) {
+        this.retrieveDocumentTree(this.openingOwnerId, this.openingFolderPath);
+      }
+    },
+  },
   created() {
-    this.retrieveDocumentTree();
+    // a first opening asks the tree of the drive and path the page was opened on
+    this.openingOwnerId = this.$root.ownerId;
+    this.openingFolderPath = this.folderPath;
+    if (this.treeViewExpended) {
+      this.retrieveDocumentTree();
+    } else if (!eXo.env.portal.spaceIdentityId) {
+      // the breadcrumb and the creation drawers read the drives, tree open or not
+      this.drivesRequest = this.getUserSpaces();
+    }
     this.$root.$on('set-advanced-filter', advancedFilter => {
       this.showHidden = advancedFilter.showHidden;
-      this.retrieveDocumentTree();
+      if (this.treeRequested) {
+        this.retrieveDocumentTree();
+      }
     });
     this.$root.$on('search-drives', this.searchDrives);
   },
@@ -86,20 +107,22 @@ export default {
     this.$root.$off('search-drives', this.searchDrives);
   },
   methods: {
-    async retrieveDocumentTree() {
+    async retrieveDocumentTree(ownerId = this.$root.ownerId, folderPath = this.folderPath) {
+      this.treeRequested = true;
       this.items = [];
       this.loading = true;
       try {
         const promises = [
           this.$documentFileService.getFullTreeData(
-            this.$root.ownerId,
+            ownerId,
             null,
-            this.folderPath,
+            folderPath,
             this.showHidden
           )
         ];
         if (!eXo.env.portal.spaceIdentityId) {
-          promises.push(this.getUserSpaces());
+          promises.push(this.drivesRequest || this.getUserSpaces());
+          this.drivesRequest = null;
           promises.push(this.getUserProfile());
         } else {
           promises.push(Promise.resolve(null));
