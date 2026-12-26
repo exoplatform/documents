@@ -19,7 +19,6 @@ package org.exoplatform.documents.service;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
-import java.text.SimpleDateFormat;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
@@ -41,6 +40,8 @@ import org.exoplatform.commons.cache.future.FutureCache;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.utils.DocumentUtils;
 import org.exoplatform.documents.webdav.model.OperationCancelledException;
+import org.exoplatform.services.cache.CacheService;
+import org.exoplatform.services.cache.ExoCache;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ManageableRepository;
@@ -84,6 +85,9 @@ import io.meeds.social.category.service.CategoryLinkService;
 import lombok.SneakyThrows;
 
 public class DocumentFileServiceImpl implements DocumentFileService {
+
+  /** The cache of the documents size figures read today, one entry per drive owner's identity. */
+  public static final String    DOCUMENTS_SIZE_CACHE_NAME = "documents.documentsSize";
 
   private static final Log      LOG               = ExoLogger.getLogger(DocumentFileServiceImpl.class);
 
@@ -155,6 +159,8 @@ public class DocumentFileServiceImpl implements DocumentFileService {
 
   private CategoryLinkService   categoryLinkService;
 
+  private final ExoCache<Long, DocumentsSizeFigures> documentsSizeCache;
+
   private RepositoryService      repositoryService;
 
   private NodeHierarchyCreator   nodeHierarchyCreator;
@@ -167,10 +173,6 @@ public class DocumentFileServiceImpl implements DocumentFileService {
 
   private static String          groupsPath               = null;
 
-  String                         dateFormat               = "MM-dd-yyyy";
-
-  SimpleDateFormat               simpleDateFormat         = new SimpleDateFormat(dateFormat);
-
   public DocumentFileServiceImpl(DocumentFileStorage documentFileStorage, // NOSONAR
                                  JCRDeleteFileStorage jcrDeleteFileStorage,
                                  Authenticator authenticator,
@@ -182,7 +184,8 @@ public class DocumentFileServiceImpl implements DocumentFileService {
                                  ImageThumbnailService imageThumbnailService,
                                  RepositoryService repositoryService,
                                  NodeHierarchyCreator nodeHierarchyCreator,
-                                 SessionProviderService sessionProviderService) {
+                                 SessionProviderService sessionProviderService,
+                                 CacheService cacheService) {
     this.documentFileStorage = documentFileStorage;
     this.jcrDeleteFileStorage = jcrDeleteFileStorage;
     this.spaceService = spaceService;
@@ -194,6 +197,7 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     this.imageThumbnailService = imageThumbnailService;
     this.repositoryService = repositoryService;
     this.nodeHierarchyCreator = nodeHierarchyCreator;
+    this.documentsSizeCache = cacheService.getCacheInstance(DOCUMENTS_SIZE_CACHE_NAME);
   }
 
   @Override
@@ -969,37 +973,18 @@ public class DocumentFileServiceImpl implements DocumentFileService {
             + " attempts to get size of documents of space with identity id " + ownerId + " while it's not a member");
       }
     }
-    DocumentsSize documentsSize = new DocumentsSize();
-    LocalDate toLocalDate = LocalDate.now();
-    LocalDate fromLocalDate = toLocalDate.minusDays(30);
-    LocalDateTime from = fromLocalDate.atTime(LocalTime.MIN);
-    LocalDateTime to = toLocalDate.atTime(LocalTime.MAX);
-    AnalyticsFilter filter = new AnalyticsFilter();
-    filter.addEqualFilter("ownerId", String.valueOf(ownerId));
-    filter.addEqualFilter("operation", "documentsSize");
-    ZonedDateTime zdtStart = ZonedDateTime.of(from, ZoneId.systemDefault());
-    ZonedDateTime zdtEnd = ZonedDateTime.of(to, ZoneId.systemDefault());
-    filter.addRangeFilter("timestamp",
-                          String.valueOf(zdtStart.toInstant().toEpochMilli()),
-                          String.valueOf(zdtEnd.toInstant().toEpochMilli()));
-    List<StatisticData> stats = analyticsService.retrieveData(filter);
-    if (!stats.isEmpty()) {
-      StatisticData toStat = stats.get(0);
-      documentsSize.setOwnerId(ownerId);
-      documentsSize.setToSize(Long.parseLong(String.valueOf(getStatisticParameter(toStat, "size"))));
-      documentsSize.setToSizeDate(toStat.getTimestamp());
-      documentsSize.setTodaySize(simpleDateFormat.format(new Date())
-                                                 .equals(simpleDateFormat.format(new Date(toStat.getTimestamp()))));
-      if (stats.size() > 1) {
-        StatisticData fromStat = stats.get(stats.size() - 1);
-        documentsSize.setFromSize(Long.parseLong(String.valueOf(getStatisticParameter(fromStat, "size"))));
-        documentsSize.setFromSizeDate(fromStat.getTimestamp());
-        LocalDateTime date = LocalDateTime.ofInstant(Instant.ofEpochMilli(fromStat.getTimestamp()), ZoneId.systemDefault());
-        long diff = ChronoUnit.DAYS.between(date, to);
-        documentsSize.setDiffDays(diff);
+    LocalDate today = getCurrentDate();
+    DocumentsSizeFigures figures = documentsSizeCache.get(ownerId);
+    if (figures == null || !isOfDay(figures.toSizeDate(), today)) {
+      figures = readDocumentsSizeFigures(ownerId, today);
+      // Only figures computed today are kept: without one, the widget asks for a
+      // calculation, which the statistics hold some seconds later
+      if (figures != null && isOfDay(figures.toSizeDate(), today)) {
+        // A local put: a read isn't a change, the other servers aren't told of it
+        documentsSizeCache.putLocal(ownerId, figures);
       }
     }
-    return documentsSize;
+    return toDocumentsSize(ownerId, figures, today);
   }
 
   @Override
@@ -1035,7 +1020,10 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     statisticData.addKeyword("ownerId", ownerId);
     statisticData.addLong("size", size);
     AnalyticsUtils.addStatisticData(statisticData);
-    DocumentsSize documentsSize = getDocumentsSizeStat(ownerId, userIdentityId);
+    documentsSizeCache.remove(ownerId);
+    // Read from the statistics, not from the cache, which may hold an earlier figure of today
+    LocalDate today = getCurrentDate();
+    DocumentsSize documentsSize = toDocumentsSize(ownerId, readDocumentsSizeFigures(ownerId, today), today);
     documentsSize.setTodaySize(true);
     documentsSize.setToSize(size);
     return documentsSize;
@@ -1398,6 +1386,66 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   @Override
   public List<Long> getDocumentCategoryIds(long spaceIdentityId, String userName) {
     return documentFileStorage.getDocumentCategoryIds(spaceIdentityId, getAclUserIdentity(userName));
+  }
+
+  /**
+   * @return the current day, in the server's time zone
+   */
+  protected LocalDate getCurrentDate() {
+    return LocalDate.now();
+  }
+
+  private boolean isOfDay(long timestamp, LocalDate day) {
+    return LocalDate.ofInstant(Instant.ofEpochMilli(timestamp), ZoneId.systemDefault()).equals(day);
+  }
+
+  /**
+   * @param ownerId identity id of the drive's owner
+   * @param today the last day of the period read
+   * @return the newest and the oldest figures of the last thirty days, null
+   *         when the statistics hold none
+   */
+  private DocumentsSizeFigures readDocumentsSizeFigures(long ownerId, LocalDate today) {
+    LocalDateTime from = today.minusDays(30).atTime(LocalTime.MIN);
+    LocalDateTime to = today.atTime(LocalTime.MAX);
+    AnalyticsFilter filter = new AnalyticsFilter();
+    filter.addEqualFilter("ownerId", String.valueOf(ownerId));
+    filter.addEqualFilter("operation", "documentsSize");
+    ZonedDateTime zdtStart = ZonedDateTime.of(from, ZoneId.systemDefault());
+    ZonedDateTime zdtEnd = ZonedDateTime.of(to, ZoneId.systemDefault());
+    filter.addRangeFilter("timestamp",
+                          String.valueOf(zdtStart.toInstant().toEpochMilli()),
+                          String.valueOf(zdtEnd.toInstant().toEpochMilli()));
+    List<StatisticData> stats = analyticsService.retrieveData(filter);
+    if (stats.isEmpty()) {
+      return null;
+    }
+    StatisticData toStat = stats.get(0);
+    long toSize = Long.parseLong(String.valueOf(getStatisticParameter(toStat, "size")));
+    if (stats.size() == 1) {
+      return new DocumentsSizeFigures(toSize, toStat.getTimestamp(), 0, 0);
+    }
+    StatisticData fromStat = stats.get(stats.size() - 1);
+    long fromSize = Long.parseLong(String.valueOf(getStatisticParameter(fromStat, "size")));
+    return new DocumentsSizeFigures(toSize, toStat.getTimestamp(), fromSize, fromStat.getTimestamp());
+  }
+
+  /** A new answer for each caller: the figures kept are never given out. */
+  private DocumentsSize toDocumentsSize(long ownerId, DocumentsSizeFigures figures, LocalDate today) {
+    DocumentsSize documentsSize = new DocumentsSize();
+    if (figures != null) {
+      documentsSize.setOwnerId(ownerId);
+      documentsSize.setToSize(figures.toSize());
+      documentsSize.setToSizeDate(figures.toSizeDate());
+      documentsSize.setTodaySize(isOfDay(figures.toSizeDate(), today));
+      if (figures.fromSizeDate() > 0) {
+        documentsSize.setFromSize(figures.fromSize());
+        documentsSize.setFromSizeDate(figures.fromSizeDate());
+        LocalDateTime date = LocalDateTime.ofInstant(Instant.ofEpochMilli(figures.fromSizeDate()), ZoneId.systemDefault());
+        documentsSize.setDiffDays(ChronoUnit.DAYS.between(date, today.atTime(LocalTime.MAX)));
+      }
+    }
+    return documentsSize;
   }
 
   private Object getStatisticParameter(StatisticData statisticData, String fieldName) {
