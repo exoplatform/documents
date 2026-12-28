@@ -21,13 +21,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
@@ -56,13 +61,19 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.model.ExposedDocument;
 import org.exoplatform.documents.model.ExposedDocumentPage;
 import org.exoplatform.documents.model.PublicDocumentLink;
+import org.exoplatform.documents.model.SharedOutsideDocument;
+import org.exoplatform.documents.model.SharedOutsideDocumentPage;
 import org.exoplatform.documents.model.SpaceDocumentsExposure;
+import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.PublicDocumentLinkStorage;
 import org.exoplatform.documents.storage.SpaceDocumentsExposureStorage;
+import org.exoplatform.social.core.identity.model.Identity;
+import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
 import io.meeds.social.space.security.SpaceSecurityAudit;
+import io.meeds.social.space.security.model.SpaceSecuritySettings;
 import io.meeds.social.space.security.service.SpaceSecurityService;
 
 @ExtendWith(MockitoExtension.class)
@@ -81,6 +92,15 @@ class SpaceDocumentsExposureServiceImplTest {
   @Mock
   private SpaceSecurityService              spaceSecurityService;
 
+  @Mock
+  private SpaceSecuritySettings             settings;
+
+  @Mock
+  private DocumentFileStorage               documentFileStorage;
+
+  @Mock
+  private IdentityManager                   identityManager;
+
   private Space                             space;
 
   private FakeLinkStorage                   linkStorage;
@@ -92,10 +112,12 @@ class SpaceDocumentsExposureServiceImplTest {
   private MockedStatic<SpaceSecurityAudit>  audit;
 
   @BeforeEach
-  void setUp() {
+  void setUp() throws Exception {
     space = space(SPACE_ID);
     when(spaceService.getSpaceById(SPACE_ID)).thenReturn(space);
     when(spaceSecurityService.canManageSpace(space, MANAGER)).thenReturn(true);
+    when(spaceSecurityService.getSettings(SPACE_ID)).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
     linkStorage = new FakeLinkStorage();
     exposureStorage = new FakeExposureStorage();
     service = new SpaceDocumentsExposureServiceImpl();
@@ -103,6 +125,8 @@ class SpaceDocumentsExposureServiceImplTest {
     ReflectionTestUtils.setField(service, "spaceSecurityService", spaceSecurityService);
     ReflectionTestUtils.setField(service, "exposureStorage", exposureStorage);
     ReflectionTestUtils.setField(service, "publicDocumentLinkStorage", linkStorage);
+    ReflectionTestUtils.setField(service, "documentFileStorage", documentFileStorage);
+    ReflectionTestUtils.setField(service, "identityManager", identityManager);
     service.setLinksPageSize(2);
     audit = mockStatic(SpaceSecurityAudit.class);
   }
@@ -333,6 +357,275 @@ class SpaceDocumentsExposureServiceImplTest {
     assertThrows(IllegalAccessException.class, () -> service.getPublicLinkDocuments(SPACE_ID, -1, 0, "member"));
   }
 
+  /**
+   * The shared-outside list, read with the setting on: every document names
+   * the identities outside the space it is shared with, a linked document's
+   * own everyone entry counts (TR-N1), and the list is sorted by name then
+   * identifier, paged on the filtered result and totalled. Mutants: an
+   * everyone entry ignored for a linked document; the raw order kept; the
+   * page cut before the sort; the total of the page instead of the list's.
+   */
+  @Test
+  void theSharedOutsideListNamesEachDocumentsIdentitiesSortedPagedAndTotalled() throws Exception {
+    exposureStorage.add("b", "beta", SPACE_ID, "owner", false, false).outside.add("mary");
+    exposureStorage.add("a2", "Alpha", SPACE_ID, "owner", false, true);
+    Doc linked = exposureStorage.add("a1", "alpha", SPACE_ID, "owner", true, false);
+    linkStorage.add("a1");
+    exposureStorage.add("inside", "Inside", SPACE_ID, "owner", false, false);
+    exposureStorage.add("other", "Other", OTHER_SPACE_ID, "owner", true, false);
+
+    SharedOutsideDocumentPage first = service.getSharedOutsideDocuments(SPACE_ID, 0, 2, MANAGER);
+
+    assertEquals(3, first.size());
+    assertEquals(List.of("a1", "a2"), first.documents().stream().map(document -> document.document().id()).toList());
+    assertEquals(List.of("any"), first.documents().get(0).outsideIdentities());
+    assertEquals(List.of("*:/spaces/another"), first.documents().get(1).outsideIdentities());
+    assertEquals(Set.of(), exposureStorage.everyoneIgnored);
+    assertTrue(linked.everyone);
+
+    SharedOutsideDocumentPage second = service.getSharedOutsideDocuments(SPACE_ID, 2, 2, MANAGER);
+    assertEquals(3, second.size());
+    assertEquals(List.of("b"), second.documents().stream().map(document -> document.document().id()).toList());
+    assertEquals(List.of("mary"), second.documents().get(0).outsideIdentities());
+    assertTrue(service.getSharedOutsideDocuments(SPACE_ID, 3, 2, MANAGER).documents().isEmpty());
+  }
+
+  /** A listing reads the members of the cached space, managers included, as the count does. */
+  @Test
+  void theSharedOutsideListReadsTheMembersOfTheCachedSpace() throws Exception {
+    space.setMembers(new String[] { "member" });
+    space.setManagers(new String[] { MANAGER });
+
+    service.getSharedOutsideDocuments(SPACE_ID, 0, 20, MANAGER);
+
+    assertTrue(exposureStorage.membership.test("member"));
+    assertTrue(exposureStorage.membership.test(MANAGER));
+    assertFalse(exposureStorage.membership.test("stranger"));
+    verify(spaceSecurityService, never()).getCommittedMembers(anyLong(), any());
+  }
+
+  /**
+   * While the space does not keep its documents inside in its committed row,
+   * neither the list nor a revoke is answered, and nothing is read or
+   * written. Mutants: the setting not read; the refusal after the storage.
+   */
+  @Test
+  void theListAndARevokeAreRefusedWhileTheSpaceDoesNotKeepItsDocumentsInside() {
+    exposureStorage.add("doc", "Doc", SPACE_ID, "owner", true, false);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(false);
+
+    IllegalAccessException list = assertThrows(IllegalAccessException.class,
+                                               () -> service.getSharedOutsideDocuments(SPACE_ID, 0, 20, MANAGER));
+    IllegalAccessException revoke = assertThrows(IllegalAccessException.class,
+                                                 () -> service.revokeOutsideShares(SPACE_ID, "doc", MANAGER));
+
+    assertEquals(SpaceDocumentsExposureServiceImpl.NOT_KEPT_INSIDE_MESSAGE, list.getMessage());
+    assertEquals(SpaceDocumentsExposureServiceImpl.NOT_KEPT_INSIDE_MESSAGE, revoke.getMessage());
+    assertEquals(0, exposureStorage.sharedOutsideReads);
+    assertTrue(exposureStorage.revoked.isEmpty());
+    audit.verifyNoInteractions();
+  }
+
+  /** A settings read that fails answers neither the list nor a revoke: nothing is read or written. */
+  @Test
+  void aSettingsReadThatFailsLeavesTheDocumentsUntouched() throws Exception {
+    exposureStorage.add("doc", "Doc", SPACE_ID, "owner", true, false);
+    when(spaceSecurityService.getSettings(SPACE_ID)).thenThrow(new IllegalStateException("unreadable"));
+
+    assertThrows(IllegalStateException.class, () -> service.getSharedOutsideDocuments(SPACE_ID, 0, 20, MANAGER));
+    assertThrows(IllegalStateException.class, () -> service.revokeOutsideShares(SPACE_ID, "doc", MANAGER));
+
+    assertEquals(0, exposureStorage.sharedOutsideReads);
+    assertTrue(exposureStorage.revoked.isEmpty());
+  }
+
+  /**
+   * A user who does not manage the space is refused the list and a revoke
+   * before the setting or any document is read. Mutant: the right checked
+   * after the setting.
+   */
+  @Test
+  void aUserWhoDoesNotManageTheSpaceIsRefusedTheListAndARevokeBeforeAnyRead() throws Exception {
+    exposureStorage.add("doc", "Doc", SPACE_ID, "owner", true, false);
+
+    IllegalAccessException list = assertThrows(IllegalAccessException.class,
+                                               () -> service.getSharedOutsideDocuments(SPACE_ID, 0, 20, "member"));
+    IllegalAccessException revoke = assertThrows(IllegalAccessException.class,
+                                                 () -> service.revokeOutsideShares(SPACE_ID, "doc", "member"));
+    assertThrows(IllegalAccessException.class, () -> service.revokeOutsideShares(SPACE_ID, "doc", " "));
+
+    assertEquals(SpaceDocumentsExposureServiceImpl.NOT_ALLOWED_MESSAGE, list.getMessage());
+    assertEquals(SpaceDocumentsExposureServiceImpl.NOT_ALLOWED_MESSAGE, revoke.getMessage());
+    verify(spaceSecurityService, never()).getSettings(anyLong());
+    assertEquals(0, exposureStorage.sharedOutsideReads);
+    assertTrue(exposureStorage.revoked.isEmpty());
+    assertThrows(ObjectNotFoundException.class, () -> service.getSharedOutsideDocuments(99L, 0, 20, MANAGER));
+    assertThrows(ObjectNotFoundException.class, () -> service.revokeOutsideShares(99L, "doc", MANAGER));
+  }
+
+  /** A page out of range, or larger than the largest, is refused once the right and the setting are checked. */
+  @Test
+  void anInvalidPageOfTheSharedOutsideListIsRefused() {
+    for (int[] page : new int[][] { { -1, 20 }, { 0, 0 }, { 0, -1 }, { 0, SpaceDocumentsExposureServiceImpl.MAX_PAGE_SIZE + 1 } }) {
+      IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
+                                                      () -> service.getSharedOutsideDocuments(SPACE_ID, page[0], page[1], MANAGER));
+      assertEquals(SpaceDocumentsExposureServiceImpl.INVALID_PAGE_MESSAGE, refusal.getMessage());
+    }
+    assertEquals(0, exposureStorage.sharedOutsideReads);
+    assertThrows(IllegalAccessException.class, () -> service.getSharedOutsideDocuments(SPACE_ID, -1, 20, "member"));
+  }
+
+  /**
+   * A revoke takes every access outside the space off the document, whatever
+   * the count of identities, logs each one with the manager as its actor, and
+   * removes the link from the Shared folder of each user and each space,
+   * once for a space named by several memberships; everyone and a group hold
+   * no link. Mutants: one identity logged for all; the actor or the source
+   * changed; a link removed per membership; a link asked for everyone or a
+   * group.
+   */
+  @Test
+  void aRevokeTakesEveryOutsideAccessOffTheDocumentLogsEachIdentityAndRemovesTheirLinks() throws Exception {
+    Doc document = exposureStorage.add("doc", "Doc", SPACE_ID, "owner", true, false);
+    document.outside.addAll(List.of("mary", "manager:/spaces/other", "redactor:/spaces/other", "*:/platform/users"));
+    Identity mary = identity("11");
+    Identity otherIdentity = identity("22");
+    when(identityManager.getOrCreateUserIdentity("mary")).thenReturn(mary);
+    Space other = space(OTHER_SPACE_ID);
+    other.setPrettyName("other");
+    when(spaceService.getSpaceByGroupId("/spaces/other")).thenReturn(other);
+    when(identityManager.getOrCreateSpaceIdentity("other")).thenReturn(otherIdentity);
+
+    service.revokeOutsideShares(SPACE_ID, "doc", MANAGER);
+
+    assertEquals(List.of("doc"), exposureStorage.revoked);
+    assertTrue(document.outsideIdentities(Set.of()).isEmpty());
+    for (String identity : List.of("*:/platform/users", "any", "manager:/spaces/other", "mary", "redactor:/spaces/other")) {
+      audit.verify(() -> SpaceSecurityAudit.shareRevoked(SPACE_ID, "doc", identity, MANAGER, "revoke"));
+    }
+    audit.verify(() -> SpaceSecurityAudit.shareRevoked(anyLong(), anyString(), anyString(), anyString(), anyString()), times(5));
+    verify(documentFileStorage).unShareDocument("doc", 11L);
+    verify(documentFileStorage).unShareDocument("doc", 22L);
+    verify(documentFileStorage, times(2)).unShareDocument(anyString(), anyLong());
+    verify(identityManager, never()).getOrCreateUserIdentity("any");
+  }
+
+  /**
+   * A removal reads each user's membership from the committed rows, once for
+   * each user: a member there is inside whatever the cached space says.
+   * Mutants: the cached members read; one read per test of the same user.
+   */
+  @Test
+  void aRevokeReadsEachUsersMembershipFromTheCommittedRowsOnce() throws Exception {
+    exposureStorage.add("doc", "Doc", SPACE_ID, "owner", true, false);
+    space.setMembers(new String[] { "left" });
+    when(spaceSecurityService.getCommittedMembers(SPACE_ID, List.of("joined"))).thenReturn(Set.of("joined"));
+    when(spaceSecurityService.getCommittedMembers(SPACE_ID, List.of("left"))).thenReturn(Set.of());
+
+    service.revokeOutsideShares(SPACE_ID, "doc", MANAGER);
+
+    assertTrue(exposureStorage.revokeMembership.test("joined"));
+    assertTrue(exposureStorage.revokeMembership.test("joined"));
+    assertFalse(exposureStorage.revokeMembership.test("left"));
+    verify(spaceSecurityService, times(1)).getCommittedMembers(SPACE_ID, List.of("joined"));
+    verify(spaceSecurityService, times(1)).getCommittedMembers(SPACE_ID, List.of("left"));
+  }
+
+  /**
+   * The links to a document of the trash went to the trash with it: its
+   * revoke logs each identity and asks for no link. Mutant: the link asked
+   * for, which answers a document of the trash as a missing one.
+   */
+  @Test
+  void aRevokeOfADocumentOfTheTrashRemovesNoLink() throws Exception {
+    Doc document = exposureStorage.add("doc", "Doc", SPACE_ID, "owner", false, false);
+    document.outside.add("mary");
+    document.trashed = true;
+    Identity mary = identity("11");
+    when(identityManager.getOrCreateUserIdentity("mary")).thenReturn(mary);
+    when(documentFileStorage.isDocumentInTrash("doc")).thenReturn(true);
+
+    service.revokeOutsideShares(SPACE_ID, "doc", MANAGER);
+
+    audit.verify(() -> SpaceSecurityAudit.shareRevoked(SPACE_ID, "doc", "mary", MANAGER, "revoke"));
+    verify(documentFileStorage, never()).unShareDocument(anyString(), anyLong());
+  }
+
+  /**
+   * A quarantined document is out of the drive but its links stayed in their
+   * Shared folders: its revoke removes them. Mutant: the links left for every
+   * document out of the drive.
+   */
+  @Test
+  void aRevokeOfAQuarantinedDocumentRemovesItsLinks() throws Exception {
+    Doc document = exposureStorage.add("doc", "Doc", SPACE_ID, "owner", false, false);
+    document.outside.add("mary");
+    document.trashed = true;
+    Identity mary = identity("11");
+    when(identityManager.getOrCreateUserIdentity("mary")).thenReturn(mary);
+    when(documentFileStorage.isDocumentInTrash("doc")).thenReturn(false);
+
+    service.revokeOutsideShares(SPACE_ID, "doc", MANAGER);
+
+    verify(documentFileStorage).unShareDocument("doc", 11L);
+  }
+
+  /**
+   * A document that does not exist, or that is not the space's, is not found:
+   * nothing is logged and no link is removed. Mutant: the missing document
+   * answered as revoked.
+   */
+  @Test
+  void aRevokeOfADocumentThatIsNotTheSpacesIsNotFound() throws Exception {
+    exposureStorage.add("elsewhere", "Elsewhere", OTHER_SPACE_ID, "owner", true, false);
+
+    assertThrows(ObjectNotFoundException.class, () -> service.revokeOutsideShares(SPACE_ID, "elsewhere", MANAGER));
+    assertThrows(ObjectNotFoundException.class, () -> service.revokeOutsideShares(SPACE_ID, "missing", MANAGER));
+
+    audit.verifyNoInteractions();
+    verifyNoInteractions(documentFileStorage);
+  }
+
+  /** A document that holds no access outside the space is left as it is: nothing is logged, no link is removed. */
+  @Test
+  void aRevokeOfADocumentSharedWithNobodyOutsideLogsNothing() throws Exception {
+    exposureStorage.add("inside", "Inside", SPACE_ID, "owner", false, false);
+
+    service.revokeOutsideShares(SPACE_ID, "inside", MANAGER);
+
+    audit.verifyNoInteractions();
+    verifyNoInteractions(documentFileStorage);
+  }
+
+  /**
+   * A link that cannot be removed leaves the access revoked and logged, and
+   * the other links are still removed; a recipient that no longer exists has
+   * none. Mutants: the failure passed on; the links after it left.
+   */
+  @Test
+  void aLinkThatCannotBeRemovedLeavesTheRevokeDoneAndTheOtherLinksRemoved() throws Exception {
+    Doc document = exposureStorage.add("doc", "Doc", SPACE_ID, "owner", false, false);
+    document.outside.addAll(List.of("gone", "mary", "zoe"));
+    Identity mary = identity("11");
+    Identity zoe = identity("12");
+    when(identityManager.getOrCreateUserIdentity("mary")).thenReturn(mary);
+    when(identityManager.getOrCreateUserIdentity("zoe")).thenReturn(zoe);
+    doThrow(new IllegalStateException("unreadable")).when(documentFileStorage).unShareDocument("doc", 11L);
+
+    service.revokeOutsideShares(SPACE_ID, "doc", MANAGER);
+
+    audit.verify(() -> SpaceSecurityAudit.shareRevoked(anyLong(), anyString(), anyString(), anyString(), anyString()), times(3));
+    verify(documentFileStorage).unShareDocument("doc", 11L);
+    verify(documentFileStorage).unShareDocument("doc", 12L);
+    verify(documentFileStorage, times(2)).unShareDocument(anyString(), anyLong());
+  }
+
+  private static Identity identity(String id) {
+    Identity identity = mock(Identity.class);
+    when(identity.getId()).thenReturn(id);
+    return identity;
+  }
+
   private static Space space(long id) {
     Space space = new Space();
     space.setId(String.valueOf(id));
@@ -353,6 +646,11 @@ class SpaceDocumentsExposureServiceImplTest {
 
     boolean      sharedWithOthers;
 
+    /** The identities outside the space a test names, beside the two flags */
+    List<String> outside = new ArrayList<>();
+
+    boolean      trashed;
+
     Doc(String id, String name, long spaceId, String owner, boolean everyone, boolean sharedWithOthers) {
       this.id = id;
       this.name = name;
@@ -364,6 +662,17 @@ class SpaceDocumentsExposureServiceImplTest {
 
     ExposedDocument toExposedDocument() {
       return new ExposedDocument(id, name, "application/pdf", false, owner);
+    }
+
+    List<String> outsideIdentities(Set<String> everyoneIgnored) {
+      List<String> identities = new ArrayList<>(outside);
+      if (sharedWithOthers) {
+        identities.add("*:/spaces/another");
+      }
+      if (everyone && !everyoneIgnored.contains(id)) {
+        identities.add("any");
+      }
+      return identities.stream().sorted().toList();
     }
   }
 
@@ -388,6 +697,10 @@ class SpaceDocumentsExposureServiceImplTest {
 
     final List<String>           prepared       = new ArrayList<>();
 
+    final List<String>           revoked        = new ArrayList<>();
+
+    Predicate<String>            revokeMembership;
+
     Doc add(String id, String name, long spaceId, String owner, boolean everyone, boolean sharedWithOthers) {
       Doc document = new Doc(id, name, spaceId, owner, everyone, sharedWithOthers);
       documents.put(id, document);
@@ -411,17 +724,33 @@ class SpaceDocumentsExposureServiceImplTest {
     }
 
     @Override
-    public List<ExposedDocument> getSharedOutsideDocuments(Space space, Predicate<String> isMember, Set<String> everyoneIgnored) {
+    public List<SharedOutsideDocument> getOutsideAccess(Space space, Predicate<String> isMember, Set<String> everyoneIgnored) {
       sharedOutsideReads++;
       membership = isMember;
       this.everyoneIgnored = everyoneIgnored;
       return documents.values()
                       .stream()
                       .filter(document -> document.spaceId == Long.parseLong(space.getId()))
-                      .filter(document -> document.sharedWithOthers
-                          || (document.everyone && !everyoneIgnored.contains(document.id)))
-                      .map(Doc::toExposedDocument)
+                      .filter(document -> !document.outsideIdentities(everyoneIgnored).isEmpty())
+                      .map(document -> new SharedOutsideDocument(document.toExposedDocument(),
+                                                                 document.outsideIdentities(everyoneIgnored),
+                                                                 document.trashed))
                       .toList();
+    }
+
+    @Override
+    public SharedOutsideDocument revokeOutsideAccess(Space space, String documentId, Predicate<String> isMember) {
+      revoked.add(documentId);
+      revokeMembership = isMember;
+      Doc document = documents.get(documentId);
+      if (document == null || document.spaceId != Long.parseLong(space.getId())) {
+        return null;
+      }
+      List<String> identities = document.outsideIdentities(Set.of());
+      document.outside.clear();
+      document.sharedWithOthers = false;
+      document.everyone = false;
+      return new SharedOutsideDocument(document.toExposedDocument(), identities, document.trashed);
     }
 
     @Override

@@ -61,6 +61,9 @@
             @change="changeKeepDocumentsInside" />
         </v-list-item-action>
       </v-list-item>
+      <documents-shared-outside-setting
+        v-if="documentsKeptInside"
+        :space-id="spaceId" />
     </v-list>
     <documents-keep-inside-confirm-dialog
       ref="keepInsideConfirmDialog"
@@ -87,6 +90,9 @@ export default {
     canManageSettings: false,
     limitAccessManagement: false,
     keepDocumentsInside: false,
+    // the stored value of the confirmed setting, whatever the toggle shows:
+    // the documents shared outside the space are reviewed only while it is on
+    documentsKeptInside: false,
   }),
   created() {
     // not reactive: the saves still to send, in click order, and those of the
@@ -185,6 +191,7 @@ export default {
     applySettings(settings, clicks) {
       this.canManageSettings = !!settings?.canManageSettings;
       this.storedKeepDocumentsInside = !!settings?.keepDocumentsInside;
+      this.documentsKeptInside = this.canManageSettings && this.storedKeepDocumentsInside;
       if (clicks === this.clicks) {
         this.limitAccessManagement = !!settings?.limitAccessManagement;
         this.keepDocumentsInside = !!settings?.keepDocumentsInside;

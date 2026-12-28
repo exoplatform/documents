@@ -19,13 +19,16 @@ package org.exoplatform.documents.service;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.model.ExposedDocumentPage;
+import org.exoplatform.documents.model.SharedOutsideDocumentPage;
 import org.exoplatform.documents.model.SpaceDocumentsExposure;
 import org.exoplatform.social.core.space.model.Space;
 
 /**
  * What a space's documents expose outside the space: their public links and
- * their access entries outside the space, read for the space's managers, and
- * the removal of the public links when the space keeps its documents inside.
+ * their access entries outside the space, read for the space's managers, the
+ * removal of the public links when the space keeps its documents inside, and
+ * the removal, by a manager, of the access outside the space its documents
+ * still hold.
  */
 public interface SpaceDocumentsExposureService {
 
@@ -78,5 +81,50 @@ public interface SpaceDocumentsExposureService {
    *           written: the setting must not change
    */
   void removePublicLinks(Space space, boolean documentsKeptInside, String username);
+
+  /**
+   * @param spaceId a space's identifier
+   * @param offset the index of the first document of the page, from 0
+   * @param limit the maximum count of documents of the page, positive
+   * @param username the user asking
+   * @return a page of the space's documents and folders shared outside the
+   *         space, those of the trash and of the quarantine included, each
+   *         with the identities outside the space it names, sorted by name
+   *         then identifier, with the size of the whole list. Every everyone
+   *         entry a document carries on its own list counts, that of a
+   *         document carrying a public link included.
+   * @throws ObjectNotFoundException when the space does not exist
+   * @throws IllegalAccessException when the user may not manage the space, or
+   *           when the space does not keep its documents inside
+   * @throws IllegalArgumentException when offset or limit is out of range
+   */
+  SharedOutsideDocumentPage getSharedOutsideDocuments(long spaceId,
+                                                      int offset,
+                                                      int limit,
+                                                      String username) throws ObjectNotFoundException, IllegalAccessException;
+
+  /**
+   * Removes every access outside the space of one of its documents, whatever
+   * the count of identities it names: the entries of its own access list that
+   * name an identity outside the space, what a document of the trash keeps
+   * for one until its restore, and, for a document out of the trash, a
+   * quarantined one included, the link to it in the Shared folder of each
+   * user and space it was shared with.
+   * Each identity taken off is logged with the user who revoked it; nobody is
+   * notified. A link that cannot be removed is logged and leaves the access
+   * revoked.
+   *
+   * @param spaceId a space's identifier
+   * @param documentId the identifier of a document or a folder of the space
+   * @param username the user revoking
+   * @throws ObjectNotFoundException when the space does not exist, or when
+   *           the document does not exist, is a shortcut or is not the
+   *           space's
+   * @throws IllegalAccessException when the user may not manage the space, or
+   *           when the space does not keep its documents inside
+   * @throws IllegalStateException when the document cannot be read or written:
+   *           nothing was changed
+   */
+  void revokeOutsideShares(long spaceId, String documentId, String username) throws ObjectNotFoundException, IllegalAccessException;
 
 }

@@ -63,6 +63,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import org.exoplatform.commons.search.index.IndexingService;
 import org.exoplatform.documents.model.ExposedDocument;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.services.cms.documents.TrashService;
@@ -97,6 +98,9 @@ class JCRSpaceDocumentsExposureStorageTest {
 
   @Mock
   private TrashService                     trashService;
+
+  @Mock
+  private IndexingService                  indexingService;
 
   @Mock
   private DocumentSpaceGuard               guard;
@@ -140,7 +144,11 @@ class JCRSpaceDocumentsExposureStorageTest {
       return query;
     });
 
-    storage = new JCRSpaceDocumentsExposureStorage(repositoryService, nodeHierarchyCreator, trashStorage, trashService) {
+    storage = new JCRSpaceDocumentsExposureStorage(repositoryService,
+                                                   nodeHierarchyCreator,
+                                                   trashStorage,
+                                                   trashService,
+                                                   indexingService) {
       @Override
       protected DocumentSpaceGuard getDocumentSpaceGuard() {
         return guard;
@@ -520,6 +528,122 @@ class JCRSpaceDocumentsExposureStorageTest {
     assertThrows(IllegalStateException.class, () -> storage.getSpaceDocuments(space, List.of("broken")));
   }
 
+  /**
+   * A revoke is one save: when one of its writes fails, the document is left
+   * unsaved, the entries already taken off in the session included, and the
+   * failure is passed on. Mutant: a save ahead of the last write.
+   */
+  @Test
+  void aRevokeWhoseWriteFailsMidwayLeavesTheDocumentUnsaved() throws Exception {
+    driveRoot("*:/spaces/team");
+    ExtendedNode document = trashed("doc");
+    accessList(document, "*:/spaces/team", "stranger");
+    keptForRestore(document, List.of("any"), List.of());
+    org.mockito.Mockito.doThrow(new javax.jcr.RepositoryException("locked")).when(trashService).dropReadAccess(document, "any");
+
+    assertThrows(IllegalStateException.class, () -> storage.revokeOutsideAccess(space, "doc", Set.of("mary")::contains));
+
+    verify(document).removePermission("stranger");
+    verify(document, never()).save();
+  }
+
+  /**
+   * A quarantined document is kept out of the index: the change of its list
+   * queues its reindex as it is written, so its unindex is queued once the
+   * revoke is saved. Mutants: no unindex queued; queued ahead of the write.
+   */
+  @Test
+  void aRevokeOfAQuarantinedDocumentQueuesItsUnindexAfterTheSave() throws Exception {
+    driveRoot("*:/spaces/team");
+    ExtendedNode document = quarantined("doc");
+    accessList(document, "*:/spaces/team", "stranger");
+
+    storage.revokeOutsideAccess(space, "doc", Set.of("mary")::contains);
+
+    InOrder order = inOrder(document, indexingService);
+    order.verify(document).removePermission("stranger");
+    order.verify(document).save();
+    order.verify(indexingService).unindex("file", "doc");
+  }
+
+  /**
+   * The reindex is queued by the write, ahead of the save: a revoke of a
+   * quarantined document that fails still queues its unindex, and passes the
+   * failure on. Mutant: the unindex queued on a saved revoke only.
+   */
+  @Test
+  void aRevokeOfAQuarantinedDocumentThatFailsStillQueuesItsUnindex() throws Exception {
+    driveRoot("*:/spaces/team");
+    ExtendedNode document = quarantined("doc");
+    accessList(document, "*:/spaces/team", "stranger");
+    org.mockito.Mockito.doThrow(new javax.jcr.RepositoryException("refused")).when(document).save();
+
+    assertThrows(IllegalStateException.class, () -> storage.revokeOutsideAccess(space, "doc", Set.of("mary")::contains));
+
+    verify(document).removePermission("stranger");
+    verify(indexingService).unindex("file", "doc");
+  }
+
+  /**
+   * A document of the drive or of the trash is none of the quarantine's: its
+   * revoke queues no unindex, and an unindex that cannot be queued does not
+   * undo a revoke. Mutant: an unindex queued whatever the document's place.
+   */
+  @Test
+  void aRevokeOutOfTheQuarantineQueuesNoUnindexAndAnUnindexRefusedLeavesTheRevokeStanding() throws Exception {
+    driveRoot("*:/spaces/team");
+    ExtendedNode live = node("live", DRIVE_ROOT + "/live.pdf", "nt:file", "owner");
+    when(guard.getDocumentSpace(live)).thenReturn(space);
+    accessList(live, "*:/spaces/team", "stranger");
+    ExtendedNode deleted = trashed("deleted");
+    accessList(deleted, "*:/spaces/team", "stranger");
+
+    storage.revokeOutsideAccess(space, "live", Set.of("mary")::contains);
+    storage.revokeOutsideAccess(space, "deleted", Set.of("mary")::contains);
+
+    verify(live).save();
+    verify(deleted).save();
+    verify(indexingService, never()).unindex(anyString(), anyString());
+
+    ExtendedNode document = quarantined("doc");
+    accessList(document, "*:/spaces/team", "stranger");
+    org.mockito.Mockito.doThrow(new IllegalStateException("queue down")).when(indexingService).unindex("file", "doc");
+
+    assertEquals(List.of("stranger"), storage.revokeOutsideAccess(space, "doc", Set.of("mary")::contains).outsideIdentities());
+    verify(document).save();
+  }
+
+  /**
+   * The turn-on takes the everyone entry off a quarantined document that has a
+   * public link: that write queues its reindex too, so its unindex is queued
+   * after it, saved or refused; a document of the drive has none queued.
+   * Mutant: no unindex queued.
+   */
+  @Test
+  void linkRemovalQueuesTheUnindexOfAQuarantinedDocument() throws Exception {
+    ExtendedNode document = quarantined("doc");
+    accessList(document, "owner", "any");
+    ExtendedNode live = node("live", DRIVE_ROOT + "/live.pdf", "nt:file", "owner");
+    when(guard.getDocumentSpace(live)).thenReturn(space);
+    accessList(live, "owner", "any");
+
+    storage.prepareLinkRemoval(space, "doc", true);
+    storage.prepareLinkRemoval(space, "live", true);
+
+    InOrder order = inOrder(document, indexingService);
+    order.verify(document).removePermission("any");
+    order.verify(document).save();
+    order.verify(indexingService).unindex("file", "doc");
+    verify(live).save();
+    verify(indexingService, never()).unindex("file", "live");
+
+    ExtendedNode refused = quarantined("refused");
+    accessList(refused, "owner", "any");
+    org.mockito.Mockito.doThrow(new javax.jcr.RepositoryException("refused")).when(refused).save();
+    assertThrows(IllegalStateException.class, () -> storage.prepareLinkRemoval(space, "refused", true));
+    verify(indexingService).unindex("file", "refused");
+  }
+
   @Test
   void linkRemovalTakesEveryoneOffOnATurnOn() throws Exception {
     ExtendedNode document = node("doc", DRIVE_ROOT + "/doc.pdf", "nt:file", "owner");
@@ -794,6 +918,13 @@ class JCRSpaceDocumentsExposureStorageTest {
     Node trashHome = mock(Node.class);
     when(trashHome.getPath()).thenReturn(TRASH_HOME);
     when(trashStorage.getTrashHomeNode()).thenReturn(trashHome);
+  }
+
+  /** A document of the space in the quarantine */
+  private ExtendedNode quarantined(String id) throws Exception {
+    ExtendedNode document = node(id, JCRSpaceDocumentsExposureStorage.QUARANTINE_ROOT + "/" + id + ".pdf", "nt:file", "owner");
+    when(guard.getDocumentSpace(document)).thenReturn(space);
+    return document;
   }
 
   /** A document of the space in the trash */

@@ -23,13 +23,15 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 import org.exoplatform.documents.model.ExposedDocument;
+import org.exoplatform.documents.model.SharedOutsideDocument;
 import org.exoplatform.social.core.space.model.Space;
 
 /**
  * Reads what a space's documents expose outside the space, and takes the
- * everyone entry off a document's own access list. Every method reads and
- * writes through a system session, whatever the caller's permissions: the
- * caller checks, before it calls, that the user may manage the space.
+ * everyone entry, or every access outside the space, off a document. Every
+ * method reads and writes through a system session, whatever the caller's
+ * permissions: the caller checks, before it calls, that the user may manage
+ * the space.
  */
 public interface SpaceDocumentsExposureStorage {
 
@@ -67,10 +69,52 @@ public interface SpaceDocumentsExposureStorage {
    *          entry a document of the trash inherited from one of them that
    *          holds it on its own list or keeps it for its restore, as
    *          {@link #prepareLinkRemoval} takes it off
-   * @return the documents shared outside the space, in no particular order
+   * @return the documents shared outside the space, each with the identities
+   *         outside the space it names, in no particular order
    * @throws IllegalStateException when the documents cannot be read
    */
-  List<ExposedDocument> getSharedOutsideDocuments(Space space, Predicate<String> isMember, Set<String> everyoneIgnored);
+  List<SharedOutsideDocument> getOutsideAccess(Space space, Predicate<String> isMember, Set<String> everyoneIgnored);
+
+  /**
+   * @param space a space
+   * @param isMember as {@link #getOutsideAccess} takes it
+   * @param everyoneIgnored as {@link #getOutsideAccess} takes it
+   * @return the documents {@link #getOutsideAccess} lists, without the
+   *         identities they name
+   * @throws IllegalStateException when the documents cannot be read
+   */
+  default List<ExposedDocument> getSharedOutsideDocuments(Space space, Predicate<String> isMember, Set<String> everyoneIgnored) {
+    return getOutsideAccess(space, isMember, everyoneIgnored).stream().map(SharedOutsideDocument::document).toList();
+  }
+
+  /**
+   * Reads a document again through a fresh system session and takes off it
+   * every access outside the space: the entries of its own access list that
+   * name an identity outside the space, through its permission API, and, in
+   * the trash, the readers and the spaces it keeps for its restore and the
+   * entries it inherited, which a restore would give back. The entries inside
+   * the space stay; a list left with nobody of the space, the platform's own
+   * groups not counted, also takes those of its folder's list that are inside the
+   * space (the folder a document of the trash or of the quarantine goes back
+   * to), or those of the drive root's when that folder names none or is gone:
+   * the identities inside the space that this folder names then hold on the
+   * document the rights the folder gives them, and nobody outside gains
+   * anything. A shortcut is left as it is. The document is written in one
+   * save; a quarantined file is kept out of the index, its unindex queued
+   * after the write.
+   *
+   * @param space the space the document must still belong to
+   * @param documentId the document's identifier
+   * @param isMember tells whether a user is a member of the space, from the
+   *          committed rows: an entry taken off is taken off for good
+   * @return the document with the identities taken off it, none when it holds
+   *         no access outside the space; null when it no longer exists, is a
+   *         shortcut, no longer belongs to the space or lies out of its
+   *         drive, of the trash and of the quarantine: then nothing was
+   *         changed
+   * @throws IllegalStateException when the document cannot be read or written
+   */
+  SharedOutsideDocument revokeOutsideAccess(Space space, String documentId, Predicate<String> isMember);
 
   /**
    * Reads a document again through a fresh system session before its public
