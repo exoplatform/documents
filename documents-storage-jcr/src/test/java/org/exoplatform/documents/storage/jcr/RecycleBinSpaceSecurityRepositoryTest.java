@@ -51,6 +51,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import org.exoplatform.commons.search.index.IndexingService;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
@@ -173,6 +174,8 @@ class RecycleBinSpaceSecurityRepositoryTest {
   private static JCRRecycleBinStorage             recycleBinStorage;
 
   private static JCRSpaceDocumentsExposureStorage exposureStorage;
+
+  private static IndexingService                  indexingService;
 
   private static JCRRecycleBinDriveMark           driveMark;
 
@@ -873,6 +876,7 @@ class RecycleBinSpaceSecurityRepositoryTest {
     assertTrue(reads(MARY));
     assertNull(outsideAccess());
     assertEquals(List.of(), exposureStorage.revokeOutsideAccess(space, documentId, "john"::equals).outsideIdentities());
+    verify(indexingService, never()).unindex(any(), org.mockito.ArgumentMatchers.eq(documentId));
     // john placed outside by the membership given: his entry goes too
     assertEquals(List.of("john"), exposureStorage.revokeOutsideAccess(space, documentId, user -> false).outsideIdentities());
   }
@@ -1002,7 +1006,11 @@ class RecycleBinSpaceSecurityRepositoryTest {
     };
     NodeHierarchyCreator creator = mock(NodeHierarchyCreator.class);
     when(creator.getJcrPath("groupsPath")).thenReturn("/Groups");
-    JCRSpaceDocumentsExposureStorage failing = new JCRSpaceDocumentsExposureStorage(repositoryService, creator, trashStorage, refusing) {
+    JCRSpaceDocumentsExposureStorage failing = new JCRSpaceDocumentsExposureStorage(repositoryService,
+                                                                                    creator,
+                                                                                    trashStorage,
+                                                                                    refusing,
+                                                                                    indexingService) {
       @Override
       protected DocumentSpaceGuard getDocumentSpaceGuard() {
         return binGuard;
@@ -1093,7 +1101,10 @@ class RecycleBinSpaceSecurityRepositoryTest {
 
   /**
    * A quarantined document of the space is listed and revoked as one of the
-   * trash is. Mutant: the quarantine left out of the revoke.
+   * trash is, and its unindex is queued once its list is saved: the list the
+   * repository holds at that moment names the stranger no more. Mutants: the
+   * quarantine left out of the revoke; no unindex queued; the unindex queued
+   * ahead of the save.
    */
   @Test
   void aQuarantinedDocumentIsListedAndRevokedAsADocumentOfTheTrashIs() throws Exception {
@@ -1102,12 +1113,18 @@ class RecycleBinSpaceSecurityRepositoryTest {
     SharedOutsideDocument listed = outsideAccess();
     assertEquals(List.of("stranger"), listed.outsideIdentities());
     assertTrue(listed.trashed());
+    List<Set<String>> savedWhenUnindexed = new ArrayList<>();
+    org.mockito.Mockito.doAnswer(invocation -> {
+      savedWhenUnindexed.add(accessList().keySet());
+      return null;
+    }).when(indexingService).unindex("file", documentId);
 
     SharedOutsideDocument revoked = exposureStorage.revokeOutsideAccess(space, documentId, "john"::equals);
 
     assertEquals(List.of("stranger"), revoked.outsideIdentities());
     assertTrue(revoked.trashed());
     assertEquals(Set.of("john"), accessList().keySet());
+    assertEquals(List.of(Set.of("john")), savedWhenUnindexed);
     assertNull(outsideAccess());
   }
 
@@ -1419,7 +1436,12 @@ class RecycleBinSpaceSecurityRepositoryTest {
                                                       mock(LinkManager.class),
                                                       trashService,
                                                       repositoryService);
-    exposureStorage = new JCRSpaceDocumentsExposureStorage(repositoryService, nodeHierarchyCreator, trashStorage, trashService) {
+    indexingService = mock(IndexingService.class);
+    exposureStorage = new JCRSpaceDocumentsExposureStorage(repositoryService,
+                                                           nodeHierarchyCreator,
+                                                           trashStorage,
+                                                           trashService,
+                                                           indexingService) {
       @Override
       protected DocumentSpaceGuard getDocumentSpaceGuard() {
         return guard;

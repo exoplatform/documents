@@ -78,7 +78,7 @@
         {{ $t(errorKey) }}
       </div>
       <div
-        v-else-if="!loading"
+        v-else-if="!loading && !size"
         id="DocumentsSharedOutsideEmpty"
         class="pa-5 text-subtitle">
         {{ $t('documents.spaceSettings.sharedOutside.empty') }}
@@ -177,19 +177,22 @@ export default {
       }
       this.revoking = document.id;
       return this.$spaceDocumentsExposureService.revokeOutsideShares(this.spaceId, document.id)
-        .then(() => {
-          this.documents = this.documents.filter(listed => listed.id !== document.id);
-          this.updateSize(Math.max(this.size - 1, 0));
-        })
+        .then(() => this.removeRow(document))
         .catch(error => {
           // no longer a document of the space: it is no row of the list either
           if (error?.status === 404) {
-            this.documents = this.documents.filter(listed => listed.id !== document.id);
-            this.updateSize(Math.max(this.size - 1, 0));
+            this.removeRow(document);
           }
           this.$root.$emit('alert-message', this.$t(this.errorLabelKey(error, 'documents.spaceSettings.sharedOutside.revoke.error')), 'error');
         })
         .finally(() => this.revoking = null);
+    },
+    // a document leaves the list; when it was the last row loaded and others
+    // remain, the next ones are loaded in its place
+    removeRow(document) {
+      this.documents = this.documents.filter(listed => listed.id !== document.id);
+      this.updateSize(Math.max(this.size - 1, 0));
+      return !this.documents.length && this.size ? this.loadPage(0) : null;
     },
     // the label of the code a refusal answers, when it has one
     errorLabelKey(error, fallback) {

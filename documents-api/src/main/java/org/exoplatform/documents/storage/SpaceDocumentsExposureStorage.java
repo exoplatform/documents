@@ -97,8 +97,11 @@ public interface SpaceDocumentsExposureStorage {
    * place of its entries, those of its folder's list that are inside the
    * space (the folder a document of the trash or of the quarantine goes back
    * to), or those of the drive root's when that folder names none or is gone:
-   * the space still reads the document and nobody outside gains anything. A
-   * shortcut is left as it is. The document is written in one save.
+   * the identities inside the space that this folder names then hold on the
+   * document the rights the folder gives them, and nobody outside gains
+   * anything. A shortcut is left as it is. The document is written in one
+   * save; a quarantined file is kept out of the index, its unindex queued
+   * after the write.
    *
    * @param space the space the document must still belong to
    * @param documentId the document's identifier

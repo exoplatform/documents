@@ -40,10 +40,12 @@ import javax.jcr.query.Query;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
+import org.exoplatform.commons.search.index.IndexingService;
 import org.exoplatform.documents.model.ExposedDocument;
 import org.exoplatform.documents.model.SharedOutsideDocument;
 import org.exoplatform.documents.storage.SpaceDocumentsExposureStorage;
 import org.exoplatform.documents.storage.TrashStorage;
+import org.exoplatform.documents.storage.jcr.upgrade.CreatorAccessUpgradeService;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.documents.storage.jcr.util.NodeTypeConstants;
 import org.exoplatform.services.cms.documents.TrashService;
@@ -100,14 +102,18 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
 
   private final TrashService         trashService;
 
+  private final IndexingService      indexingService;
+
   public JCRSpaceDocumentsExposureStorage(RepositoryService repositoryService,
                                           NodeHierarchyCreator nodeHierarchyCreator,
                                           TrashStorage trashStorage,
-                                          TrashService trashService) {
+                                          TrashService trashService,
+                                          IndexingService indexingService) {
     this.repositoryService = repositoryService;
     this.nodeHierarchyCreator = nodeHierarchyCreator;
     this.trashStorage = trashStorage;
     this.trashService = trashService;
+    this.indexingService = indexingService;
   }
 
   @Override
@@ -210,12 +216,17 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
         return null;
       }
       SpaceAccessClassifier classifier = newClassifier(session, space, isMember);
-      Set<String> removed = new TreeSet<>(removeOutsideEntries(session, space, node, classifier));
-      if (inTrash) {
-        removed.addAll(dropOutsideAccessKeptForRestore(node, classifier));
-      }
-      if (!removed.isEmpty()) {
-        node.save();
+      Set<String> removed = new TreeSet<>();
+      try {
+        removed.addAll(removeOutsideEntries(session, space, node, classifier));
+        if (inTrash) {
+          removed.addAll(dropOutsideAccessKeptForRestore(node, classifier));
+        }
+        if (!removed.isEmpty()) {
+          node.save();
+        }
+      } finally {
+        unindexIfQuarantined(node, documentId);
       }
       return new SharedOutsideDocument(toExposedDocument(node, documentId), List.copyOf(removed), inTrash || isQuarantined(node));
     } catch (RepositoryException e) {
@@ -223,6 +234,29 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
           + " could not be removed", e);
     } finally {
       sessionProvider.close();
+    }
+  }
+
+  /**
+   * Queues the unindex of a quarantined document once a revoke wrote it, or
+   * failed on it. A change of a node's access list out of the trash queues
+   * the reindex of its file (ecms FileIndexerAction) as it is written, before
+   * the save, and the quarantine is out of the trash, while a quarantined
+   * file is kept out of the index. Queued after that reindex, the unindex is
+   * the one that stands: an indexing batch runs its deletes first and drops
+   * its updates of the same file. A document the index does not hold loses
+   * nothing by it. An unindex that could not be queued is logged, and the
+   * revoke's own outcome stands.
+   */
+  private void unindexIfQuarantined(Node node, String documentId) {
+    try {
+      if (isQuarantined(node)) {
+        indexingService.unindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, ((ExtendedNode) node).getIdentifier());
+      }
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.warn("The unindex of document {} could not be queued after a revoke: if it is quarantined, the index may serve it",
+               documentId,
+               e);
     }
   }
 
