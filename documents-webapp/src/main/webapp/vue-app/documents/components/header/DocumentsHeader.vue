@@ -286,9 +286,9 @@ export default {
         this.tabsExtensions= {};
       }
       extensions.forEach(extension => {
-        this.viewList.push({'id': extension.id, 'name': extension.labelKey, 'enabled': !(this.$root.settings?.enabledViewList?.length !== 0) || this.$root.settings.enabledViewList.includes(extension.id)});
+        this.viewList.push({'id': extension.id, 'name': extension.labelKey, 'enabled': !(this.$root.settings?.enabledViewList?.length > 0) || this.$root.settings.enabledViewList.includes(extension.id)});
       });
-      if (!this.$root.settings.enabledViewList || this.$root.settings.enabledViewList.length > 0)
+      if (this.$root.settings.enabledViewList?.length > 0)
       {
         extensions = extensions.filter(item => this.$root.settings.enabledViewList.includes(item.id));
       }
