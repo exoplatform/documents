@@ -613,6 +613,37 @@ class JCRSpaceDocumentsExposureStorageTest {
     verify(document).save();
   }
 
+  /**
+   * The turn-on takes the everyone entry off a quarantined document that has a
+   * public link: that write queues its reindex too, so its unindex is queued
+   * after it, saved or refused; a document of the drive has none queued.
+   * Mutant: no unindex queued.
+   */
+  @Test
+  void linkRemovalQueuesTheUnindexOfAQuarantinedDocument() throws Exception {
+    ExtendedNode document = quarantined("doc");
+    accessList(document, "owner", "any");
+    ExtendedNode live = node("live", DRIVE_ROOT + "/live.pdf", "nt:file", "owner");
+    when(guard.getDocumentSpace(live)).thenReturn(space);
+    accessList(live, "owner", "any");
+
+    storage.prepareLinkRemoval(space, "doc", true);
+    storage.prepareLinkRemoval(space, "live", true);
+
+    InOrder order = inOrder(document, indexingService);
+    order.verify(document).removePermission("any");
+    order.verify(document).save();
+    order.verify(indexingService).unindex("file", "doc");
+    verify(live).save();
+    verify(indexingService, never()).unindex("file", "live");
+
+    ExtendedNode refused = quarantined("refused");
+    accessList(refused, "owner", "any");
+    org.mockito.Mockito.doThrow(new javax.jcr.RepositoryException("refused")).when(refused).save();
+    assertThrows(IllegalStateException.class, () -> storage.prepareLinkRemoval(space, "refused", true));
+    verify(indexingService).unindex("file", "refused");
+  }
+
   @Test
   void linkRemovalTakesEveryoneOffOnATurnOn() throws Exception {
     ExtendedNode document = node("doc", DRIVE_ROOT + "/doc.pdf", "nt:file", "owner");

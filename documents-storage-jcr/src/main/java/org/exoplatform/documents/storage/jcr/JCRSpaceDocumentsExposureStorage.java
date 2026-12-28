@@ -258,15 +258,15 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
   }
 
   /**
-   * Queues the unindex of a quarantined document once a revoke wrote it, or
-   * failed on it. A change of a node's access list out of the trash queues
+   * Queues the unindex of a quarantined document once its access list was
+   * written, or its write failed. A change of a node's access list out of the trash queues
    * the reindex of its file (ecms FileIndexerAction) as it is written, before
    * the save, and the quarantine is out of the trash, while a quarantined
    * file is kept out of the index. Queued after that reindex, the unindex is
    * the one that stands: an indexing batch runs its deletes first and drops
    * its updates of the same file. A document the index does not hold loses
-   * nothing by it. An unindex that could not be queued is logged, and the
-   * revoke's own outcome stands.
+   * nothing by it. An unindex that could not be queued is logged, and
+   * the outcome of the write stands.
    */
   private void unindexIfQuarantined(Node node, String documentId) {
     try {
@@ -274,7 +274,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
         indexingService.unindex(CreatorAccessUpgradeService.FILE_INDEXING_TYPE, ((ExtendedNode) node).getIdentifier());
       }
     } catch (RepositoryException | RuntimeException e) {
-      LOG.warn("The unindex of document {} could not be queued after a revoke: if it is quarantined, the index may serve it",
+      LOG.warn("The unindex of document {} could not be queued after a change of its access: if it is quarantined, the index may serve it",
                documentId,
                e);
     }
@@ -855,14 +855,18 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
     if (!listed && !kept) {
       return false;
     }
-    checkOut(node);
-    if (listed) {
-      ((ExtendedNode) node).removePermission(IdentityConstants.ANY);
+    try {
+      checkOut(node);
+      if (listed) {
+        ((ExtendedNode) node).removePermission(IdentityConstants.ANY);
+      }
+      if (kept) {
+        trashService.dropReadAccess(node, IdentityConstants.ANY);
+      }
+      node.save();
+    } finally {
+      unindexIfQuarantined(node, ((ExtendedNode) node).getIdentifier());
     }
-    if (kept) {
-      trashService.dropReadAccess(node, IdentityConstants.ANY);
-    }
-    node.save();
     return true;
   }
 
