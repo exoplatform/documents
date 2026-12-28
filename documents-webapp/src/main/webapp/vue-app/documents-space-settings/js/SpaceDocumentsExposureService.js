@@ -41,6 +41,49 @@ export function getPublicLinkDocuments(spaceId, offset, limit) {
   });
 }
 
+// Reads a page of a space's documents shared outside the space, sorted by
+// name, for a manager of a space that keeps its documents inside:
+// {documents: [{id, name, fileType, trashed, recipients: [{type, id, displayName, avatarUrl}]}], size, offset, limit}
+export function getSharedOutsideDocuments(spaceId, offset, limit) {
+  return fetch(`${sharedOutsideUrl(spaceId)}?offset=${offset || 0}&limit=${limit || 20}`, {
+    credentials: 'include',
+  }).then(resp => {
+    if (!resp?.ok) {
+      return refused(resp);
+    }
+    return resp.json();
+  });
+}
+
+// Removes every share outside the space of one of its documents
+export function revokeOutsideShares(spaceId, documentId) {
+  return fetch(`${sharedOutsideUrl(spaceId)}/${encodeURIComponent(documentId)}`, {
+    method: 'DELETE',
+    credentials: 'include',
+  }).then(resp => {
+    if (!resp?.ok) {
+      return refused(resp);
+    }
+  });
+}
+
+// A refusal of the shared-outside entries answers a message code and nothing
+// else: the error carries it as its code, which is also the key of its label
+function refused(resp) {
+  return resp.text()
+    .catch(() => '')
+    .then(text => {
+      const error = toError(resp);
+      error.code = text && text.startsWith('documents.space.exposure.') && text.trim() || null;
+      throw error;
+    });
+}
+
+// The entries of the shared-outside list, served by the documents webapp's own REST
+function sharedOutsideUrl(spaceId) {
+  return `/documents-portlet/rest/space/${spaceId}/exposure/sharedOutside`;
+}
+
 function toError(resp) {
   const error = new Error(`HTTP ${resp?.status}`);
   error.status = resp?.status;

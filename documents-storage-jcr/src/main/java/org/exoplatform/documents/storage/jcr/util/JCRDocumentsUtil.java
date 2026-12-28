@@ -1387,7 +1387,12 @@ public class JCRDocumentsUtil {
     }
   }
 
-  private static Map<String, String[]> toPermissions(ExtendedNode node) throws RepositoryException {
+  /**
+   * @param node a node
+   * @return the access list in effect on the node, its own or the one it reads
+   *         from its folder, as the permission API takes one
+   */
+  public static Map<String, String[]> toPermissions(ExtendedNode node) throws RepositoryException {
     Map<String, List<String>> permissions = new LinkedHashMap<>();
     for (AccessControlEntry entry : node.getACL().getPermissionEntries()) {
       permissions.computeIfAbsent(entry.getIdentity(), identity -> new ArrayList<>()).add(entry.getPermission());

@@ -520,6 +520,25 @@ class JCRSpaceDocumentsExposureStorageTest {
     assertThrows(IllegalStateException.class, () -> storage.getSpaceDocuments(space, List.of("broken")));
   }
 
+  /**
+   * A revoke is one save: when one of its writes fails, the document is left
+   * unsaved, the entries already taken off in the session included, and the
+   * failure is passed on. Mutant: a save ahead of the last write.
+   */
+  @Test
+  void aRevokeWhoseWriteFailsMidwayLeavesTheDocumentUnsaved() throws Exception {
+    driveRoot("*:/spaces/team");
+    ExtendedNode document = trashed("doc");
+    accessList(document, "*:/spaces/team", "stranger");
+    keptForRestore(document, List.of("any"), List.of());
+    org.mockito.Mockito.doThrow(new javax.jcr.RepositoryException("locked")).when(trashService).dropReadAccess(document, "any");
+
+    assertThrows(IllegalStateException.class, () -> storage.revokeOutsideAccess(space, "doc", Set.of("mary")::contains));
+
+    verify(document).removePermission("stranger");
+    verify(document, never()).save();
+  }
+
   @Test
   void linkRemovalTakesEveryoneOffOnATurnOn() throws Exception {
     ExtendedNode document = node("doc", DRIVE_ROOT + "/doc.pdf", "nt:file", "owner");

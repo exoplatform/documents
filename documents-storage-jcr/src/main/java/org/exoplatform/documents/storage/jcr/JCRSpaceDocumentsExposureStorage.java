@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Predicate;
 
 import javax.jcr.ItemNotFoundException;
@@ -40,6 +41,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
 import org.exoplatform.documents.model.ExposedDocument;
+import org.exoplatform.documents.model.SharedOutsideDocument;
 import org.exoplatform.documents.storage.SpaceDocumentsExposureStorage;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
@@ -60,9 +62,9 @@ import org.exoplatform.social.core.space.model.Space;
 import io.meeds.social.space.security.util.SpaceAccessClassifier;
 
 /**
- * Reads what a space's documents expose outside the space through a system
- * session: the caller checks, before it calls, that the user may manage the
- * space.
+ * Reads what a space's documents expose outside the space, and takes it off
+ * them, through a system session: the caller checks, before it calls, that
+ * the user may manage the space.
  */
 @Component
 public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureStorage {
@@ -129,22 +131,15 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
   }
 
   @Override
-  public List<ExposedDocument> getSharedOutsideDocuments(Space space, Predicate<String> isMember, Set<String> everyoneIgnored) {
+  public List<SharedOutsideDocument> getOutsideAccess(Space space, Predicate<String> isMember, Set<String> everyoneIgnored) {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       Session session = getSystemSession(sessionProvider);
       String driveRootPath = getDriveRootPath(space);
-      Set<String> driveRootIdentities = new HashSet<>();
-      if (session.itemExists(driveRootPath)) {
-        Map<String, List<String>> driveRootAccessList = getDocumentSpaceGuard().getAccessList((Node) session.getItem(driveRootPath));
-        if (driveRootAccessList != null) {
-          driveRootIdentities.addAll(driveRootAccessList.keySet());
-        }
-      }
-      SpaceAccessClassifier classifier = new SpaceAccessClassifier(space.getGroupId(), isMember, driveRootIdentities);
+      SpaceAccessClassifier classifier = newClassifier(session, space, isMember);
 
       Map<String, Node> linkedDocuments = getDocumentsHoldingEveryone(session, space, everyoneIgnored);
-      List<ExposedDocument> documents = new ArrayList<>();
+      List<SharedOutsideDocument> documents = new ArrayList<>();
       addSharedOutsideDocuments(session,
                                 String.format(ACCESS_LISTS_QUERY, driveRootPath),
                                 null,
@@ -199,6 +194,38 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
     }
   }
 
+  @Override
+  public SharedOutsideDocument revokeOutsideAccess(Space space, String documentId, Predicate<String> isMember) {
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    try {
+      Session session = getSystemSession(sessionProvider);
+      Node node = getNode(session, documentId);
+      if (node == null || node.isNodeType(NodeTypeConstants.EXO_SYMLINK) || !belongsToSpace(node, space)) {
+        return null;
+      }
+      boolean inTrash = trashStorage.isInTrash(node);
+      // the list selects the drive, the trash and the quarantine: a node of the
+      // space's group out of them is no document of its drive
+      if (!inTrash && !isQuarantined(node) && !node.getPath().startsWith(getDriveRootPath(space) + "/")) {
+        return null;
+      }
+      SpaceAccessClassifier classifier = newClassifier(session, space, isMember);
+      Set<String> removed = new TreeSet<>(removeOutsideEntries(session, space, node, classifier));
+      if (inTrash) {
+        removed.addAll(dropOutsideAccessKeptForRestore(node, classifier));
+      }
+      if (!removed.isEmpty()) {
+        node.save();
+      }
+      return new SharedOutsideDocument(toExposedDocument(node, documentId), List.copyOf(removed), inTrash || isQuarantined(node));
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("The access outside space " + space.getId() + " of document " + documentId
+          + " could not be removed", e);
+    } finally {
+      sessionProvider.close();
+    }
+  }
+
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
     return DocumentSpaceGuard.getInstance();
   }
@@ -226,7 +253,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
                                          SpaceAccessClassifier classifier,
                                          Set<String> everyoneIgnored,
                                          Map<String, Node> linkedDocuments,
-                                         List<ExposedDocument> documents) throws RepositoryException {
+                                         List<SharedOutsideDocument> documents) throws RepositoryException {
     Query query = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL);
     NodeIterator nodes = query.execute().getNodes();
     Map<String, Map<String, List<String>>> itemsDeletedBelow = new HashMap<>();
@@ -255,10 +282,191 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
         identities = new HashSet<>(identities);
         identities.addAll(inherited);
       }
-      if (classifier.hasOutsideEntry(identities)) {
-        documents.add(toExposedDocument(node, documentId));
+      List<String> outsideIdentities = identities.stream().filter(classifier::isOutside).distinct().sorted().toList();
+      if (!outsideIdentities.isEmpty()) {
+        // only the trash and the quarantine are listed for one space among others
+        documents.add(new SharedOutsideDocument(toExposedDocument(node, documentId), outsideIdentities, belongingSpace != null));
       }
     }
+  }
+
+  /**
+   * @return what places an entry inside or outside the space: the space's own
+   *         group, its members as isMember tells them, and the identities of
+   *         the access list of its drive root
+   */
+  private SpaceAccessClassifier newClassifier(Session session, Space space, Predicate<String> isMember) throws RepositoryException {
+    String driveRootPath = getDriveRootPath(space);
+    Set<String> driveRootIdentities = new HashSet<>();
+    if (session.itemExists(driveRootPath)) {
+      Map<String, List<String>> driveRootAccessList = getDocumentSpaceGuard().getAccessList((Node) session.getItem(driveRootPath));
+      if (driveRootAccessList != null) {
+        driveRootIdentities.addAll(driveRootAccessList.keySet());
+      }
+    }
+    return new SpaceAccessClassifier(space.getGroupId(), isMember, driveRootIdentities);
+  }
+
+  /**
+   * Takes the entries of the identities outside the space off the node's own
+   * access list, through its permission API: every entry of such an identity
+   * at once. A list that names no other identity would be left with no entry,
+   * which nobody of the space would read: the node takes instead the entries
+   * {@link #getInsideEntries} gives. A node that carries no list of its own is
+   * left unwritten.
+   *
+   * @return the identities taken off, left unsaved
+   */
+  private List<String> removeOutsideEntries(Session session,
+                                            Space space,
+                                            Node node,
+                                            SpaceAccessClassifier classifier) throws RepositoryException {
+    Map<String, List<String>> accessList = getDocumentSpaceGuard().getAccessList(node);
+    if (accessList == null) {
+      return List.of();
+    }
+    List<String> outsideIdentities = accessList.keySet().stream().filter(classifier::isOutside).toList();
+    if (outsideIdentities.isEmpty()) {
+      return outsideIdentities;
+    }
+    Map<String, String[]> insideEntries = outsideIdentities.size() == accessList.size() ? getInsideEntries(session,
+                                                                                                           space,
+                                                                                                           node,
+                                                                                                           classifier)
+                                                                                        : Map.of();
+    if (insideEntries.isEmpty()) {
+      for (String identity : outsideIdentities) {
+        ((ExtendedNode) node).removePermission(identity);
+      }
+    } else {
+      // a list set replaces the node's own: its outside entries leave with it
+      ((ExtendedNode) node).setPermissions(insideEntries);
+    }
+    return outsideIdentities;
+  }
+
+  /**
+   * @return the entries a node takes in place of a list that named only
+   *         identities outside the space: those of the list in effect on its
+   *         folder that name an identity inside the space or, when that
+   *         folder names none or is gone, those of the list of the space's
+   *         drive root. The folder of a node of the trash or of the
+   *         quarantine is the one it goes back to. No entry outside the space
+   *         is among them.
+   */
+  private Map<String, String[]> getInsideEntries(Session session,
+                                                 Space space,
+                                                 Node node,
+                                                 SpaceAccessClassifier classifier) throws RepositoryException {
+    Node folder = getFolder(session, node);
+    Map<String, String[]> entries = folder == null ? Map.of()
+                                                   : withoutOutsideEntries(JCRDocumentsUtil.toPermissions((ExtendedNode) folder), classifier);
+    String driveRootPath = getDriveRootPath(space);
+    if (entries.isEmpty() && session.itemExists(driveRootPath)) {
+      entries = withoutOutsideEntries(JCRDocumentsUtil.toPermissions((ExtendedNode) session.getItem(driveRootPath)), classifier);
+    }
+    return entries;
+  }
+
+  /**
+   * @return the folder a node lies in or, for a node of the trash or of the
+   *         quarantine, the folder it goes back to: for a node deleted with a
+   *         folder above it, which goes back with it, the nearest of those
+   *         folders that carries a list of its own, and when none does, or for
+   *         a node deleted itself, the folder the deleted item is restored to.
+   *         Null when that folder no longer exists or the node leads to no
+   *         deleted item.
+   */
+  private Node getFolder(Session session, Node node) throws RepositoryException {
+    if (isQuarantined(node)) {
+      String restoreFolder = getRestoreFolder(node);
+      return restoreFolder == null ? null : getNodeAt(session, restoreFolder);
+    }
+    if (!trashStorage.isInTrash(node)) {
+      return node.getParent();
+    }
+    Node item = node;
+    while (!isTrashItem(item)) {
+      item = item.getParent();
+      if (!trashStorage.isInTrash(item)) {
+        return null;
+      }
+      if (item.isNodeType(NodeTypeConstants.EXO_PRIVILEGEABLE)) {
+        return item;
+      }
+    }
+    String restoreFolder = getRestoreFolder(item);
+    return restoreFolder == null ? null : getNodeAt(session, restoreFolder);
+  }
+
+  /** Whether a node of the trash is what was deleted, and not a node deleted with a folder above it */
+  private static boolean isTrashItem(Node node) throws RepositoryException {
+    return node.isNodeType(NodeTypeConstants.EXO_RESTORE_LOCATION) && !node.isNodeType(NodeTypeConstants.EXO_RECYCLE_BIN_FOLDER)
+        && node.hasProperty(NodeTypeConstants.RESTORE_PATH);
+  }
+
+  private static Map<String, String[]> withoutOutsideEntries(Map<String, String[]> entries, SpaceAccessClassifier classifier) {
+    Map<String, String[]> insideEntries = new java.util.LinkedHashMap<>();
+    entries.forEach((identity, permissions) -> {
+      if (!classifier.isOutside(identity)) {
+        insideEntries.put(identity, permissions);
+      }
+    });
+    return insideEntries;
+  }
+
+  /**
+   * Takes off a node of the trash what its restore would give back to an
+   * identity outside the space: the readers and the spaces it keeps, and the
+   * entries it inherited, which it takes as its own list when restored to the
+   * root of its drive.
+   *
+   * @return the identities dropped, a kept space as the entry of all its
+   *         members, left unsaved
+   */
+  private List<String> dropOutsideAccessKeptForRestore(Node node, SpaceAccessClassifier classifier) throws RepositoryException {
+    List<String> dropped = new ArrayList<>();
+    if (node.isNodeType(TrashService.EXO_RESTORE_ACCESS)) {
+      for (String reader : readValues(node, TrashService.RESTORE_READERS)) {
+        if (classifier.isOutside(reader)) {
+          trashService.dropReadAccess(node, reader);
+          dropped.add(reader);
+        }
+      }
+      for (String groupId : readValues(node, TrashService.RESTORE_SPACES)) {
+        String identity = "*:" + groupId;
+        if (classifier.isOutside(identity)) {
+          trashService.dropSpaceShare(node, groupId);
+          dropped.add(identity);
+        }
+      }
+    }
+    List<String> entries = readValues(node, NodeTypeConstants.RECYCLE_BIN_PERMISSIONS);
+    List<String> kept = new ArrayList<>();
+    for (String entry : entries) {
+      String identity = getEntryIdentity(entry);
+      if (identity != null && classifier.isOutside(identity)) {
+        dropped.add(identity);
+      } else {
+        kept.add(entry);
+      }
+    }
+    if (kept.size() < entries.size()) {
+      checkOut(node);
+      node.setProperty(NodeTypeConstants.RECYCLE_BIN_PERMISSIONS, kept.toArray(new String[0]));
+    }
+    return dropped;
+  }
+
+  /** A checked-in node takes no change: it is checked out first, at once. */
+  private static void checkOut(Node node) throws RepositoryException {
+    if (!node.isCheckedOut()) {
+      node.checkout();
+    }
+  }
+
+  private static boolean isQuarantined(Node node) throws RepositoryException {
+    return node.getPath().startsWith(QUARANTINE_ROOT + "/");
   }
 
   /**
@@ -545,9 +753,7 @@ public class JCRSpaceDocumentsExposureStorage implements SpaceDocumentsExposureS
     if (!listed && !kept) {
       return false;
     }
-    if (!node.isCheckedOut()) {
-      node.checkout();
-    }
+    checkOut(node);
     if (listed) {
       ((ExtendedNode) node).removePermission(IdentityConstants.ANY);
     }

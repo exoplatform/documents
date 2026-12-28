@@ -19,6 +19,7 @@ package org.exoplatform.documents.service;
 
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,9 +36,17 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.model.ExposedDocument;
 import org.exoplatform.documents.model.ExposedDocumentPage;
 import org.exoplatform.documents.model.PublicDocumentLink;
+import org.exoplatform.documents.model.SharedOutsideDocument;
+import org.exoplatform.documents.model.SharedOutsideDocumentPage;
+import org.exoplatform.documents.model.SharedOutsideRecipient;
 import org.exoplatform.documents.model.SpaceDocumentsExposure;
+import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.PublicDocumentLinkStorage;
 import org.exoplatform.documents.storage.SpaceDocumentsExposureStorage;
+import org.exoplatform.services.log.ExoLogger;
+import org.exoplatform.services.log.Log;
+import org.exoplatform.social.core.identity.model.Identity;
+import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
@@ -53,6 +62,18 @@ public class SpaceDocumentsExposureServiceImpl implements SpaceDocumentsExposure
   public static final String                      NOT_ALLOWED_MESSAGE  = "documents.space.exposure.notAllowed";
 
   public static final String                      INVALID_PAGE_MESSAGE = "documents.space.exposure.invalidPage";
+
+  /** The refusal of the shared-outside list and of a revoke while the space does not keep its documents inside */
+  public static final String                      NOT_KEPT_INSIDE_MESSAGE = "documents.space.exposure.notKeptInside";
+
+  /** The largest page of the shared-outside list */
+  public static final int                         MAX_PAGE_SIZE        = 100;
+
+  /** The source the log gives a share a manager revoked */
+  public static final String                      REVOKE_SOURCE        = "revoke";
+
+  private static final Log                        LOG                  =
+                                                      ExoLogger.getLogger(SpaceDocumentsExposureServiceImpl.class);
 
   private static final Comparator<ExposedDocument> NAME_THEN_ID         =
                                                                        Comparator.comparing(ExposedDocument::name,
@@ -70,6 +91,12 @@ public class SpaceDocumentsExposureServiceImpl implements SpaceDocumentsExposure
 
   @Autowired
   private PublicDocumentLinkStorage               publicDocumentLinkStorage;
+
+  @Autowired
+  private DocumentFileStorage                     documentFileStorage;
+
+  @Autowired
+  private IdentityManager                         identityManager;
 
   private int                                     linksPageSize        = LINKS_PAGE_SIZE;
 
@@ -125,6 +152,45 @@ public class SpaceDocumentsExposureServiceImpl implements SpaceDocumentsExposure
         }
       }
     } while (links.size() == linksPageSize);
+  }
+
+  @Override
+  public SharedOutsideDocumentPage getSharedOutsideDocuments(long spaceId,
+                                                             int offset,
+                                                             int limit,
+                                                             String username) throws ObjectNotFoundException,
+                                                                              IllegalAccessException {
+    Space space = getManagedSpaceKeepingDocumentsInside(spaceId, username);
+    if (offset < 0 || limit <= 0 || limit > MAX_PAGE_SIZE) {
+      throw new IllegalArgumentException(INVALID_PAGE_MESSAGE);
+    }
+    // with the setting on, no everyone entry is about to be taken off: each counts
+    List<SharedOutsideDocument> documents = exposureStorage.getOutsideAccess(space, getListingMembership(space), Set.of())
+                                                           .stream()
+                                                           .sorted(Comparator.comparing(SharedOutsideDocument::document,
+                                                                                        NAME_THEN_ID))
+                                                           .toList();
+    int from = Math.min(offset, documents.size());
+    int to = (int) Math.min((long) from + limit, documents.size());
+    return new SharedOutsideDocumentPage(documents.subList(from, to), documents.size());
+  }
+
+  @Override
+  public void revokeOutsideShares(long spaceId, String documentId, String username) throws ObjectNotFoundException,
+                                                                                    IllegalAccessException {
+    Space space = getManagedSpaceKeepingDocumentsInside(spaceId, username);
+    SharedOutsideDocument revoked = exposureStorage.revokeOutsideAccess(space, documentId, getCommittedMembership(spaceId));
+    if (revoked == null) {
+      throw new ObjectNotFoundException("Document " + documentId + " is not a document of space " + spaceId);
+    }
+    for (String identity : revoked.outsideIdentities()) {
+      SpaceSecurityAudit.shareRevoked(spaceId, documentId, identity, username, REVOKE_SOURCE);
+    }
+    // the links to a document of the trash went to the trash with it; those
+    // to a quarantined one stay in their Shared folders
+    if (!revoked.outsideIdentities().isEmpty() && !documentFileStorage.isDocumentInTrash(documentId)) {
+      revoked.recipients().forEach(recipient -> removeSharedLink(documentId, recipient));
+    }
   }
 
   /**
@@ -189,6 +255,59 @@ public class SpaceDocumentsExposureServiceImpl implements SpaceDocumentsExposure
       members.addAll(Arrays.asList(space.getManagers()));
     }
     return members::contains;
+  }
+
+  /**
+   * A removal reads each user's membership from the committed rows (55210
+   * §4.1), once for each user: an entry taken off is taken off for good, so a
+   * stale cache must not place a member outside the space
+   */
+  private Predicate<String> getCommittedMembership(long spaceId) {
+    Map<String, Boolean> members = new HashMap<>();
+    return username -> members.computeIfAbsent(username,
+                                               name -> spaceSecurityService.getCommittedMembers(spaceId, List.of(name))
+                                                                           .contains(name));
+  }
+
+  /**
+   * Removes the link to a revoked document from the Shared folder of a user
+   * or a space it was shared with; everyone and a group hold none. A link that
+   * cannot be removed is logged: the access is revoked all the same, and a
+   * link to a document its holder cannot read is not listed.
+   */
+  private void removeSharedLink(String documentId, SharedOutsideRecipient recipient) {
+    try {
+      Identity identity = switch (recipient.type()) {
+      case USER -> identityManager.getOrCreateUserIdentity(recipient.id());
+      case SPACE -> {
+        Space recipientSpace = spaceService.getSpaceByGroupId(recipient.id());
+        yield recipientSpace == null ? null : identityManager.getOrCreateSpaceIdentity(recipientSpace.getPrettyName());
+      }
+      default -> null;
+      };
+      if (identity != null) {
+        documentFileStorage.unShareDocument(documentId, Long.parseLong(identity.getId()));
+      }
+    } catch (Exception e) {
+      LOG.warn("The link to the revoked document {} could not be removed from the Shared folder of {}",
+               documentId,
+               recipient.id(),
+               e);
+    }
+  }
+
+  /**
+   * @return the space the user manages, when it keeps its documents inside in
+   *         its committed row: the right to take an access off a member's
+   *         document comes with that setting
+   */
+  private Space getManagedSpaceKeepingDocumentsInside(long spaceId, String username) throws ObjectNotFoundException,
+                                                                                     IllegalAccessException {
+    Space space = getManagedSpace(spaceId, username);
+    if (!spaceSecurityService.isDocumentsKeptInside(spaceSecurityService.getSettings(spaceId))) {
+      throw new IllegalAccessException(NOT_KEPT_INSIDE_MESSAGE);
+    }
+    return space;
   }
 
   /**

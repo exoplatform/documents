@@ -18,11 +18,17 @@
 import DocumentsSpaceSettings from './components/DocumentsSpaceSettings.vue';
 import DocumentsKeepInsideConfirmDialog from './components/DocumentsKeepInsideConfirmDialog.vue';
 import DocumentsPublicLinksDrawer from './components/DocumentsPublicLinksDrawer.vue';
+import DocumentsSharedOutsideSetting from './components/DocumentsSharedOutsideSetting.vue';
+import DocumentsSharedOutsideDrawer from './components/DocumentsSharedOutsideDrawer.vue';
+import DocumentsSharedOutsideRecipients from './components/DocumentsSharedOutsideRecipients.vue';
 
 const components = {
   'documents-space-settings': DocumentsSpaceSettings,
   'documents-keep-inside-confirm-dialog': DocumentsKeepInsideConfirmDialog,
   'documents-public-links-drawer': DocumentsPublicLinksDrawer,
+  'documents-shared-outside-setting': DocumentsSharedOutsideSetting,
+  'documents-shared-outside-drawer': DocumentsSharedOutsideDrawer,
+  'documents-shared-outside-recipients': DocumentsSharedOutsideRecipients,
 };
 
 for (const key in components) {
