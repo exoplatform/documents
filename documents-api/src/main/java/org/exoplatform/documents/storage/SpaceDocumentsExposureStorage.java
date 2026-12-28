@@ -93,8 +93,8 @@ public interface SpaceDocumentsExposureStorage {
    * name an identity outside the space, through its permission API, and, in
    * the trash, the readers and the spaces it keeps for its restore and the
    * entries it inherited, which a restore would give back. The entries inside
-   * the space stay; a list that names no identity inside the space takes, in
-   * place of its entries, those of its folder's list that are inside the
+   * the space stay; a list left with nobody of the space, the platform's own
+   * groups not counted, also takes those of its folder's list that are inside the
    * space (the folder a document of the trash or of the quarantine goes back
    * to), or those of the drive root's when that folder names none or is gone:
    * the identities inside the space that this folder names then hold on the

@@ -119,6 +119,10 @@ class RecycleBinSpaceSecurityRepositoryTest {
 
   private static final String                     QUARANTINE  = "/Quarantine";
 
+  private static final String                     ADMINISTRATORS = "*:/platform/administrators";
+
+  private static final String                     PROCESSES   = "*:/platform/processes";
+
   private static final String[]                   EVERY_RIGHT = PermissionType.ALL;
 
   /** The creator of the document, a member of the space, who deletes and restores it */
@@ -220,7 +224,9 @@ class RecycleBinSpaceSecurityRepositoryTest {
                             "member:/spaces/team",
                             EVERY_RIGHT,
                             "redactor:/spaces/team",
-                            new String[] { PermissionType.READ, PermissionType.ADD_NODE }));
+                            new String[] { PermissionType.READ, PermissionType.ADD_NODE },
+                            ADMINISTRATORS,
+                            EVERY_RIGHT));
       session.save();
     } finally {
       session.logout();
@@ -900,7 +906,7 @@ class RecycleBinSpaceSecurityRepositoryTest {
     SharedOutsideDocument revoked = exposureStorage.revokeOutsideAccess(space, documentId, user -> false);
 
     assertEquals(List.of("any", "john"), revoked.outsideIdentities());
-    assertEquals(Set.of("*:/spaces/team", "member:/spaces/team", "redactor:/spaces/team"), accessList().keySet());
+    assertEquals(Set.of("*:/spaces/team", "member:/spaces/team", "redactor:/spaces/team", ADMINISTRATORS), accessList().keySet());
     assertFalse(reads(STRANGER));
     assertTrue(reads(MARY));
 
@@ -925,6 +931,110 @@ class RecycleBinSpaceSecurityRepositoryTest {
     assertFalse(reads(anyone));
     assertFalse(reads(STRANGER));
     assertTrue(reads(MARY));
+    assertNull(outsideAccess());
+  }
+
+  /**
+   * The application adds the platform administrators to each list it saves,
+   * and the root of a space's drive names them: they are nobody of the space.
+   * A document only they and an author who left could open takes its folder's
+   * inside entries and keeps theirs; when that folder names nobody else
+   * either, it takes the drive root's. Mutants: the administrators counted as
+   * someone of the space on the document; on its folder.
+   */
+  @Test
+  void aDocumentLeftToTheAdministratorsOpensToTheMembersOfItsFolder() throws Exception {
+    String[] read = { PermissionType.READ };
+    String membersFolder = addFolder(DOCUMENTS, Map.of("member:/spaces/team", EVERY_RIGHT));
+    moveInto(createAsJohn(DOCUMENTS, Map.of("john", EVERY_RIGHT, ADMINISTRATORS, read)), membersFolder);
+    assertFalse(reads(MARY));
+
+    assertEquals(List.of("john"), exposureStorage.revokeOutsideAccess(space, documentId, user -> false).outsideIdentities());
+
+    assertEquals(Set.of("member:/spaces/team", ADMINISTRATORS), accessList().keySet());
+    assertEquals(List.of(PermissionType.READ), accessList().get(ADMINISTRATORS));
+    assertTrue(reads(MARY));
+
+    String closedFolder = addFolder(DOCUMENTS, Map.of("john", EVERY_RIGHT, ADMINISTRATORS, EVERY_RIGHT));
+    moveInto(createAsJohn(DOCUMENTS, Map.of("john", EVERY_RIGHT, ADMINISTRATORS, EVERY_RIGHT)), closedFolder);
+
+    exposureStorage.revokeOutsideAccess(space, documentId, user -> false);
+
+    assertEquals(Set.of("*:/spaces/team", "member:/spaces/team", "redactor:/spaces/team", ADMINISTRATORS), accessList().keySet());
+    assertTrue(reads(MARY));
+  }
+
+  /**
+   * A document with no list of its own, deleted from a folder only the
+   * administrators and an author who left could open, keeps for a restore to
+   * the root of its drive entries that name somebody of the space once
+   * revoked. Mutant: the entries kept left to the administrators.
+   */
+  @Test
+  void theEntriesADocumentOfTheTrashKeepsAreNotLeftToTheAdministrators() throws Exception {
+    String folderPath = addFolder(DOCUMENTS, Map.of("john", EVERY_RIGHT, ADMINISTRATORS, EVERY_RIGHT));
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      Node document = ((Node) session.getItem(folderPath)).addNode("plan.txt", "nt:file");
+      Node content = document.addNode("jcr:content", "nt:resource");
+      content.setProperty("jcr:data", new ByteArrayInputStream("text".getBytes(StandardCharsets.UTF_8)));
+      content.setProperty("jcr:mimeType", "text/plain");
+      content.setProperty("jcr:lastModified", Calendar.getInstance());
+      document.addMixin("mix:referenceable");
+      session.save();
+      documentId = ((ExtendedNode) document).getIdentifier();
+    } finally {
+      session.logout();
+    }
+    trash(folderPath + "/plan.txt");
+
+    assertEquals(List.of("john"), exposureStorage.revokeOutsideAccess(space, documentId, user -> false).outsideIdentities());
+
+    List<String> kept = valuesOf("exo:recycleBinPermissions");
+    assertTrue(kept.contains("member:/spaces/team read"), kept.toString());
+    assertTrue(kept.contains(ADMINISTRATORS + " read"), kept.toString());
+    assertTrue(kept.stream().noneMatch(entry -> entry.startsWith("john ")), kept.toString());
+    assertEquals(kept.size(), Set.copyOf(kept).size(), kept.toString());
+  }
+
+  /**
+   * The processes administrators open the files of the requests to handle
+   * them: on a folder the processes application creates and in it, in the
+   * trash and in the quarantine too, they are no share, and a revoke leaves
+   * them. Anywhere else they are outside. Mutants: the group outside
+   * everywhere; inside everywhere; the group counted as someone of the space.
+   */
+  @Test
+  void theProcessesAdministratorsAreOutsideButOnTheFoldersProcessesCreates() throws Exception {
+    String[] read = { PermissionType.READ };
+    createAsJohn(DOCUMENTS, Map.of("john", EVERY_RIGHT, PROCESSES, EVERY_RIGHT));
+    assertEquals(List.of(PROCESSES), outsideAccess().outsideIdentities());
+
+    String requestFolder;
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      Node request = ((Node) session.getItem(DOCUMENTS)).addNode("task", "nt:folder").addNode("12", "nt:folder");
+      request.addMixin("mix:referenceable");
+      setPermissions(request, Map.of(ADMINISTRATORS, EVERY_RIGHT, PROCESSES, EVERY_RIGHT, "*:/spaces/team", EVERY_RIGHT));
+      session.save();
+      requestFolder = request.getPath();
+      documentId = ((ExtendedNode) request).getIdentifier();
+    } finally {
+      session.logout();
+    }
+    assertNull(outsideAccess());
+    assertEquals(List.of(), exposureStorage.revokeOutsideAccess(space, documentId, "john"::equals).outsideIdentities());
+
+    String path = moveInto(createAsJohn(DOCUMENTS, Map.of("stranger", read, PROCESSES, EVERY_RIGHT, "john", EVERY_RIGHT)), requestFolder);
+    assertEquals(List.of("stranger"), outsideAccess().outsideIdentities());
+    trash(path);
+    assertEquals(List.of("stranger"), outsideAccess().outsideIdentities());
+
+    // john placed outside: the group left alone is nobody of the space
+    exposureStorage.revokeOutsideAccess(space, documentId, user -> false);
+
+    assertEquals(Set.of(ADMINISTRATORS, PROCESSES, "*:/spaces/team"), accessList().keySet());
+    quarantine(moveInto(createAsJohn(DOCUMENTS, Map.of("john", EVERY_RIGHT, PROCESSES, EVERY_RIGHT)), requestFolder));
     assertNull(outsideAccess());
   }
 
