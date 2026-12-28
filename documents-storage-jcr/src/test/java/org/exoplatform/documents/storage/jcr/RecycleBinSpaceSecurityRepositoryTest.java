@@ -965,6 +965,39 @@ class RecycleBinSpaceSecurityRepositoryTest {
   }
 
   /**
+   * The members open a document shared with everyone alone, but its revoke
+   * would leave it to nobody: what decides is who is left once the outside
+   * entries are gone, so it takes its folder's inside entries. When a member
+   * is left, nobody gains access (481919). Mutant: the entries taken only when
+   * no member could open the document before.
+   */
+  @Test
+  void aDocumentSharedWithEveryoneAloneOpensToTheMembersOfItsFolder() throws Exception {
+    String[] read = { PermissionType.READ };
+    String managersFolder = addFolder(DOCUMENTS, Map.of("manager:/spaces/team", EVERY_RIGHT));
+    String path = moveInto(createAsJohn(DOCUMENTS, Map.of("john", EVERY_RIGHT)), managersFolder);
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      setPermissions((Node) session.getItem(path), Map.of("any", read, ADMINISTRATORS, EVERY_RIGHT));
+      session.save();
+    } finally {
+      session.logout();
+    }
+    assertEquals(Set.of("any", ADMINISTRATORS), accessList().keySet());
+    assertTrue(reads(MARY));
+
+    assertEquals(List.of("any"), exposureStorage.revokeOutsideAccess(space, documentId, "john"::equals).outsideIdentities());
+
+    assertEquals(Set.of("manager:/spaces/team", ADMINISTRATORS), accessList().keySet());
+
+    moveInto(createAsJohn(DOCUMENTS, Map.of("any", read, "john", EVERY_RIGHT, ADMINISTRATORS, EVERY_RIGHT)), managersFolder);
+
+    exposureStorage.revokeOutsideAccess(space, documentId, "john"::equals);
+
+    assertEquals(Set.of("john", ADMINISTRATORS), accessList().keySet());
+  }
+
+  /**
    * A document with no list of its own, deleted from a folder only the
    * administrators and an author who left could open, keeps for a restore to
    * the root of its drive entries that name somebody of the space once
