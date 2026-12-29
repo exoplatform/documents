@@ -34,6 +34,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import org.exoplatform.documents.storage.jcr.webdav.dao.WebDavPathMappingDao;
 import org.exoplatform.documents.storage.jcr.webdav.entity.WebDavPathMappingEntity;
+import org.exoplatform.documents.storage.jcr.webdav.index.WebDavIndexInitializer;
 import org.exoplatform.documents.storage.jcr.webdav.storage.WebDavPathMappingStorage;
 
 /**
@@ -77,6 +78,7 @@ class InMemoryWebDavMappings {
                                                                             .toList());
     storage = new WebDavPathMappingStorage();
     ReflectionTestUtils.setField(storage, "webDavPathMappingDao", dao);
+    ReflectionTestUtils.setField(storage, "indexInitializer", mock(WebDavIndexInitializer.class));
   }
 
   WebDavPathMappingStorage storage() {

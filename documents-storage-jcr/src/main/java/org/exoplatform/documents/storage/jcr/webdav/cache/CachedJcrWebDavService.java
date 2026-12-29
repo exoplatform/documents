@@ -43,6 +43,7 @@ import org.exoplatform.documents.storage.jcr.webdav.cache.elasticsearch.entity.W
 import org.exoplatform.documents.storage.jcr.webdav.cache.elasticsearch.entity.WebDavItemPropertyEntity;
 import org.exoplatform.documents.storage.jcr.webdav.cache.elasticsearch.entity.WebDavItemUserPropertiesEntity;
 import org.exoplatform.documents.storage.jcr.webdav.cache.listener.WebDavCacheUpdaterAction;
+import org.exoplatform.documents.storage.jcr.webdav.index.WebDavIndexInitializer;
 import org.exoplatform.documents.storage.jcr.webdav.plugin.WebdavReadCommandHandler;
 import org.exoplatform.documents.storage.jcr.webdav.plugin.WebdavWriteCommandHandler;
 import org.exoplatform.documents.webdav.model.WebDavException;
@@ -59,23 +60,39 @@ import lombok.SneakyThrows;
 @Service
 public class CachedJcrWebDavService extends JcrWebDavService {
 
-  protected static final Log LOG = ExoLogger.getLogger(CachedJcrWebDavService.class);
+  protected static final Log     LOG = ExoLogger.getLogger(CachedJcrWebDavService.class);
 
-  private WebDavItemDao      webDavItemDao;
+  private WebDavItemDao          webDavItemDao;
+
+  private WebDavIndexInitializer indexInitializer;
+
+  /**
+   * Set at startup, until the cache is emptied
+   */
+  private volatile boolean       cacheEmptyingPending;
 
   public CachedJcrWebDavService(WebdavReadCommandHandler readCommandHandler,
                                 WebdavWriteCommandHandler writeCommandHandler,
                                 RepositoryServiceImpl repositoryService,
                                 UserACL userAcl,
-                                WebDavItemDao webDavItemRepository) {
+                                WebDavItemDao webDavItemRepository,
+                                WebDavIndexInitializer indexInitializer) {
     super(readCommandHandler, writeCommandHandler, repositoryService, userAcl);
     this.webDavItemDao = webDavItemRepository;
+    this.indexInitializer = indexInitializer;
   }
 
   @PostConstruct
   public void init() {
-    // Clear stored Cache on startup
-    webDavItemDao.deleteAll();
+    // Clear stored Cache on startup: the repository's first use empties it, so
+    // that it's emptied before a later use when it can't be now
+    cacheEmptyingPending = true;
+    try {
+      itemDao();
+    } catch (RuntimeException e) {
+      LOG.warn("Can't empty the WebDAV cache at startup: it's emptied before its first use, "
+          + "and WebDAV requests fail until that succeeds. Cause: {}", e.toString());
+    }
     // Add Cache Clear Event Listener
     addCacheEventListener();
   }
@@ -230,20 +247,20 @@ public class CachedJcrWebDavService extends JcrWebDavService {
       return;
     }
 
-    List<WebDavItemEntity> webDavItemEntities = webDavItemDao.findAllByJcrPath(jcrPath);
+    List<WebDavItemEntity> webDavItemEntities = itemDao().findAllByJcrPath(jcrPath);
     if (CollectionUtils.isNotEmpty(webDavItemEntities)) {
       LOG.debug("Clear {} WebDav Item(s) from ES Cache with JCR path '{}' and option drop = '{}'",
                 webDavItemEntities.size(),
                 jcrPath,
                 drop);
       if (drop) {
-        webDavItemDao.deleteAll(webDavItemEntities);
+        itemDao().deleteAll(webDavItemEntities);
       } else {
         webDavItemEntities.stream()
                           .filter(e -> !e.isModified())
                           .forEach(e -> {
                             e.setModified(true);
-                            webDavItemDao.save(e);
+                            itemDao().save(e);
                           });
       }
     }
@@ -257,7 +274,7 @@ public class CachedJcrWebDavService extends JcrWebDavService {
       return;
     }
 
-    List<WebDavItemEntity> parentWebDavItemEntities = webDavItemDao.findAllByJcrPath(parentJcrPath);
+    List<WebDavItemEntity> parentWebDavItemEntities = itemDao().findAllByJcrPath(parentJcrPath);
     if (CollectionUtils.isNotEmpty(parentWebDavItemEntities)) {
       parentWebDavItemEntities.stream()
                               .filter(e -> !e.isModified() || e.isDeep())
@@ -269,13 +286,13 @@ public class CachedJcrWebDavService extends JcrWebDavService {
                                 if (drop) {
                                   e.setDeep(false);
                                 }
-                                webDavItemDao.save(e);
+                                itemDao().save(e);
                               });
     }
   }
 
   private void addChildren(WebDavItem webDavItem, int depth, String baseUri, String username) { // NOSONAR
-    List<WebDavItemEntity> children = webDavItemDao.findByParentWebDavPath(normalizeWebDavPath(webDavItem.getWebDavPath()));
+    List<WebDavItemEntity> children = itemDao().findByParentWebDavPath(normalizeWebDavPath(webDavItem.getWebDavPath()));
     int childrenDepth = depth - 1;
     children.stream()
             .map(c -> {
@@ -331,12 +348,12 @@ public class CachedJcrWebDavService extends JcrWebDavService {
     // row's shared list and are held under their username instead
     List<WebDavItemPropertyEntity> ownProperties = extractUserDependentProperties(webDavItemEntity);
     WebDavItemEntity existingWebDavItemEntity = forceRefreshUsers ? null :
-                                              webDavItemDao.findById(webDavItemEntity.getWebDavPath()).orElse(null);
+                                              itemDao().findById(webDavItemEntity.getWebDavPath()).orElse(null);
     if (existingWebDavItemEntity != null) {
       webDavItemEntity.setDeep(existingWebDavItemEntity.isDeep() || depth > 0);
     }
     webDavItemEntity.setUserProperties(mergeUserProperties(existingWebDavItemEntity, username, ownProperties));
-    webDavItemEntity = webDavItemDao.save(webDavItemEntity);
+    webDavItemEntity = itemDao().save(webDavItemEntity);
     if (CollectionUtils.isNotEmpty(webDavItem.getChildren())) {
       int childrenDepth = depth - 1;
       webDavItem.getChildren().forEach(c -> saveWebDavItem(c, username, forceRefreshUsers, childrenDepth));
@@ -610,7 +627,23 @@ public class CachedJcrWebDavService extends JcrWebDavService {
   }
 
   private WebDavItemEntity findCacheEntry(String webDavPath) {
-    return webDavItemDao.findById(normalizeWebDavPath(webDavPath)).orElse(null);
+    return itemDao().findById(normalizeWebDavPath(webDavPath)).orElse(null);
+  }
+
+  /**
+   * @return the cache repository, once its index exists and, after startup, once
+   *         the cache is emptied
+   */
+  private WebDavItemDao itemDao() {
+    indexInitializer.ensureIndex(WebDavItemEntity.class);
+    if (cacheEmptyingPending) {
+      // No lock, so that no caller waits for another one's call to the search
+      // server: each one that finds the emptying pending does it before it
+      // reads. A failure leaves it pending.
+      indexInitializer.emptyIndex(WebDavItemEntity.class);
+      cacheEmptyingPending = false;
+    }
+    return webDavItemDao;
   }
 
   private String normalizeWebDavPath(String webDavPath) {
