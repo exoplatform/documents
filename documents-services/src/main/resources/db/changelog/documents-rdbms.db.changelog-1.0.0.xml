@@ -82,4 +82,31 @@
         </rollback>
     </changeSet>
 
+    <!-- A document has one public link: of the rows of a document, the latest
+         created, the one with the highest id, is kept, then the document id,
+         which every lookup filters on, becomes unique. Both are one changeset so
+         that an index creation that fails records nothing, and the next start
+         removes the duplicates again before it creates the index. The ids go
+         through a derived table, which MySQL requires of a DELETE. The removed
+         rows are not restored by the rollback. -->
+    <changeSet author="documents" id="1.0.0-exo-93191-01">
+        <sql>
+            DELETE FROM DOCUMENTS_PUBLIC_ACCESS
+             WHERE ID IN (SELECT D.ID
+                            FROM (SELECT O.ID
+                                    FROM DOCUMENTS_PUBLIC_ACCESS O
+                                    JOIN (SELECT NODE_ID, MAX(ID) AS LATEST_ID
+                                            FROM DOCUMENTS_PUBLIC_ACCESS
+                                           GROUP BY NODE_ID
+                                          HAVING COUNT(*) > 1) K
+                                      ON K.NODE_ID = O.NODE_ID AND O.ID &lt; K.LATEST_ID) D)
+        </sql>
+        <createIndex tableName="DOCUMENTS_PUBLIC_ACCESS" indexName="IDX_DOCUMENTS_PUBLIC_ACCESS_01" unique="true">
+            <column name="NODE_ID"/>
+        </createIndex>
+        <rollback>
+            <dropIndex tableName="DOCUMENTS_PUBLIC_ACCESS" indexName="IDX_DOCUMENTS_PUBLIC_ACCESS_01"/>
+        </rollback>
+    </changeSet>
+
 </databaseChangeLog>
