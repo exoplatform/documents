@@ -41,6 +41,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 
+import org.exoplatform.commons.ObjectAlreadyExistsException;
 import org.exoplatform.container.ExoContainer;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.xml.InitParams;
@@ -262,6 +263,60 @@ class DocumentNodeNameContainerTest {
       String folderId = id(subFolder(folderParent, "original"));
       storage.renameDocument(0, folderId, title, AUTHOR);
       assertNode(node(folderId), folderParent, expected.getValue().get(1), title);
+    }
+  }
+
+  /**
+   * A + of a title becomes a space of the node name, and so does a full-width
+   * space
+   */
+  @Test
+  void aTitleWithSuchASignAtAnEndIsAcceptedAndItsNodeNameHasNoSpaceThere() throws Exception {
+    String templateId = template("template.docx");
+    // the title, then the node name of a file, of a folder, of a file made from a template
+    List<List<String>> names = List.of(List.of("C++", "c  .pdf", "c", "c  .docx"),
+                                       List.of("Notes.c++", "notes.c", "notes_c", "notes.c"),
+                                       List.of("+plan", "plan.pdf", "plan", "plan.docx"),
+                                       List.of("\u3000Report.pdf", "report.pdf", "report_pdf", "report.pdf"));
+    for (List<String> expected : names) {
+      String title = expected.get(0);
+
+      Node parent = folder();
+      String fileId = file(parent, "original.pdf", "original.pdf");
+      storage.renameDocument(0, fileId, title, AUTHOR);
+      assertEquals(expected.get(1), node(fileId).getName(), title);
+
+      Node folderParent = folder();
+      String folderId = id(subFolder(folderParent, "original"));
+      storage.renameDocument(0, folderId, title, AUTHOR);
+      assertNode(node(folderId), folderParent, expected.get(2), title);
+
+      Node templateParent = folder();
+      storage.createDocumentFromTemplateDocument(0, templateId, id(templateParent), title, AUTHOR);
+      assertEquals(expected.get(3), children(templateParent).get(0).getName(), title);
+    }
+  }
+
+  @Test
+  void aFileTitleThatDiffersByASpaceAtAnEndIsANameAlreadyTaken() throws Exception {
+    Node parent = folder();
+    file(parent, "report.pdf", "Report.pdf");
+    String fileId = file(parent, "original.pdf", "original.pdf");
+
+    assertThrows(ObjectAlreadyExistsException.class, () -> storage.renameDocument(0, fileId, "Report.pdf ", AUTHOR));
+
+    assertNode(node(fileId), parent, "original.pdf", "original.pdf");
+  }
+
+  @Test
+  void aFolderCopiedElsewhereHasNoSpaceAtAnEndAndIsNeverNamedByDotsAlone() throws Exception {
+    for (Map.Entry<String, String> expected : Map.of("c++", "c", "%2e", "_").entrySet()) {
+      Node top = folder();
+      Node copied = subFolder(subFolder(top, "source"), expected.getKey());
+
+      Node copy = copy(id(copied), subFolder(top, "destination"), false, "");
+
+      assertEquals(expected.getValue(), copy.getName(), expected.getKey());
     }
   }
 

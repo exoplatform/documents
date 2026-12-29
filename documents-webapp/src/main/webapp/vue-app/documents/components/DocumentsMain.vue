@@ -1426,6 +1426,12 @@ export default {
               message: file.folder ? this.$t('document.folder.conflict.error.message')
                 : this.$t('document.file.conflict.error.message')
             });
+          } else if (e.status === 400) {
+            // the name field stops the other names that the server refuses
+            this.$root.$emit('show-alert', {
+              type: 'warning',
+              message: this.$t('document.valid.name.dots.error.message')
+            });
           }
         })
         .finally(() => {

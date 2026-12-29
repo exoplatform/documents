@@ -1968,7 +1968,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       } else {
         node = getUserNodeOrThrow(session, documentID, aclIdentity);
       }
-      // The node name has no space at an end; the title is not trimmed
+      // The node name has no space at an end, nor one that a + or a full-width
+      // space of the title becomes; the title is not trimmed
       String name = cleanedNodeName(title.trim(), node.getPrimaryNodeType().getName());
       if (name.indexOf('.') == -1) {
         String oldName = node.getName().indexOf('.') == -1 && node.isNodeType(NodeTypeConstants.NT_FILE)
@@ -1983,7 +1984,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
           name = replaceIllegalNodeNameChars(name.concat(ext));
         }
       }
-      if (isDotName(name)) {
+      name = name.trim();
+      if (name.isEmpty() || isDotName(name)) {
         throw new IllegalArgumentException("document title is not valid");
       }
 
@@ -2215,8 +2217,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
       // The node name and exo:title come from the same string, through the
       // helper renameDocument uses, so a clash with a renamed document is seen
-      String name = cleanedNodeName(documentTitle, NodeTypeConstants.NT_FILE);
-      if (isDotName(name)) {
+      String name = cleanedNodeName(documentTitle, NodeTypeConstants.NT_FILE).trim();
+      if (name.isEmpty() || isDotName(name)) {
         throw new IllegalArgumentException("title_is_not_valid");
       }
       if (destinationNode.hasNode(name)) {
@@ -2979,13 +2981,15 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    *         percent-escape of an upper-case letter is lower-cased too, then
    *         {@code %25} for a name that is {@code %} alone
    *         ({@link NodeNameUtil#appNodeName}), then {@code _} for each
-   *         character a JCR name can't hold
+   *         character a JCR name can't hold, without a space at an end;
+   *         {@code _} for a name left empty, {@code .} or {@code ..}
    * @throws UnsupportedEncodingException never, UTF-8 being supported
    */
   private static String addedName(String name, boolean inPlace, boolean folder) throws UnsupportedEncodingException {
     String escaped = (inPlace ? name.toLowerCase() : name).replaceAll("%(?![0-9a-fA-F]{2})", "%25");
     String decoded = URLDecoder.decode(escaped, "UTF-8");
-    return replaceIllegalNodeNameChars(NodeNameUtil.appNodeName(folder ? decoded.toLowerCase() : decoded));
+    String added = replaceIllegalNodeNameChars(NodeNameUtil.appNodeName(folder ? decoded.toLowerCase() : decoded)).trim();
+    return added.isEmpty() || isDotName(added) ? "_" : added;
   }
 
   private void addProperties(Node oldNode, Node newNode, String title) throws RepositoryException {
