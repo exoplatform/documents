@@ -198,6 +198,22 @@ class DocumentFileServiceSizeTest {
   }
 
   @Test
+  void aSizeOfZeroIsReadEachTime() throws Exception {
+    statistics.put("2", List.of(figure(today, 9, 0)));
+
+    service.getDocumentsSizeStat(JOHN, JOHN);
+    DocumentsSize empty = service.getDocumentsSizeStat(JOHN, JOHN);
+
+    verify(analyticsService, times(2)).retrieveData(any(AnalyticsFilter.class));
+    assertEquals(0, empty.getToSize());
+    assertTrue(empty.isTodaySize());
+
+    // Computed again since: the next read shows it
+    statistics.put("2", List.of(figure(today, 11, 400), figure(today, 9, 0)));
+    assertEquals(400, service.getDocumentsSizeStat(JOHN, JOHN).getToSize());
+  }
+
+  @Test
   void whenTheDayChangesTheFiguresAreReadAgain() throws Exception {
     statistics.put("2", List.of(figure(today, 9, 300), figure(today.minusDays(10), 10, 100)));
     service.getDocumentsSizeStat(JOHN, JOHN);

@@ -978,8 +978,10 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     if (figures == null || !isOfDay(figures.toSizeDate(), today)) {
       figures = readDocumentsSizeFigures(ownerId, today);
       // Only figures computed today are kept: without one, the widget asks for a
-      // calculation, which the statistics hold some seconds later
-      if (figures != null && isOfDay(figures.toSizeDate(), today)) {
+      // calculation, which the statistics hold some seconds later. A size of 0
+      // isn't kept: the assistant's tool computes it again, and the next read has
+      // to show what the statistics then hold
+      if (figures != null && figures.toSize() > 0 && isOfDay(figures.toSizeDate(), today)) {
         // A local put: a read isn't a change, the other servers aren't told of it
         documentsSizeCache.putLocal(ownerId, figures);
       }
