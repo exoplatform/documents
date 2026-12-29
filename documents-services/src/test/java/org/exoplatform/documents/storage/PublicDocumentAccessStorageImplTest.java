@@ -11,6 +11,8 @@ import org.junit.runner.RunWith;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import java.util.Date;
+import java.util.List;
+import java.util.Set;
 
 import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
@@ -41,6 +43,17 @@ public class PublicDocumentAccessStorageImplTest {
     publicDocumentAccessEntity.setExpirationDate(new Date());
     when(publicDocumentAccessDAO.getPublicDocumentAccessByNodeId("123")).thenReturn(publicDocumentAccessEntity);
     assertNotNull(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123"));
+  }
+
+  @Test
+  public void getNodeIdsWithPublicAccessReadsTheDaoOnce() {
+    List<String> nodeIds = List.of("123", "456", "789");
+    when(publicDocumentAccessDAO.findNodeIdsWithPublicAccess(nodeIds)).thenReturn(List.of("456"));
+
+    assertEquals(Set.of("456"), publicDocumentAccessStorage.getNodeIdsWithPublicAccess(nodeIds));
+
+    verify(publicDocumentAccessDAO, times(1)).findNodeIdsWithPublicAccess(nodeIds);
+    verify(publicDocumentAccessDAO, never()).getPublicDocumentAccessByNodeId(anyString());
   }
 
   @Test
