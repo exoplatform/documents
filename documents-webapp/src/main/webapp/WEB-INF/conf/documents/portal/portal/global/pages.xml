@@ -207,7 +207,7 @@
               </portlet-application>
               <portlet-application>
                 <portlet>
-                  <application-ref>documents</application-ref>
+                  <application-ref>documents-portlet</application-ref>
                   <portlet-ref>DownloadDocumentsPublicAccess</portlet-ref>
                 </portlet>
                 <title>Download Document</title>
