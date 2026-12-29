@@ -256,7 +256,7 @@ class ActionThreadSessionTest {
   }
 
   @Test
-  void aFailedActionOtherThanAnImportKeepsItsPlaceInTheUploadsLimit() throws Exception {
+  void aFailedActionOtherThanAnImportEndsWithoutReleasingAnUpload() throws Exception {
     ActionData actionData = action(ActionType.DELETE);
     jcrDocumentsUtil.when(() -> JCRDocumentsUtil.openUserSession(repositoryService, identity))
                     .thenThrow(new RepositoryException("down"));
@@ -264,7 +264,7 @@ class ActionThreadSessionTest {
     deleteThread(actionData).run();
 
     assertEquals(ActionStatus.FAILED.name(), actionData.getStatus());
-    verify(bulkStorageActionService, never()).removeActionData(actionData);
+    verify(bulkStorageActionService).endAction(actionData);
     verify(uploadService, never()).removeUploadResource(any());
   }
 

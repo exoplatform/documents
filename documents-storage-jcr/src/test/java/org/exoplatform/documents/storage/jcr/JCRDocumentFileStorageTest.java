@@ -2827,7 +2827,6 @@ public class JCRDocumentFileStorageTest {
     actionData.setActionId("1");
     actionData.setIdentity(identity);
     actionData.setParentFolderName("documents");
-    actionData.setTempFolderPath(System.getProperty("java.io.tmpdir") + File.separator + "temp_import1");
     when(JCRDocumentsUtil.getFolderLink(any(), any())).thenReturn(null);
     when(identityManager.getIdentity("1")).thenReturn(ownerIdentity);
     NodeImpl parentNodeImp = mock(NodeImpl.class);
@@ -6103,6 +6102,32 @@ public class JCRDocumentFileStorageTest {
 
     jcrDocumentFileStorage.cancelBulkAction("7", "alice");
     assertEquals(ActionStatus.CANCELED.name(), alicesDownload.getStatus());
+  }
+
+  @Test
+  public void cancelBulkActionOfAnActionThatIsOverDoesNothing() throws Exception {
+    when(bulkStorageActionService.isOver("7", "alice")).thenReturn(true);
+
+    jcrDocumentFileStorage.cancelBulkAction("7", "alice");
+
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.cancelBulkAction("7", "bob"));
+    assertThrows(ObjectNotFoundException.class, () -> jcrDocumentFileStorage.cancelBulkAction("8", "alice"));
+  }
+
+  @Test
+  public void getDownloadZipBytesForgetsACancelledDownloadWhoseArchiveItTakes() throws Exception {
+    File archive = File.createTempFile("downloadzip", ".zip");
+    java.nio.file.Files.writeString(archive.toPath(), "alice");
+    ActionData cancelled = new ActionData();
+    cancelled.setActionId("7");
+    cancelled.setStatus(ActionStatus.CANCELED.name());
+    cancelled.setDownloadZipPath(archive.getPath());
+    when(bulkStorageActionService.getActionData("7", "alice")).thenReturn(cancelled);
+
+    assertEquals(0, jcrDocumentFileStorage.getDownloadZipBytes(7, "alice").length);
+
+    assertFalse(archive.exists());
+    verify(bulkStorageActionService).removeActionData(cancelled);
   }
 
   private static final org.exoplatform.services.security.Identity SHAREE        =

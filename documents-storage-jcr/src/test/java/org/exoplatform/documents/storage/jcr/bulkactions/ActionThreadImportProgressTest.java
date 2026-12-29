@@ -67,7 +67,6 @@ class ActionThreadImportProgressTest {
     ActionData actionData = new ActionData();
     actionData.setActionId("1");
     actionData.setConflict("ignore");
-    actionData.setTempFolderPath(tempDir.resolve("import").toString());
     List<Integer> counts = new ArrayList<>();
     ListenerService listenerService = mock(ListenerService.class);
     doAnswer(invocation -> {
