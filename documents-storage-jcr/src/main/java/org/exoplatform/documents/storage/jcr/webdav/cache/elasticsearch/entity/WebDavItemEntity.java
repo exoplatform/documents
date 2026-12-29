@@ -39,7 +39,9 @@ import lombok.ToString;
 
 @Data
 @NoArgsConstructor
-@Document(indexName = "webdav_items_cache", createIndex = true)
+// createIndex is false, so that creating the repository calls nothing:
+// WebDavIndexInitializer creates the index before its first use
+@Document(indexName = "webdav_items_cache", createIndex = false)
 @Mapping(dateDetection = Detection.FALSE, numericDetection = Detection.FALSE)
 @Setting(replicas = 0, shards = 1)
 public class WebDavItemEntity {

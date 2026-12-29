@@ -35,10 +35,14 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.calls;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.net.URI;
@@ -60,12 +64,15 @@ import org.apache.commons.collections4.CollectionUtils;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.dao.DataAccessResourceFailureException;
 
 import org.exoplatform.documents.storage.jcr.util.ACLProperties;
 import org.exoplatform.documents.storage.jcr.webdav.JcrWebDavService;
@@ -74,6 +81,7 @@ import org.exoplatform.documents.storage.jcr.webdav.cache.elasticsearch.entity.W
 import org.exoplatform.documents.storage.jcr.webdav.cache.elasticsearch.entity.WebDavItemPropertyEntity;
 import org.exoplatform.documents.storage.jcr.webdav.cache.elasticsearch.entity.WebDavItemUserPropertiesEntity;
 import org.exoplatform.documents.storage.jcr.webdav.cache.listener.WebDavCacheUpdaterAction;
+import org.exoplatform.documents.storage.jcr.webdav.index.WebDavIndexInitializer;
 import org.exoplatform.documents.storage.jcr.webdav.plugin.WebdavReadCommandHandler;
 import org.exoplatform.documents.storage.jcr.webdav.plugin.WebdavWriteCommandHandler;
 import org.exoplatform.documents.webdav.model.WebDavException;
@@ -125,6 +133,9 @@ public class CachedJcrWebDavServiceTest {
 
   @Mock
   private WebDavItemDao             webDavItemRepository;
+
+  @Mock
+  private WebDavIndexInitializer    indexInitializer;
 
   @Mock
   private ManageableRepository      repository;
@@ -182,10 +193,41 @@ public class CachedJcrWebDavServiceTest {
   }
 
   @Test
+  public void testClearCacheEnsuresTheIndexBeforeItsReadAndItsSave() {
+    String jcrPath = "/Users/john/Private/report.docx";
+    WebDavItemEntity row = new WebDavItemEntity();
+    when(webDavItemRepository.findAllByJcrPath(jcrPath)).thenReturn(List.of(row));
+
+    service.clearCache(jcrPath, false);
+
+    InOrder inOrder = inOrder(indexInitializer, webDavItemRepository);
+    inOrder.verify(indexInitializer, calls(1)).ensureIndex(WebDavItemEntity.class);
+    inOrder.verify(webDavItemRepository).findAllByJcrPath(jcrPath);
+    inOrder.verify(indexInitializer, calls(1)).ensureIndex(WebDavItemEntity.class);
+    inOrder.verify(webDavItemRepository).save(row);
+  }
+
+  @Test
+  public void testNoUseOfTheCacheReachesTheRepositoryBeforeTheIndexIsEnsured() {
+    doThrow(new DataAccessResourceFailureException("Connection refused")).when(indexInitializer)
+                                                                        .ensureIndex(WebDavItemEntity.class);
+    List<ThrowingRunnable> uses = List.of(() -> service.isFile(FILE_PATH),
+                                          () -> service.isFile(FILE_PATH, USERNAME),
+                                          () -> service.getLastModifiedDate(FILE_PATH, (String) null),
+                                          () -> service.getLastModifiedDate(FILE_PATH, null, USERNAME),
+                                          () -> service.get(FILE_PATH, "allprop", null, false, 0, DRIVE_BASE_URI, USERNAME),
+                                          () -> service.clearCache(FILE_PATH, false));
+
+    uses.forEach(use -> assertThrows(DataAccessResourceFailureException.class, use));
+
+    verifyNoInteractions(webDavItemRepository);
+  }
+
+  @Test
   @SneakyThrows
   public void testInit() {
     service.init();
-    verify(webDavItemRepository).deleteAll();
+    verify(indexInitializer).emptyIndex(WebDavItemEntity.class);
     for (String path : WebDavCacheUpdaterAction.SUPPORTED_PATHS) {
       verify(observationManager).addEventListener(any(WebDavCacheUpdaterAction.class),
                                                   eq(WebDavCacheUpdaterAction.SUPPORTED_EVENT_TYPES),
