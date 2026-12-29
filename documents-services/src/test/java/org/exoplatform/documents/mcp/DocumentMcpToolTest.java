@@ -2326,6 +2326,19 @@ public class DocumentMcpToolTest {
   }
 
   @Test
+  public void createPublicLinkCreatedAtTheSameTimeAsksToRetry() throws Exception {
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+    when(publicDocumentAccessService.createPublicDocumentAccess(anyLong(), eq(DOCUMENT_ID), any(), anyLong(), anyBoolean()))
+        .thenThrow(new ObjectAlreadyExistsException("exists"));
+
+    IllegalStateException error = assertThrows(IllegalStateException.class,
+                                               () -> documentMcpTool.createPublicLink(DOCUMENT_ID, null, null));
+
+    assertTrue(error.getMessage(), error.getMessage().contains("Retry"));
+  }
+
+  @Test
   public void createPublicLinkRejectsInvalidPassword() throws Exception {
     when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
     when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);

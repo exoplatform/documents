@@ -43,6 +43,12 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.commons.ObjectAlreadyExistsException;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.exoplatform.commons.api.settings.SettingService;
 import org.exoplatform.commons.api.settings.SettingValue;
 import org.exoplatform.commons.api.settings.data.Context;
@@ -1901,7 +1907,7 @@ public class DocumentFileRestTest {
   }
 
   @Test
-  public void createPublicAccessLink() throws IllegalAccessException {
+  public void createPublicAccessLink() throws IllegalAccessException, ObjectAlreadyExistsException {
     long expirationDate = new Date().getTime();
     HttpServletRequest request = mock(HttpServletRequest.class);
     when(request.getLocale()).thenReturn(new Locale("en"));
@@ -1945,8 +1951,40 @@ public class DocumentFileRestTest {
                                                                 "Password123456",
                                                                 expirationDate,
                                                                 false)).thenThrow(RuntimeException.class);
-    response = documentFileRest1.createPublicAccessLink(request, "123", params);
-    assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
+    ListAppender<ILoggingEvent> logs = new ListAppender<>();
+    logs.start();
+    Logger restLogger = (Logger) LoggerFactory.getLogger(DocumentFileRest.class.getName());
+    restLogger.addAppender(logs);
+    try {
+      response = documentFileRest1.createPublicAccessLink(request, "123", params);
+      assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
+      assertEquals(1, errors(logs));
+
+      // A link the service could not save: it has logged why, the endpoint adds
+      // no error of its own
+      logs.list.clear();
+      doReturn(null).when(publicDocumentAccessService)
+                    .createPublicDocumentAccess(1L, "123", "Password123456", expirationDate, false);
+      response = documentFileRest1.createPublicAccessLink(request, "123", params);
+      assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
+      assertEquals(0, errors(logs));
+
+      doThrow(new ObjectAlreadyExistsException("exists")).when(publicDocumentAccessService)
+                                                         .createPublicDocumentAccess(1L,
+                                                                                     "123",
+                                                                                     "Password123456",
+                                                                                     expirationDate,
+                                                                                     false);
+      response = documentFileRest1.createPublicAccessLink(request, "123", params);
+      assertEquals(Response.Status.CONFLICT.getStatusCode(), response.getStatus());
+      assertEquals(0, errors(logs));
+    } finally {
+      restLogger.detachAppender(logs);
+    }
+  }
+
+  private static long errors(ListAppender<ILoggingEvent> logs) {
+    return logs.list.stream().filter(event -> event.getLevel() == Level.ERROR).count();
   }
 
   @Test
