@@ -47,9 +47,6 @@ public class ActionData {
   @EqualsAndHashCode.Include
   private transient Identity identity;
 
-  @EqualsAndHashCode.Include
-  private transient String tempFolderPath;
-
   private String       userName;
 
   private String       folderPath;

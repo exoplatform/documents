@@ -4680,6 +4680,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     ActionData actionData = bulkStorageActionService.getActionData(actionId, userName);
     if (actionData != null) {
       actionData.setStatus(ActionStatus.CANCELED.name());
+      // A download whose thread is over waits for its page: once cancelled it
+      // isn't served any more, so its archive goes now
+      bulkStorageActionService.discardDownloadArchive(actionData);
     } else if (!bulkStorageActionService.isOver(actionId, userName)) {
       throw new ObjectNotFoundException("No action of the current user has this identifier");
     }

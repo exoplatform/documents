@@ -32,6 +32,8 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -39,6 +41,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -70,6 +73,7 @@ import org.exoplatform.documents.model.ActionType;
 import org.exoplatform.documents.model.FileNode;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
+import org.exoplatform.documents.storage.jcr.JCRDocumentFileStorage;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.Identity;
@@ -180,6 +184,47 @@ class ActionThreadEndTest {
   }
 
   @Test
+  void aMoveWhoseItemFailsLeavesTheList() throws Exception {
+    doThrow(new IllegalStateException("the move is refused")).when(documentStorage)
+                                                             .moveDocument(any(), anyLong(), any(), any(), any(), any());
+    ActionData move = start(action("2", ActionType.MOVE), List.of(item("a")));
+
+    run(0);
+
+    assertEquals(ActionStatus.DONE_WITH_ERRORS.name(), move.getStatus());
+    assertFalse(service.isListed(move));
+  }
+
+  @Test
+  void aMoveCancelledBetweenTwoItemsLeavesTheList() throws Exception {
+    ActionData move = action("2", ActionType.MOVE);
+    start(move, cancelledBeforeTheSecondItem(move));
+
+    run(0);
+
+    verify(documentStorage, times(1)).moveDocument(any(), anyLong(), any(), any(), any(), any());
+    assertFalse(service.isListed(move));
+  }
+
+  @Test
+  void aDeleteCancelledBetweenTwoItemsLeavesTheList() throws Exception {
+    ActionData delete = action("1", ActionType.DELETE);
+    start(delete, cancelledBeforeTheSecondItem(delete));
+
+    run(0);
+
+    verify(deleteStorage, times(1)).deleteDocument(any(),
+                                                   anyString(),
+                                                   anyString(),
+                                                   anyBoolean(),
+                                                   anyBoolean(),
+                                                   anyLong(),
+                                                   any(),
+                                                   anyLong());
+    assertFalse(service.isListed(delete));
+  }
+
+  @Test
   void anActionThatFailsLeavesTheList() {
     // no items at all: the loop over them fails
     ActionData delete = start(action("3", ActionType.DELETE), null);
@@ -219,6 +264,35 @@ class ActionThreadEndTest {
     assertEquals(ActionStatus.DONE_SUCCESSFULLY.name(), restore.getStatus());
     assertFalse(service.isListed(restore));
     assertTrue(service.isOver("5", "john"));
+  }
+
+  @Test
+  void anItemActionWhoseItemFailsLeavesTheList() {
+    ActionData restore = action("5", ActionType.RESTORE);
+    service.executeItemAction(listener, restore, List.of("a"), itemId -> {
+      throw new IllegalStateException("the item cannot be restored");
+    });
+
+    run(0);
+
+    assertEquals(ActionStatus.DONE_WITH_ERRORS.name(), restore.getStatus());
+    assertFalse(service.isListed(restore));
+  }
+
+  @Test
+  void anItemActionCancelledBetweenTwoItemsLeavesTheList() {
+    ActionData restore = action("5", ActionType.RESTORE);
+    List<String> treated = new ArrayList<>();
+    service.executeItemAction(listener, restore, List.of("a", "b"), itemId -> {
+      restore.setStatus(ActionStatus.CANCELED.name());
+      return treated.add(itemId);
+    });
+
+    run(0);
+
+    assertEquals(List.of("a"), treated);
+    assertEquals(ActionStatus.CANCELED.name(), restore.getStatus());
+    assertFalse(service.isListed(restore));
   }
 
   @Test
@@ -338,6 +412,30 @@ class ActionThreadEndTest {
   }
 
   @Test
+  void aCancellationDeletesTheArchiveOfADownloadThatWaitsForItsPage() throws Exception {
+    ActionData download = start(action("7", ActionType.DOWNLOAD), List.of());
+    run(0);
+    Path archive = Path.of(download.getDownloadZipPath());
+    JCRDocumentFileStorage storage = new JCRDocumentFileStorage(null,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                listener,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                service,
+                                                                null,
+                                                                null);
+
+    storage.cancelBulkAction("7", "john");
+
+    assertFalse(Files.exists(archive));
+    assertEquals(0, storage.getDownloadZipBytes(7, "john").length);
+  }
+
+  @Test
   void theEndOfAnActionKeepsTheNewerOneOfTheSameUserAndId() {
     ActionData earlier = start(action("8", ActionType.DELETE), List.of());
     ActionData later = start(action("8", ActionType.DELETE), List.of());
@@ -394,6 +492,33 @@ class ActionThreadEndTest {
 
     assertEquals(2, folders.size(), folders::toString);
     assertTrue(folders.stream().allMatch(name -> name.matches("temp_import\\d+")), folders::toString);
+    assertTrue(importFolders().isEmpty());
+    assertFalse(service.isListed(imported));
+  }
+
+  @Test
+  void anImportThatFailsLeavesTheList() throws Exception {
+    Path notAnArchive = Files.writeString(tempDir.resolve("archive.zip"), "not an archive");
+    UploadService uploadService = mock(UploadService.class);
+    UploadResource uploadResource = mock(UploadResource.class);
+    when(uploadService.getUploadResource("upload-8")).thenReturn(uploadResource);
+    when(uploadResource.getStoreLocation()).thenReturn(notAnArchive.toString());
+    ActionData imported = action("upload-8", ActionType.IMPORT_ZIP);
+    start(imported, null);
+
+    new ActionThread(null,
+                     null,
+                     service,
+                     listener,
+                     uploadService,
+                     imported,
+                     mock(Node.class),
+                     null,
+                     mock(Session.class),
+                     null,
+                     1L).run();
+
+    assertEquals(ActionStatus.CANNOT_UNZIP_FILE.name(), imported.getStatus());
     assertTrue(importFolders().isEmpty());
     assertFalse(service.isListed(imported));
   }
@@ -463,6 +588,24 @@ class ActionThreadEndTest {
 
   private void run(int index) {
     started.get(index).run();
+  }
+
+  /** Two items whose action the user cancels once the first one is treated. */
+  private static List<AbstractNode> cancelledBeforeTheSecondItem(ActionData actionData) {
+    return new AbstractList<>() {
+      @Override
+      public AbstractNode get(int index) {
+        if (index == 1) {
+          actionData.setStatus(ActionStatus.CANCELED.name());
+        }
+        return item(String.valueOf(index));
+      }
+
+      @Override
+      public int size() {
+        return 2;
+      }
+    };
   }
 
   private static AbstractNode item(String id) {

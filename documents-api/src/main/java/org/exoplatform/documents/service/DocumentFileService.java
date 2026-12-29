@@ -998,7 +998,8 @@ public interface DocumentFileService {
 
   /**
    * Cancel any bulk action by action ID. Cancelling an action that ended lately
-   * does nothing.
+   * does nothing, but for a download whose archive waits to be fetched: the
+   * archive is deleted.
    *
    * @param actionId action id
    * @param userName current user name
