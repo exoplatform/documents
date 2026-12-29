@@ -1,7 +1,6 @@
-// Time during which an answered request is shared, short enough to see a change of the rules in an open page
+// Time during which a request and its answer are shared with new reads, counted from the sending of the request:
+// short enough to see a change of the rules in an open page
 const TRANSFER_RULES_SHARING_DURATION = 10000;
-// Time after which a request still unanswered isn't shared with new reads anymore
-const TRANSFER_RULES_REQUEST_SHARING_DURATION = 10000;
 let sharedTransferRules = null;
 
 export function getTransfertRulesDownloadDocumentStatus() {
@@ -20,12 +19,10 @@ function getSharedTransferRules() {
   if (!sharedTransferRules || performance.now() >= sharedTransferRules.expirationTime) {
     const entry = {
       promise: fetchTransferRules(),
-      expirationTime: performance.now() + TRANSFER_RULES_REQUEST_SHARING_DURATION,
+      expirationTime: performance.now() + TRANSFER_RULES_SHARING_DURATION,
     };
     const drop = () => sharedTransferRules === entry && (sharedTransferRules = null);
-    entry.promise.then(
-      () => entry.expirationTime = performance.now() + TRANSFER_RULES_SHARING_DURATION,
-      drop);
+    entry.promise.catch(drop);
     sharedTransferRules = entry;
   }
   return sharedTransferRules.promise;
