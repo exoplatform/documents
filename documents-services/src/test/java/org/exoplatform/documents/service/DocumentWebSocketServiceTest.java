@@ -98,7 +98,6 @@ class DocumentWebSocketServiceTest {
     actionData.setTreatedItemsIds(List.of("id"));
     actionData.setDownloadZipPath("zip");
     actionData.setIdentity(new Identity("john"));
-    actionData.setTempFolderPath("folder");
     actionData.setUserName("john");
     actionData.setFolderPath("path");
     actionData.setConflict("ignore");

@@ -496,6 +496,23 @@ class BulkDownloadActionTest {
   }
 
   @Test
+  void aDownloadCancelledWhileItsArchiveIsBuiltGivesItsArchiveBack() throws Exception {
+    ActionData download = startDownload("7", "alice");
+    Set<String> before = archivesInTempDirectory();
+
+    try (MockedStatic<JCRDocumentsUtil> util = mockStatic(JCRDocumentsUtil.class, CALLS_REAL_METHODS)) {
+      util.when(() -> JCRDocumentsUtil.zipFiles(anyString(), anyString())).thenAnswer(invocation -> {
+        download.setStatus(ActionStatus.CANCELED.name());
+        return null;
+      });
+      runAction(download);
+    }
+
+    assertNull(download.getDownloadZipPath());
+    assertEquals(before, archivesInTempDirectory());
+  }
+
+  @Test
   void theTemporaryCopiesOfADownloadWhoseArchiveCannotBeBuiltAreDeleted() throws Exception {
     ActionData download = startDownload("7", "alice");
     FileNode item = new FileNode();

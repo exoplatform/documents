@@ -284,10 +284,21 @@ public class ActionThread implements Runnable {
 
   @Override
   public void run() {
-    if (itemAction != null) {
-      runItemAction();
-      return;
+    try {
+      if (itemAction != null) {
+        runItemAction();
+      } else {
+        runInRequest();
+      }
+    } finally {
+      if (bulkStorageActionService != null) {
+        bulkStorageActionService.endAction(actionData);
+      }
     }
+  }
+
+  /** An action on the items given, or an import, runs in one request from end to end. */
+  private void runInRequest() {
     Session ownSession = null;
     try {
       PortalContainer container = PortalContainer.getInstance();
@@ -800,9 +811,7 @@ public class ActionThread implements Runnable {
       }
     }
     if (checkCanceled()) {
-      if (zipPath != null) {
-        deleteFile(new File(zipPath));
-      }
+      bulkStorageActionService.discardDownloadArchive(actionData);
       return;
     }
     if (!bulkStorageActionService.isListed(actionData)) {
@@ -823,28 +832,29 @@ public class ActionThread implements Runnable {
   }
 
   public void importFromZip() {
-    String tempFolder = actionData.getTempFolderPath();
-    String fixedTempFolder = "";
+    File tempFolder = null;
+    File fixedTempFolder = null;
     try {
       startTime = System.currentTimeMillis();
       actionData.setStatus(ActionStatus.UNZIPPING.name());
       brodcastEvent();
       String zipFilePath = uploadService.getUploadResource(actionData.getActionId()).getStoreLocation();
       List<String> files = new ArrayList<>();
-      safeExtractZip(new File(zipFilePath), new File(tempFolder), StandardCharsets.UTF_8);
-      listFiles(new File(tempFolder), files);
+      tempFolder = createImportFolder();
+      safeExtractZip(new File(zipFilePath), tempFolder, StandardCharsets.UTF_8);
+      listFiles(tempFolder, files);
       if (files.isEmpty() || files.stream().anyMatch(s -> s.indexOf('�') >= 0)) {
-        fixedTempFolder = tempFolder + "_fixed";
-        fixAndExtractZip(new File(zipFilePath), new File(fixedTempFolder));
+        fixedTempFolder = createImportFolder();
+        fixAndExtractZip(new File(zipFilePath), fixedTempFolder);
         files = new ArrayList<>();
-        listFiles(new File(fixedTempFolder), files);
+        listFiles(fixedTempFolder, files);
       }
       actionData.setFiles(files);
       actionData.setNumberOfItems(files.size());
       uploadService.removeUploadResource(actionData.getActionId());
       actionData.setStatus(ActionStatus.CREATING_DOCUMENTS.name());
       brodcastEvent();
-      createItems(fixedTempFolder.isEmpty() ? tempFolder : fixedTempFolder);
+      createItems((fixedTempFolder == null ? tempFolder : fixedTempFolder).getPath());
     } catch (SecurityException e) {
       actionData.setStatus(ActionStatus.CANNOT_UNZIP_FILE.name());
       log.error("Security: malicious ZIP archive import attempt detected", e);
@@ -854,14 +864,21 @@ public class ActionThread implements Runnable {
       log.error("Cannot unzip the zip file", e);
       brodcastEvent();
     } finally {
-      if (StringUtils.isNotBlank(tempFolder)) {
-        cleanFiles(new File(tempFolder));
+      if (tempFolder != null) {
+        cleanFiles(tempFolder);
       }
-      if (StringUtils.isNotBlank(fixedTempFolder)) {
-        cleanFiles(new File(fixedTempFolder));
+      if (fixedTempFolder != null) {
+        cleanFiles(fixedTempFolder);
       }
       bulkStorageActionService.removeActionData(actionData);
     }
+  }
+
+  /** A new folder for the files of an archive. */
+  private static File createImportFolder() throws IOException {
+    return Files.createTempDirectory(Path.of(System.getProperty(TEMP_DIRECTORY_PATH)),
+                                     BulkStorageActionService.TEMP_IMPORT_FOLDER_PREFIX)
+                .toFile();
   }
 
   public void createItems(String tempFolderPath) throws RepositoryException {
