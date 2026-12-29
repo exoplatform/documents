@@ -40,6 +40,8 @@ import org.exoplatform.documents.rest.model.FileNodeEntity;
 import org.exoplatform.documents.rest.util.EntityBuilder;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
+import org.exoplatform.services.cache.CacheService;
+import org.exoplatform.services.cache.concurrent.ConcurrentFIFOExoCache;
 import org.exoplatform.services.listener.Event;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.Authenticator;
@@ -112,6 +114,8 @@ public class DocumentFileServiceTest {
     repositoryService = mock(RepositoryService.class);
     nodeHierarchyCreator = mock(NodeHierarchyCreator.class);
     sessionProviderService = mock(SessionProviderService.class);
+    CacheService cacheService = mock(CacheService.class);
+    doReturn(new ConcurrentFIFOExoCache<>(100)).when(cacheService).getCacheInstance(DocumentFileServiceImpl.DOCUMENTS_SIZE_CACHE_NAME);
     documentFileService = new DocumentFileServiceImpl(documentFileStorage,
                                                       jcrDeleteFileStorage,
                                                       authenticator,
@@ -123,7 +127,8 @@ public class DocumentFileServiceTest {
                                                       imageThumbnailService,
                                                       repositoryService,
                                                       nodeHierarchyCreator,
-                                                      sessionProviderService);
+                                                      sessionProviderService,
+                                                      cacheService);
 
     currentIdentity = new Identity(OrganizationIdentityProvider.NAME, userName);
     currentIdentity.setId(String.valueOf(currentOwnerId));

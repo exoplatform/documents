@@ -55,6 +55,7 @@ import org.exoplatform.documents.model.TrashElementNodeFilter;
 import org.exoplatform.documents.storage.BulkItemAction;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.storage.RecycleBinStorage;
+import org.exoplatform.services.cache.CacheService;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.social.core.identity.model.Identity;
@@ -115,7 +116,8 @@ class DocumentFileServiceRecycleBinTest {
                                           null,
                                           null,
                                           null,
-                                          null) {
+                                          null,
+                                          mock(CacheService.class)) {
       @Override
       RecycleBinService getRecycleBinService() {
         return recycleBinService;
