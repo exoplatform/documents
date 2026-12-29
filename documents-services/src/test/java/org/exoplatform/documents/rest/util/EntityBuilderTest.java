@@ -40,6 +40,7 @@ import org.exoplatform.documents.service.DocumentFileService;
 import org.exoplatform.documents.service.DocumentFileServiceImpl;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
+import org.exoplatform.services.cache.CacheService;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
@@ -87,7 +88,8 @@ public class EntityBuilderTest {
                                                                                   mock(ImageThumbnailService.class),
                                                                                   mock(RepositoryService.class),
                                                                                   mock(NodeHierarchyCreator.class),
-                                                                                  mock(SessionProviderService.class));
+                                                                                  mock(SessionProviderService.class),
+                                                                                  mock(CacheService.class));
         when(documentFileService.getCollaborators(any(), any())).thenAnswer(invocation -> collaboratorsService.getCollaborators(invocation.getArgument(0),
                                                                                                                               invocation.getArgument(1)));
     }

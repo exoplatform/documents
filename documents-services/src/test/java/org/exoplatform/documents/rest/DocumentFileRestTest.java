@@ -67,6 +67,7 @@ import org.exoplatform.documents.service.PublicDocumentAccessService;
 import org.exoplatform.documents.storage.DocumentFileStorage;
 import org.exoplatform.documents.storage.JCRDeleteFileStorage;
 import org.exoplatform.documents.webdav.service.DocumentWebDavService;
+import org.exoplatform.services.cache.CacheService;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
@@ -167,7 +168,8 @@ public class DocumentFileRestTest {
                                                        imageThumbnailService,
                                                        repositoryService,
                                                        nodeHierarchyCreator,
-                                                       sessionProviderService);
+                                                       sessionProviderService,
+                                                       mock(CacheService.class));
     documentFileRest = new DocumentFileRest(documentFileService,
                                             spaceService,
                                             identityManager,

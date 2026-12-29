@@ -27,6 +27,38 @@
         <type>org.exoplatform.documents.notification.pwa.ImportDocumentsPwaPlugin</type>
     </component>
     <external-component-plugins>
+        <target-component>org.exoplatform.services.cache.CacheService</target-component>
+        <component-plugin>
+            <name>DocumentsCacheConfigPlugin</name>
+            <set-method>addExoCacheConfig</set-method>
+            <type>org.exoplatform.services.cache.ExoCacheConfigPlugin</type>
+            <description>Configures the caches of documents</description>
+            <init-params>
+                <object-param>
+                    <name>documents.documentsSize</name>
+                    <description>The documents size figures of each drive computed today</description>
+                    <object type="org.exoplatform.services.cache.impl.infinispan.generic.GenericExoCacheConfig">
+                        <field name="name">
+                            <string>documents.documentsSize</string>
+                        </field>
+                        <field name="strategy" profiles="cluster">
+                            <string>${exo.cache.documents.documentsSize.strategy:LIRS}</string>
+                        </field>
+                        <field name="maxSize">
+                            <int>${exo.cache.documents.documentsSize.MaxNodes:2000}</int>
+                        </field>
+                        <field name="liveTime">
+                            <long>${exo.cache.documents.documentsSize.TimeToLive:600}</long>
+                        </field>
+                        <field name="cacheMode" profiles="cluster">
+                            <string>${exo.cache.documents.documentsSize.cacheMode:asyncInvalidation}</string>
+                        </field>
+                    </object>
+                </object-param>
+            </init-params>
+        </component-plugin>
+    </external-component-plugins>
+    <external-component-plugins>
         <target-component>org.exoplatform.commons.api.persistence.DataInitializer</target-component>
         <component-plugin>
             <name>DocumentsAppRDBMSChangeLogsPlugin</name>
