@@ -328,8 +328,6 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
   public static final String                        TEMP_DOWNLOAD_FOLDER_PREFIX = "temp_download";
 
-  public static final String                        TEMP_IMPORT_FOLDER_PREFIX   = "temp_import";
-
   /**
    * The event ecms broadcasts when a blank document is created from the
    * platform's templates (ecms {@code DocumentServiceImpl.CREATE_DOC_NEW_APP}),
@@ -350,8 +348,6 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   static final String                               SYMLINKS_TARGETING_QUERY    = "SELECT * FROM exo:symlink " +
       "WHERE jcr:path LIKE '%s/%%' " +
       "AND (%s)";
-
-  private static final String                       TEMP_DIRECTORY_PATH         = "java.io.tmpdir";
 
   private static Map<Long, List<SymlinkNavigation>> symlinksNavHistory          = new HashMap<>();
 
@@ -4665,26 +4661,31 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       } finally {
         Files.deleteIfExists(Path.of(zipPath));
       }
-      if (actionData.getStatus().equals(ActionStatus.CANCELED.name())) {
+      boolean canceled = actionData.getStatus().equals(ActionStatus.CANCELED.name());
+      if (canceled) {
         try {
           listenerService.broadcast("bulk_actions_document_event", actionData.getIdentity(), actionData);
         } catch (Exception e) {
           LOG.error("cannot broadcast bulk action event");
         }
-        return new byte[0];
       }
+      // the archive is taken: the action has nothing left to serve
       bulkStorageActionService.removeActionData(actionData);
-      return filesBytes;
+      return canceled ? new byte[0] : filesBytes;
     } else
       return new byte[0];
   }
 
   public void cancelBulkAction(String actionId, String userName) throws ObjectNotFoundException {
     ActionData actionData = bulkStorageActionService.getActionData(actionId, userName);
-    if (actionData == null) {
+    if (actionData != null) {
+      actionData.setStatus(ActionStatus.CANCELED.name());
+      // A download whose thread is over waits for its page: once cancelled it
+      // isn't served any more, so its archive goes now
+      bulkStorageActionService.discardDownloadArchive(actionData);
+    } else if (!bulkStorageActionService.isOver(actionId, userName)) {
       throw new ObjectNotFoundException("No action of the current user has this identifier");
     }
-    actionData.setStatus(ActionStatus.CANCELED.name());
   }
 
   /**
@@ -5398,12 +5399,10 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
                           Identity identity,
                           String ownerId,
                           long authenticatedUserId) throws Exception {
-    String tempFolderPath = System.getProperty(TEMP_DIRECTORY_PATH) + File.separator + TEMP_IMPORT_FOLDER_PREFIX + importId;
     org.exoplatform.social.core.identity.model.Identity ownerIdentity = identityManager.getIdentity(ownerId);
     ActionData actionData = new ActionData();
     actionData.setActionId(importId);
     actionData.setFolderPath(folderPath);
-    actionData.setTempFolderPath(tempFolderPath);
     actionData.setUserName(userName);
     actionData.setIdentity(identity);
     actionData.setConflict(conflict);
