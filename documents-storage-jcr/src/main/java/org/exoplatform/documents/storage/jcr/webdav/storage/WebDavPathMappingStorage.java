@@ -25,19 +25,23 @@ import org.springframework.stereotype.Service;
 
 import org.exoplatform.documents.storage.jcr.webdav.dao.WebDavPathMappingDao;
 import org.exoplatform.documents.storage.jcr.webdav.entity.WebDavPathMappingEntity;
+import org.exoplatform.documents.storage.jcr.webdav.index.WebDavIndexInitializer;
 
 @Service
 public class WebDavPathMappingStorage {
 
   @Autowired
-  private WebDavPathMappingDao webDavPathMappingDao;
+  private WebDavPathMappingDao   webDavPathMappingDao;
+
+  @Autowired
+  private WebDavIndexInitializer indexInitializer;
 
   public Optional<WebDavPathMappingEntity> findByJcrPath(String jcrPath) {
-    return StringUtils.isBlank(jcrPath) ? Optional.empty() : webDavPathMappingDao.findByJcrPath(jcrPath);
+    return StringUtils.isBlank(jcrPath) ? Optional.empty() : mappingDao().findByJcrPath(jcrPath);
   }
 
   public Optional<WebDavPathMappingEntity> findByNodeIdentifier(String nodeIdentifier) {
-    return StringUtils.isBlank(nodeIdentifier) ? Optional.empty() : webDavPathMappingDao.findByNodeIdentifier(nodeIdentifier);
+    return StringUtils.isBlank(nodeIdentifier) ? Optional.empty() : mappingDao().findByNodeIdentifier(nodeIdentifier);
   }
 
   public Optional<WebDavPathMappingEntity> findByParentJcrPathAndNormalizedVisibleName(String parentJcrPath,
@@ -45,19 +49,19 @@ public class WebDavPathMappingStorage {
     if (StringUtils.isBlank(parentJcrPath) || StringUtils.isBlank(normalizedVisibleName)) {
       return Optional.empty();
     }
-    return webDavPathMappingDao.findByParentJcrPathAndNormalizedVisibleName(parentJcrPath, normalizedVisibleName);
+    return mappingDao().findByParentJcrPathAndNormalizedVisibleName(parentJcrPath, normalizedVisibleName);
   }
 
   public List<WebDavPathMappingEntity> findByParentJcrPath(String parentJcrPath) {
-    return StringUtils.isBlank(parentJcrPath) ? List.of() : webDavPathMappingDao.findByParentJcrPath(parentJcrPath);
+    return StringUtils.isBlank(parentJcrPath) ? List.of() : mappingDao().findByParentJcrPath(parentJcrPath);
   }
 
   public List<WebDavPathMappingEntity> findByParentWebDavPath(String parentWebDavPath) {
-    return StringUtils.isBlank(parentWebDavPath) ? List.of() : webDavPathMappingDao.findByParentWebDavPath(parentWebDavPath);
+    return StringUtils.isBlank(parentWebDavPath) ? List.of() : mappingDao().findByParentWebDavPath(parentWebDavPath);
   }
 
   public Optional<WebDavPathMappingEntity> findByWebDavPath(String webDavPath) {
-    return StringUtils.isBlank(webDavPath) ? Optional.empty() : webDavPathMappingDao.findByWebDavPath(webDavPath);
+    return StringUtils.isBlank(webDavPath) ? Optional.empty() : mappingDao().findByWebDavPath(webDavPath);
   }
 
   public String findJcrPath(String parentJcrPath, String visibleName) {
@@ -68,23 +72,31 @@ public class WebDavPathMappingStorage {
   }
 
   public WebDavPathMappingEntity save(WebDavPathMappingEntity entity) {
-    return webDavPathMappingDao.save(entity);
+    return mappingDao().save(entity);
   }
 
   public void delete(WebDavPathMappingEntity entity) {
     if (entity != null) {
-      webDavPathMappingDao.delete(entity);
+      mappingDao().delete(entity);
     }
   }
 
   public void deleteById(String id) {
     if (StringUtils.isNotBlank(id)) {
-      webDavPathMappingDao.deleteById(id);
+      mappingDao().deleteById(id);
     }
   }
 
   public void deleteMapping(String jcrPath) {
-    findByJcrPath(jcrPath).ifPresent(webDavPathMappingDao::delete);
+    findByJcrPath(jcrPath).ifPresent(entity -> mappingDao().delete(entity));
+  }
+
+  /**
+   * @return the mappings repository, once its index exists
+   */
+  private WebDavPathMappingDao mappingDao() {
+    indexInitializer.ensureIndex(WebDavPathMappingEntity.class);
+    return webDavPathMappingDao;
   }
 
 }
