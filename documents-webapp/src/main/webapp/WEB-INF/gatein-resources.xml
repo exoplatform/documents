@@ -540,7 +540,7 @@
 
   <module>
     <name>documentsPreviewExtension</name>
-    <load-group>ActivityStreamGRP</load-group>
+    <load-group>AttachmentIntegrationGRP</load-group>
     <script>
       <path>/js/documentsPreviewExtension.bundle.js</path>
     </script>
