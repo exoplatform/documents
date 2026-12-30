@@ -4,6 +4,7 @@
       :class="entityType && entityId && 'v-card__text pl-0'"
       class="attachments-application border-box-sizing transparent">
       <attachments-drawer
+        v-if="drawersLoaded"
         ref="attachmentsAppDrawer"
         :attachments="attachments"
         :entity-has-attachments="entityHasAttachments"
@@ -31,9 +32,23 @@
 </template>
 
 <script>
+const DRAWERS_MODULE = 'SHARED/attachmentDrawers';
+// The drawer takes the files of an opening this long after it
+const DRAWER_OPENING_DELAY = 400;
+
+// RequireJS keeps a module it could not load until it is forgotten. It also calls the success
+// callback of a failed request at the next success: resolve only, which a rejected promise ignores
+function requireDrawers() {
+  return new Promise((resolve, reject) => window.require([DRAWERS_MODULE], resolve, error => {
+    window.require.undef(DRAWERS_MODULE);
+    reject(error);
+  }));
+}
+
 export default {
   data () {
     return {
+      drawersLoaded: false,
       attachments: [],
       files: [],
       currentSpace: {},
@@ -81,11 +96,20 @@ export default {
     this.$root.$on('reset-attachment-list', () => {
       this.attachments = [];
     });
+    // The openAttachmentsDrawer() of the module asks on the root, where the drawer may not be yet
+    this.$root.$on('open-attachments-app-drawer', () => {
+      if (!this.drawersReady) {
+        this.withDrawers(this.openAttachmentsAppDrawer);
+      }
+    });
     document.addEventListener('open-attachments-app-drawer', (event) => {
-      this.drawerList = false;
-      this.readConfiguration(event.detail);
-      this.initAttachmentEnvironment();
-      this.openAttachmentsAppDrawer();
+      this.withDrawers(() => {
+        this.drawerList = false;
+        const driveRead = this.readConfiguration(event.detail);
+        this.initAttachmentEnvironment();
+        // The drawer takes the files soon after it opens: it opens once their drive is known
+        return driveRead.then(this.openAttachmentsAppDrawer);
+      });
     });
     document.addEventListener('open-attachments-list-drawer', (event) => {
       this.drawerList = true;
@@ -117,14 +141,58 @@ export default {
     openAttachmentsAppDrawer() {
       this.$root.$emit('open-attachments-app-drawer');
     },
+    // Runs an opening once the drawers, downloaded at the first one, are mounted. The openings
+    // run one after the drawer took the one before, whose files, drive and folder then stay
+    // its own. An opening that waits before it opens the drawer returns a promise
+    withDrawers(open) {
+      if (!this.drawersPromise) {
+        document.dispatchEvent(new CustomEvent('displayTopBarLoading'));
+        this.drawersPromise = requireDrawers()
+          .then(() => {
+            this.drawersLoaded = true;
+            return this.$nextTick().then(() => {
+              this.drawersReady = true;
+              return true;
+            });
+          }, error => {
+            this.drawersPromise = null;
+            this.showOpeningError(`Could not load ${DRAWERS_MODULE}`, error);
+            return false;
+          })
+          .finally(() => document.dispatchEvent(new CustomEvent('hideTopBarLoading')));
+      }
+      const opening = Promise.all([this.drawersPromise, this.lastOpening])
+        .then(([ready]) => {
+          if (ready) {
+            return Promise.resolve(open())
+              .then(() => new Promise(resolve => window.setTimeout(resolve, DRAWER_OPENING_DELAY)));
+          }
+        })
+        .catch(error => this.showOpeningError('Error while opening the attachments drawers', error))
+        .then(() => {
+          if (this.lastOpening === opening) {
+            this.lastOpening = null;
+          }
+        });
+      this.lastOpening = opening;
+    },
+    showOpeningError(message, error) {
+      console.error(message, error);
+      document.dispatchEvent(new CustomEvent('alert-message', {detail: {
+        alertType: 'error',
+        alertMessage: this.$t('attachments.application.openError'),
+      }}));
+    },
+    // Resolves once the drive of the space is read, or could not be: the opening goes on either way
     readConfiguration(config) {
       config = config || {};
+      let driveRead = Promise.resolve();
       this.spaceId = this.getURLQueryParam('spaceId') || config.spaceId || eXo.env.portal.spaceId;
       this.defaultFolder = config.defaultFolder != null
         ? config.defaultFolder
         : (eXo.env.portal.spaceId && '/') || 'Public';
       if (this.spaceId) {
-        this.$spaceService.getSpaceById(this.spaceId)
+        driveRead = this.$spaceService.getSpaceById(this.spaceId)
           .then(space => {
             if (space) {
               this.currentSpace = space;
@@ -135,7 +203,8 @@ export default {
                 isSelected: true
               };
             }
-          });
+          })
+          .catch(error => console.error('Error while reading the drive of the space', error));
       } else {
         this.defaultDrive = config.defaultDrive || {
           isSelected: true,
@@ -162,6 +231,7 @@ export default {
       this.createEntityTypeFolder = config.createEntityTypeFolder;
       this.showCustomDrawerOverlay = config.showCustomDrawerOverlay;
       this.displayCreateDocumentInput = config.displayCreateDocumentInput;
+      return driveRead;
     },
     startLoadingList() {
       if (this.drawerList && this.$refs.attachmentsListDrawer) {

@@ -46,6 +46,7 @@ module.exports = {
     notificationExtension: './src/main/webapp/vue-app/notification-extension/main.js',
     documentsPreviewExtension: './src/main/webapp/vue-app/preview-extension/main.js',
     attachmentApp: './src/main/webapp/vue-app/attachment/main.js',
+    attachmentDrawers: './src/main/webapp/vue-app/attachment/drawers.js',
     attachmentIntegration: './src/main/webapp/vue-app/attachment-integration/main.js',
     documentsFolderPicker: './src/main/webapp/vue-app/documents-folder-picker/main.js',
     documentsFolderPickerApp: './src/main/webapp/vue-app/documents-folder-picker-app/main.js',

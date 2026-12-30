@@ -295,6 +295,10 @@ export default {
     },
   },
   created() {
+    // Mounted after the attachments list was opened, the drive is set and will not change
+    if (this.defaultDrive) {
+      this.initDefaultDestinationFolderPath(this.defaultFolder);
+    }
     this.$root.$on('open-attachments-app-drawer', () => {
       this.attachmentsChanged = false;
       this.openAttachmentsAppDrawer();
