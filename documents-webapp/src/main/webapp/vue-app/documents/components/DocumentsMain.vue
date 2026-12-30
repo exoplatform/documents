@@ -1427,10 +1427,10 @@ export default {
                 : this.$t('document.file.conflict.error.message')
             });
           } else if (e.status === 400) {
-            // the name field stops the other names that the server refuses
+            // the server also refuses a name the name field lets through, as a + alone
             this.$root.$emit('show-alert', {
               type: 'warning',
-              message: this.$t('document.valid.name.dots.error.message')
+              message: this.$t('document.valid.name.invalid.error.message')
             });
           }
         })

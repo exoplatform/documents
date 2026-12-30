@@ -68,7 +68,8 @@ import org.exoplatform.upload.UploadService;
  * The node name a rename, a creation from a template and a copy compute, on a
  * real repository: it holds no character a JCR name can't hold, each being
  * {@code _}, and this rule doesn't change the title. A rename or a creation
- * from a template accepts neither . nor ..
+ * from a template accepts neither . nor .., nor a title that leaves the node
+ * name empty.
  */
 class DocumentNodeNameContainerTest {
 
@@ -247,6 +248,35 @@ class DocumentNodeNameContainerTest {
   }
 
   @Test
+  void aFolderRenamedToAPlusAloneIsRefused() throws Exception {
+    Node parent = folder();
+    String folderId = id(subFolder(parent, "original"));
+
+    IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
+                                                    () -> storage.renameDocument(0, folderId, "+", AUTHOR));
+
+    assertEquals("document title is not valid", refusal.getMessage());
+    assertNode(node(folderId), parent, "original", "original");
+  }
+
+  @Test
+  void aPlusAloneIsRefusedAsTheNameOfADocumentFromATemplateWithNoExtension() throws Exception {
+    String templateId = template("template");
+    Node parent = folder();
+
+    IllegalArgumentException refusal =
+                                     assertThrows(IllegalArgumentException.class,
+                                                  () -> storage.createDocumentFromTemplateDocument(0,
+                                                                                                   templateId,
+                                                                                                   id(parent),
+                                                                                                   "+",
+                                                                                                   AUTHOR));
+
+    assertEquals("title_is_not_valid", refusal.getMessage());
+    assertEquals(0, children(parent).size());
+  }
+
+  @Test
   void aTitleWithASpaceAtAnEndIsAcceptedAndItsNodeNameHasNone() throws Exception {
     Map<String, List<String>> names = Map.of("Report ", List.of("report.pdf", "report", "Report .pdf"),
                                              " Report.pdf", List.of("report.pdf", "report_pdf", " Report.pdf"),
@@ -309,8 +339,8 @@ class DocumentNodeNameContainerTest {
   }
 
   @Test
-  void aFolderCopiedElsewhereHasNoSpaceAtAnEndAndIsNeverNamedByDotsAlone() throws Exception {
-    for (Map.Entry<String, String> expected : Map.of("c++", "c", "%2e", "_").entrySet()) {
+  void aFolderCopiedElsewhereHasNoSpaceAtAnEndAndIsNeverLeftEmptyNorNamedByDotsAlone() throws Exception {
+    for (Map.Entry<String, String> expected : Map.of("c++", "c", "%2e", "_", "+", "_").entrySet()) {
       Node top = folder();
       Node copied = subFolder(subFolder(top, "source"), expected.getKey());
 
