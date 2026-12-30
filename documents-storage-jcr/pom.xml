@@ -122,6 +122,7 @@
                 <exclude>**/ActionThreadSessionTest.java</exclude>
                 <exclude>**/PercentFolderNameUpgradePluginTest.java</exclude>
                 <exclude>**/DocumentImportStorageContainerTest.java</exclude>
+                <exclude>**/DocumentNodeNameContainerTest.java</exclude>
               </excludes>
             </configuration>
           </execution>
@@ -148,6 +149,7 @@
                 <include>**/ActionThreadSessionTest.java</include>
                 <include>**/PercentFolderNameUpgradePluginTest.java</include>
                 <include>**/DocumentImportStorageContainerTest.java</include>
+                <include>**/DocumentNodeNameContainerTest.java</include>
               </includes>
             </configuration>
           </execution>

@@ -102,7 +102,7 @@ class DocumentImportStorageContainerTest {
 
   private static final Calendar         MODIFIED    = calendar("2021-06-02T08:30:00Z");
 
-  private static final String           NODE_TYPES  = """
+  static final String                   NODE_TYPES  = """
       <nodeTypes xmlns:nt="http://www.jcp.org/jcr/nt/1.0" xmlns:mix="http://www.jcp.org/jcr/mix/1.0"
                  xmlns:jcr="http://www.jcp.org/jcr/1.0">
         <nodeType name="exo:datetime" isMixin="true" hasOrderableChildNodes="false" primaryItemName="">
@@ -478,7 +478,7 @@ class DocumentImportStorageContainerTest {
   }
 
   @Test
-  void aNameWhoseNodeNameDecodesToASignAJcrNameCantHoldOrOutgrowsTheItemTableIsRefused() throws Exception {
+  void aNameWhoseNodeNameIsOneOrTwoDotsOrOutgrowsTheItemTableIsRefused() throws Exception {
     String fitting = "ab" + "%".repeat(168) + ".pdf";
     String tooLong = "abc" + "%".repeat(168) + ".pdf";
     String longChinese = "报".repeat(140) + ".pdf";
@@ -488,16 +488,8 @@ class DocumentImportStorageContainerTest {
     storage.checkImportName(fitting);
     // A pair of surrogates is one character
     storage.checkImportName("\ud83d\udcc4 report.pdf");
-    for (String name : List.of("2024／01 report.pdf",
-                               "．．／report.pdf",
-                               "．．／public／report.pdf",
-                               "报告：2020.pdf",
-                               "报告［1］.pdf",
-                               "a｜b.pdf",
-                               "a＊b.pdf",
-                               "．",
+    for (String name : List.of("．",
                                "．．",
-                               "a\fb.pdf",
                                "r\udce9sum\u00e9.pdf",
                                "\ud83d.pdf",
                                tooLong,
@@ -513,26 +505,25 @@ class DocumentImportStorageContainerTest {
   }
 
   @Test
-  void aNodeNameThatIsNotValidIsRefused() throws Exception {
-    Node parent = folder("Parent", AUTHOR);
-    Node folder = parent.addNode("requested", "nt:folder");
-    setPermissions(folder, permissions(AUTHOR));
-    Node year = folder.addNode("2024", "nt:folder");
-    setPermissions(year, permissions(AUTHOR));
-    systemSession.save();
+  void aCharacterAJcrNameCantHoldIsReplacedInTheNodeNameOfAnImport() throws Exception {
+    Map<String, String> names = Map.of("2024／01 report.pdf", "2024_01 report.pdf",
+                                       "报告：2020.pdf", "bao gao_2020.pdf",
+                                       "报告［1］.pdf", "bao gao _1_.pdf",
+                                       "a｜b.pdf", "a_b.pdf",
+                                       "a＊b.pdf", "a_b.pdf",
+                                       "a\fb.pdf", "a_b.pdf");
 
-    for (String name : List.of("2024／01 report.pdf", "．．／report.pdf")) {
-      assertTrue(cleanedNodeName(name).contains("/"), name);
-      assertCode(DocumentImportError.NAME_INVALID,
-                 assertThrows(IllegalArgumentException.class,
-                              () -> storage.importDocument(id(folder), name, file, CREATED, MODIFIED, AUTHOR, AUTHOR),
-                              name));
+    for (Map.Entry<String, String> expected : names.entrySet()) {
+      String name = expected.getKey();
+      storage.checkImportName(name);
+      Node folder = folder("Signs", AUTHOR);
+
+      Node document = node(storage.importDocument(id(folder), name, file, CREATED, MODIFIED, AUTHOR, AUTHOR));
+
+      assertEquals(expected.getValue(), document.getName(), name);
+      assertEquals(name, document.getProperty("exo:title").getString(), name);
+      assertEquals(folder.getPath(), document.getParent().getPath(), name);
     }
-
-    systemSession.refresh(false);
-    assertEquals(List.of(folder.getPath()), childPaths(parent));
-    assertEquals(List.of(year.getPath()), childPaths(folder));
-    assertEquals(List.of(), childPaths(year));
     assertSame(CALLER, ConversationState.getCurrent().getIdentity());
   }
 
@@ -628,14 +619,6 @@ class DocumentImportStorageContainerTest {
     content.setProperty("jcr:lastModified", Calendar.getInstance());
     systemSession.save();
     return ((NodeImpl) titled).getIdentifier();
-  }
-
-  private static List<String> childPaths(Node node) throws Exception {
-    List<String> paths = new java.util.ArrayList<>();
-    for (javax.jcr.NodeIterator nodes = ((Node) systemSession.getItem(node.getPath())).getNodes(); nodes.hasNext();) {
-      paths.add(nodes.nextNode().getPath());
-    }
-    return paths;
   }
 
   /** Another import of the same node name, saved in a session of its own. */
