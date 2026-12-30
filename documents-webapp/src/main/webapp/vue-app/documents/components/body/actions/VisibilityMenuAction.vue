@@ -17,10 +17,12 @@
           @click="changeVisibility" />
       </div>
     </template>
-    <span>{{ $t('documents.tooltip.accessManagementLimited') }}</span>
+    <span>{{ $t(refusalLabelKey) }}</span>
   </v-tooltip>
 </template>
 <script>
+import {getAccessRefusalLabelKey} from '../../../js/DocumentsSharingSign.js';
+
 export default {
   props: {
     file: {
@@ -39,6 +41,9 @@ export default {
   computed: {
     canManageAccess() {
       return this.file?.acl?.canManageAccess !== false;
+    },
+    refusalLabelKey() {
+      return getAccessRefusalLabelKey(this.file);
     },
   },
   methods: {

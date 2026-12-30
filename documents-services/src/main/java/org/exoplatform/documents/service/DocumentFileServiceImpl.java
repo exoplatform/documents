@@ -769,7 +769,8 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   @Override
   public DocumentSpaceAccess getSpaceAccess(String documentId, long userIdentityId) {
     try {
-      Identity userIdentity = identityManager.getIdentity(userIdentityId);
+      Identity userIdentity = documentFileStorage.getAccessRuleRefusal(documentId) == null ? identityManager.getIdentity(userIdentityId)
+                                                                                           : null;
       Space space = documentFileStorage.getDocumentSpace(documentId);
       if (space == null) {
         return new DocumentSpaceAccess(userIdentity != null, false);
@@ -788,8 +789,10 @@ public class DocumentFileServiceImpl implements DocumentFileService {
   }
 
   /**
-   * Decides a change of the document's access on its space's committed
-   * settings, read once: "Limit Access Management" first, then the rule of
+   * Decides a change of the document's access. The rule of an application that
+   * alone gives access to it refuses first, in a space or not, everything but
+   * the removal of a public link. Then its space decides on its committed
+   * settings, read once: "Limit Access Management", then the rule of
    * "Keep documents inside the space" the change applies.
    *
    * @param keptInsideRefusal answers the code of the refusal "Keep documents
@@ -803,6 +806,11 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     Identity userIdentity = identityManager.getIdentity(userIdentityId);
     if (userIdentity == null) {
       throw new IllegalAccessException("Can't find user identity with id " + userIdentityId);
+    }
+    String ruleRefusalCode = DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION.equals(action) ? null
+                                                                                                      : documentFileStorage.getAccessRuleRefusal(documentId);
+    if (ruleRefusalCode != null) {
+      throw new DocumentSharingRefusedException(ruleRefusalCode, 0, documentId, action);
     }
     Space space = documentFileStorage.getDocumentSpace(documentId);
     if (space == null) {

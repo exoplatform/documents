@@ -387,6 +387,30 @@ public class PublicDocumentAccessServiceImplTest {
   }
 
   /**
+   * A link recorded on a request's file serves nothing, nor does one whose rule
+   * can't be read; its removal for the platform asks no user's right. Mutation:
+   * read the space only, or serve on a failed read, and this test fails.
+   */
+  @Test
+  public void aLinkOfADocumentARuleGovernsServesNothing() {
+    when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123")).thenReturn(new PublicDocumentAccess(1L,
+                                                                                                                 "123",
+                                                                                                                 null,
+                                                                                                                 null,
+                                                                                                                 null));
+    when(documentFileStorage.getAccessRuleRefusal("123")).thenReturn(DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY)
+                                                         .thenThrow(new IllegalStateException("unreadable"))
+                                                         .thenReturn(null);
+
+    assertEquals(PublicLinkAccess.NONE, publicDocumentAccessService.getLinkAccess("123", null));
+    assertEquals(PublicLinkAccess.NONE, publicDocumentAccessService.getLinkAccess("123", null));
+    assertEquals(PublicLinkAccess.GRANTED, publicDocumentAccessService.getLinkAccess("123", null));
+
+    publicDocumentAccessService.removeDocumentPublicAccess("123");
+    verify(publicDocumentAccessStorage).removePublicDocumentAccess("123");
+  }
+
+  /**
    * An id with no link asks nothing of its space: nothing of its node is read.
    */
   @Test

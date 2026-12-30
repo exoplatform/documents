@@ -2180,6 +2180,66 @@ public class DocumentFileServiceTest {
     assertTrue(spaceAccess.keptInsideSpace());
   }
 
+  /**
+   * A request's file is refused every change of its access and every public
+   * link, by the code of its rule, in a space whose settings let the user
+   * through as in no space. Mutation: ask the rule after the space, or not at
+   * all, and this test fails.
+   */
+  @Test
+  public void testADocumentARuleGovernsIsRefusedWhateverItsSpace() throws Exception {
+    limitAccessManagement("username", true);
+    when(documentFileStorage.getAccessRuleRefusal("123")).thenReturn(DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY);
+    for (Space space : Arrays.asList(documentFileStorage.getDocumentSpace("123"), null)) {
+      when(documentFileStorage.getDocumentSpace("123")).thenReturn(space);
+      NodePermission nodePermission = request();
+
+      assertRefusedByRule(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                          () -> documentFileService.updatePermissions("123", nodePermission, 1L));
+      assertRefusedByRule(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                          () -> documentFileService.shareDocument("123", 2L, 1L, false));
+      assertRefusedByRule(DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION,
+                          () -> documentFileService.checkCanCreatePublicLink("123", 1L));
+      assertFalse(documentFileService.getSpaceAccess("123", 1L).canManageAccess());
+      // removing a link takes an access away
+      documentFileService.checkCanManageAccess("123", 1L, DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION);
+    }
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+  }
+
+  /** Mutation: let the change through when the rule can't be read and this test fails. */
+  @Test
+  public void testAnUnreadableRuleRefuses() throws Exception {
+    limitAccessManagement("username", true);
+    when(documentFileStorage.getAccessRuleRefusal("123")).thenThrow(new IllegalStateException("unreadable"));
+
+    assertThrows(IllegalStateException.class, () -> documentFileService.checkCanCreatePublicLink("123", 1L));
+    assertThrows(IllegalStateException.class, () -> documentFileService.updatePermissions("123", request(), 1L));
+    assertFalse(documentFileService.getSpaceAccess("123", 1L).canManageAccess());
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+  }
+
+  /** A user who can't edit the document learns nothing of its rule. */
+  @Test
+  public void testTheRuleIsNotReadForAUserWhoCannotEdit() throws Exception {
+    limitAccessManagement("username", true);
+    when(documentFileStorage.hasEditPermissions(anyString(), any())).thenReturn(false);
+
+    IllegalAccessException refusal = assertThrows(IllegalAccessException.class,
+                                                  () -> documentFileService.updatePermissions("123", request(), 1L));
+    assertFalse(refusal instanceof DocumentSharingRefusedException);
+    verify(documentFileStorage, never()).getAccessRuleRefusal(anyString());
+  }
+
+  private void assertRefusedByRule(String action, org.junit.function.ThrowingRunnable change) {
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class, change);
+    assertEquals(DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY, refusal.getMessageCode());
+    assertEquals(0L, refusal.getSpaceId());
+    assertEquals("123", refusal.getDocumentId());
+    assertEquals(action, refusal.getAction());
+  }
+
   private SpaceSecurityService assertSharingRefused(Set<String> storedIdentities, Set<String> requestedIdentities) throws Exception {
     SpaceSecurityService spaceSecurityService = keepDocumentsInside(storedIdentities, requestedIdentities);
     Space space = documentFileStorage.getDocumentSpace("123");

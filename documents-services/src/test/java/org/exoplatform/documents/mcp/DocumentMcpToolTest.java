@@ -3071,6 +3071,42 @@ public class DocumentMcpToolTest {
   }
 
   /**
+   * The assistant is told in words why a request's file is neither shared nor
+   * given a public link, and each refusal is logged. Mutation: return the code
+   * and this test fails.
+   */
+  @Test
+  public void sharingARequestsFileIsRefusedInWords() throws Exception {
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+    when(identityManager.getOrCreateUserIdentity("bob")).thenReturn(new org.exoplatform.social.core.identity.model.Identity("200"));
+    doThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY,
+                                                0L,
+                                                DOCUMENT_ID,
+                                                DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION)).when(documentFileService)
+                                                                                                           .updatePermissions(eq(DOCUMENT_ID),
+                                                                                                                              any(),
+                                                                                                                              eq(USER_IDENTITY_ID));
+    when(publicDocumentAccessService.createDocumentPublicAccess(anyLong(), anyString(), any(), anyLong(), anyBoolean()))
+                                                                                                                        .thenThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY,
+                                                                                                                                                                       0L,
+                                                                                                                                                                       DOCUMENT_ID,
+                                                                                                                                                                       DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      for (ThrowingRunnable tool : List.<ThrowingRunnable> of(() -> documentMcpTool.shareDocument(DOCUMENT_ID, "bob", null, null, null),
+                                                             () -> documentMcpTool.createPublicLink(DOCUMENT_ID, null, null))) {
+        assertEquals("Files of a request can only be shared with the members of its project",
+                     assertThrows(IllegalAccessException.class, tool).getMessage());
+      }
+      for (String action : List.of(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                                   DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION)) {
+        audit.verify(() -> SpaceSecurityAudit.actionRefused(0L, DOCUMENT_ID, action, USERNAME, DocumentSharingRefusedException.MCP_CHANNEL));
+      }
+    }
+  }
+
+  /**
    * The tool returns the code of "Keep documents inside the space" as its
    * error, and the refusal is logged with the MCP channel.
    */

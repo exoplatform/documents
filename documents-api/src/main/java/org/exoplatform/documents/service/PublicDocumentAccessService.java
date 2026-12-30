@@ -180,4 +180,13 @@ public interface PublicDocumentAccessService {
    */
   void revokeDocumentPublicAccess(String documentId, long userIdentityId) throws IllegalAccessException;
 
+  /**
+   * Removes the public link of a document for the platform itself, such as an
+   * upgrade: no user's right is checked, which a request made by a user needs
+   * ({@link #revokeDocumentPublicAccess(String, long)}).
+   *
+   * @param documentId document id
+   */
+  void removeDocumentPublicAccess(String documentId);
+
 }

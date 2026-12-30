@@ -283,6 +283,14 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
    * {@inheritDoc}
    */
   @Override
+  public void removeDocumentPublicAccess(String documentId) {
+    publicDocumentAccessStorage.removePublicDocumentAccess(documentId);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
   public boolean isProtectedBySpace(String documentId) {
     return documentFileService.isKeptInsideSpace(documentId);
   }
@@ -307,13 +315,24 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
 
   /**
    * The document's public link, when it has one, its document is not in the
-   * trash and its space lets it serve:
-   * a link of a document whose space keeps its documents inside is answered
-   * as no link, before its expiry or its password is read.
+   * trash and what governs its access lets it serve: a link of a document whose
+   * space keeps its documents inside, or that an application's rule alone gives
+   * access to, is answered as no link, before its expiry or its password is
+   * read.
    */
   private PublicDocumentAccess getServingLink(String documentId) {
     PublicDocumentAccess publicDocumentAccess = getActivePublicDocumentAccess(documentId);
-    return publicDocumentAccess == null || isProtectedBySpace(documentId) ? null : publicDocumentAccess;
+    return publicDocumentAccess == null || isProtectedByRule(documentId) || isProtectedBySpace(documentId) ? null
+                                                                                                           : publicDocumentAccess;
+  }
+
+  private boolean isProtectedByRule(String documentId) {
+    try {
+      return documentFileStorage.getAccessRuleRefusal(documentId) != null;
+    } catch (RuntimeException e) {
+      LOG.warn("Whether a rule governs the access of document {} could not be read: its public link serves nothing", documentId, e);
+      return true;
+    }
   }
 
   private static boolean isExpired(PublicDocumentAccess publicDocumentAccess) {

@@ -460,7 +460,8 @@ public class EntityBuilder {
                                     hasPublicAccessLink,
                                     nodePermission.isCanManageAccess(),
                                     nodePermission.isKeptInsideSpace(),
-                                    nodePermission.getSpacePrettyName());
+                                    nodePermission.getSpacePrettyName(),
+                                    nodePermission.getAccessRefusalCode());
   }
 
   /**

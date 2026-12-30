@@ -68,6 +68,13 @@ public class NodePermission {
    */
   private String spacePrettyName;
 
+  /**
+   * The code of the rule of an application that alone gives access to the
+   * document, which is the key of its label: nobody may change its access then.
+   * Null when no application holds such a rule on it.
+   */
+  private String accessRefusalCode;
+
   public NodePermission(boolean canAccess,
                         boolean canEdit,
                         boolean canDelete,
@@ -76,7 +83,7 @@ public class NodePermission {
                         Map<Long, String> toShare,
                         Map<Long, String> toNotify,
                         Map<Long, String> toUnShare) {
-    this(canAccess, canEdit, canDelete, isPublic, permissions, toShare, toNotify, toUnShare, true, false, null);
+    this(canAccess, canEdit, canDelete, isPublic, permissions, toShare, toNotify, toUnShare, true, false, null, null);
   }
 
 }

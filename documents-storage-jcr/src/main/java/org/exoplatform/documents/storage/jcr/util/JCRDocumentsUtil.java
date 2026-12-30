@@ -855,8 +855,9 @@ public class JCRDocumentsUtil {
   }
 
   /**
-   * Sets the pretty name of the space holding the node (a link's target's),
-   * then whether that space lets the user change its access list and whether
+   * Sets the code of the application's rule that alone gives access to the node
+   * (a link's target), if any, the pretty name of the space holding it, then
+   * whether that space lets the user change its access list and whether
    * it keeps its documents inside, both decided for display on the space's
    * cached settings, once per space in a listing: a refusal of a change itself
    * reads the committed ones. A space that cannot be resolved, or whose
@@ -865,9 +866,12 @@ public class JCRDocumentsUtil {
    */
   private static void setAccessManagementFlags(Node node, NodePermission nodePermission, boolean canEdit, String username) {
     try {
-      Space space = DocumentSpaceGuard.getInstance().getDocumentSpace(node);
+      DocumentSpaceGuard guard = DocumentSpaceGuard.getInstance();
+      nodePermission.setAccessRefusalCode(guard.getAccessRuleRefusal(node));
+      boolean canChangeAccess = canEdit && nodePermission.getAccessRefusalCode() == null;
+      Space space = guard.getDocumentSpace(node);
       if (space == null) {
-        nodePermission.setCanManageAccess(canEdit);
+        nodePermission.setCanManageAccess(canChangeAccess);
         return;
       }
       nodePermission.setSpacePrettyName(space.getPrettyName());
@@ -886,7 +890,7 @@ public class JCRDocumentsUtil {
           decisions.put(keptInsideDecisionKey, keptInside);
         }
       }
-      nodePermission.setCanManageAccess(canEdit && canManageAccess);
+      nodePermission.setCanManageAccess(canChangeAccess && canManageAccess);
       nodePermission.setKeptInsideSpace(keptInside);
     } catch (Exception e) {
       LOG.debug("Access management of node {} could not be decided: shown as refused", node, e);
@@ -1734,10 +1738,11 @@ public class JCRDocumentsUtil {
 
   /**
    * Same as {@link #createTempFilesAndFolders(Node, String, String, String, String)},
-   * leaving out the shortcuts whose target satisfies {@code skipTarget}.
+   * leaving out the nodes below the downloaded one, and the shortcuts whose
+   * target, satisfy {@code skipTarget}.
    *
-   * @param skipTarget tests the target of a shortcut met in the walk, a target
-   *          it accepts is not copied; null skips none
+   * @param skipTarget tests each node met in the walk and the target of each
+   *          shortcut, what it accepts is not copied; null skips none
    * @throws DownloadTooLargeException when the walk passes the limits of
    *           {@link DownloadBudget#fromConfiguration()}
    */
@@ -1782,7 +1787,8 @@ public class JCRDocumentsUtil {
    * shortcuts met inside another shortcut's target: each one is copied once for
    * each downloaded folder, at the place of the first such shortcut that has a
    * place in the download. A shortcut whose target {@code skipTarget} accepts
-   * is left out. Every node visited is charged to {@code budget}, a shortcut's
+   * is left out, and so is a node below the downloaded one that it accepts.
+   * Every node visited is charged to {@code budget}, a shortcut's
    * target as well as the shortcut.
    */
   private static void createTempFilesAndFolders(Node node,
@@ -1813,6 +1819,9 @@ public class JCRDocumentsUtil {
         NodeIterator nodeIterator = node.getNodes();
         while (nodeIterator.hasNext()) {
           Node child = nodeIterator.nextNode();
+          if (skipTarget != null && skipTarget.test(child)) {
+            continue;
+          }
           createTempFilesAndFolders(child,
                                     symlinkPath,
                                     sourcePath,

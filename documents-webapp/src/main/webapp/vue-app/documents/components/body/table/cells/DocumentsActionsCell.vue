@@ -102,7 +102,7 @@
   </div>
 </template>
 <script>
-import {canManageAccess as mayManageAccess, isAccessManagementLimited, openManageAccess} from '../../../../js/DocumentsSharingSign.js';
+import {canManageAccess as mayManageAccess, getAccessRefusalLabelKey, isAccessManagementLimited, openManageAccess} from '../../../../js/DocumentsSharingSign.js';
 
 export default {
   props: {
@@ -148,7 +148,7 @@ export default {
       return isAccessManagementLimited(this.file);
     },
     accessLabel() {
-      return this.accessManagementLimited ? this.$t('documents.tooltip.accessManagementLimited')
+      return this.accessManagementLimited ? this.$t(getAccessRefusalLabelKey(this.file))
         : this.$t('documents.label.visibility');
     },
     detailsLabel() {

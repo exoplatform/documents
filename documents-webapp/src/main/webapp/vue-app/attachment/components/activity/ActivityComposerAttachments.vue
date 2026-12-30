@@ -15,6 +15,9 @@
           {{ $t('attachments.view.all') }} ({{ attachmentsLength }})
         </a>
       </div>
+      <attachments-request-notice
+        :attachments="displayAttachments ? attachedFiles : []"
+        :space-id="spaceId" />
       <changes-reminder
         v-if="!isMobile"
         :reminder="reminder" />

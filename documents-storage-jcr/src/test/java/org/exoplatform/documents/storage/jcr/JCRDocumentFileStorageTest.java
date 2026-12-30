@@ -1856,6 +1856,32 @@ public class JCRDocumentFileStorageTest {
     assertThrows(IllegalStateException.class, () -> this.jcrDocumentFileStorage.getDocumentSpace("123"));
   }
 
+  /** Mutation: answer null on a failed read and this test fails. */
+  @Test
+  public void getAccessRuleRefusal() throws RepositoryException {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName("repository");
+    repositoryEntry.setDefaultWorkspaceName("collaboration");
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl systemSession = mock(SessionImpl.class);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    Node node = mock(Node.class);
+    when(systemSession.getNodeByIdentifier("123")).thenReturn(node);
+    when(systemSession.getNodeByIdentifier("missing")).thenThrow(new ItemNotFoundException("missing"));
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    when(guard.getAccessRuleRefusal(node)).thenReturn("a.rule.code").thenReturn(null).thenThrow(new RepositoryException("unreadable"));
+
+    assertEquals("a.rule.code", jcrDocumentFileStorage.getAccessRuleRefusal("123"));
+    assertNull(jcrDocumentFileStorage.getAccessRuleRefusal("123"));
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.getAccessRuleRefusal("123"));
+    assertNull(jcrDocumentFileStorage.getAccessRuleRefusal("missing"));
+    verify(systemSessionProvider, times(4)).close();
+  }
+
   /**
    * The access a change is decided on is read through a system session: the
    * access list the document reads, one identity per entry whatever its

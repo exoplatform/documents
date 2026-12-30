@@ -172,6 +172,18 @@ public class JCRDocumentsUtilTest {
       JCRDocumentsUtil.computeDocumentAcl(node, document, new Identity("mary"), identityManager, spaceService);
       assertTrue(document.getAcl().isCanManageAccess());
 
+      // a request's file, in no space then in one that lets the editor through
+      when(guard.getAccessRuleRefusal(node)).thenReturn("a.rule.code");
+      JCRDocumentsUtil.computeDocumentAcl(node, document, new Identity("mary"), identityManager, spaceService);
+      assertFalse(document.getAcl().isCanManageAccess());
+      assertEquals("a.rule.code", document.getAcl().getAccessRefusalCode());
+      when(guard.getDocumentSpace(node)).thenReturn(space);
+      when(spaceSecurityService.canManageDocumentsAccess(space, settings, "mary")).thenReturn(true);
+      JCRDocumentsUtil.computeDocumentAcl(node, document, new Identity("mary"), identityManager, spaceService);
+      assertFalse(document.getAcl().isCanManageAccess());
+      assertEquals("a.rule.code", document.getAcl().getAccessRefusalCode());
+      when(guard.getAccessRuleRefusal(node)).thenReturn(null);
+
       // a space that cannot be resolved is shown as refused
       when(guard.getDocumentSpace(node)).thenThrow(new RepositoryException("unreadable"));
       JCRDocumentsUtil.computeDocumentAcl(node, document, new Identity("mary"), identityManager, spaceService);

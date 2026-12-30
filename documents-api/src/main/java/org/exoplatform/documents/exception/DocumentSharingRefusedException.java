@@ -21,8 +21,10 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
 import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 /**
- * A change to a document's access the document's space refuses. Its message is
- * the code naming the rule; it carries the space and the document so that the
+ * A change to a document's access that the document's space refuses, or the
+ * application whose rule alone gives access to it. Its message is the code
+ * naming the rule; it carries the space (0 for an application's rule, which is
+ * asked before the space is known) and the document so that the
  * entry point which received the request logs the refusal with its channel.
  */
 public class DocumentSharingRefusedException extends SpaceSecurityRefusedException {
@@ -35,6 +37,9 @@ public class DocumentSharingRefusedException extends SpaceSecurityRefusedExcepti
 
   /** The space keeps its documents inside: no public link is created. */
   public static final String KEPT_INSIDE_PUBLIC_LINK   = "documents.space.keptInside.publicLink";
+
+  /** The document is a request's: the members of its project alone have access to it. */
+  public static final String PROJECT_MEMBERS_ONLY      = "documents.request.projectMembersOnly";
 
   /** A change of the document's access list, a share included. */
   public static final String CHANGE_PERMISSIONS_ACTION = "changePermissions";

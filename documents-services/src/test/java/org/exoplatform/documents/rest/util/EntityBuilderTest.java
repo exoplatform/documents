@@ -179,6 +179,7 @@ public class EntityBuilderTest {
         acl.setKeptInsideSpace(true);
         acl.setCanManageAccess(false);
         acl.setSpacePrettyName("projects");
+        acl.setAccessRefusalCode("a.rule.code");
         node.setAcl(acl);
 
         NodePermissionEntity result = invokeToNodePermissionEntity(node);
@@ -186,6 +187,7 @@ public class EntityBuilderTest {
         assertTrue(result.isKeptInsideSpace());
         assertFalse(result.isCanManageAccess());
         assertEquals("projects", result.getSpacePrettyName());
+        assertEquals("a.rule.code", result.getAccessRefusalCode());
 
         acl.setKeptInsideSpace(false);
         assertFalse(invokeToNodePermissionEntity(node).isKeptInsideSpace());

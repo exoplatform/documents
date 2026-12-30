@@ -313,6 +313,10 @@ public class DocumentMcpTool implements McpToolPlugin {
   static final String              MSG_NAME_IS_NOT_AN_ID  =
                                                          "'%s' is not an id, so no document was found with it: an id is a value a tool returned, never a name. Find the document's id with a search tool first: search_documents with its name as name finds the files and folders of that name in every drive you can read, each with its space and folder. When several match, name them and ask which one is meant; when none does, say what you searched.";
 
+  /** The refusal of a share or a public link of a request's file, in the words Documents shows it. */
+  private static final String      MSG_PROJECT_MEMBERS_ONLY =
+                                                            "Files of a request can only be shared with the members of its project";
+
   /** The refusal of an unknown space id, saying how to find the space. */
   private static final String      MSG_SPACE_NOT_FOUND    =
                                                           "Space with id %s doesn't exist. Pass space_name (the space's name) or find it with get_my_spaces.";
@@ -2913,8 +2917,7 @@ public class DocumentMcpTool implements McpToolPlugin {
                                                                       expiration,
                                                                       false);
     } catch (DocumentSharingRefusedException e) {
-      e.audit(getCurrentUserName(), DocumentSharingRefusedException.MCP_CHANNEL);
-      throw e;
+      throw toToolRefusal(e);
     } catch (ObjectAlreadyExistsException e) {
       throw new IllegalStateException("A public link was created for document %s at the same time. Retry to set its options."
           .formatted(documentId));
@@ -3054,9 +3057,19 @@ public class DocumentMcpTool implements McpToolPlugin {
     try {
       documentFileService.updatePermissions(documentId, nodePermission, getCurrentUserIdentityId());
     } catch (DocumentSharingRefusedException e) {
-      e.audit(getCurrentUserName(), DocumentSharingRefusedException.MCP_CHANNEL);
-      throw e;
+      throw toToolRefusal(e);
     }
+  }
+
+  /**
+   * Logs the refusal of a share or of a public link, and says it to the
+   * assistant: in words for a request's file, whose reason no setting the user
+   * can look up gives, by its code for the others.
+   */
+  private IllegalAccessException toToolRefusal(DocumentSharingRefusedException refusal) {
+    refusal.audit(getCurrentUserName(), DocumentSharingRefusedException.MCP_CHANNEL);
+    return DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY.equals(refusal.getMessageCode()) ? new IllegalAccessException(MSG_PROJECT_MEMBERS_ONLY)
+                                                                                                 : refusal;
   }
 
   /**

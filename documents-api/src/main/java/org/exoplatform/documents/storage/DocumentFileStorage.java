@@ -593,6 +593,20 @@ public interface DocumentFileStorage {
   Space getDocumentSpace(String documentId);
 
   /**
+   * Asks the applications whether the rule of one of them alone gives access to
+   * the document, whoever asks: its access is then neither changed nor extended
+   * by a public link, in a space or not.
+   *
+   * @param documentId the identifier of a document, a version, a link or a
+   *          folder
+   * @return the code of the refusal, or null when no such rule holds the
+   *         document or when it no longer exists
+   * @throws IllegalStateException when it can't be decided: the caller fails
+   *           closed
+   */
+  String getAccessRuleRefusal(String documentId);
+
+  /**
    * Reads, through a system session, what a change of a space document's
    * access is decided on: the access list the document reads, the identities a
    * save of the requested permissions would write on it, its owner, and the

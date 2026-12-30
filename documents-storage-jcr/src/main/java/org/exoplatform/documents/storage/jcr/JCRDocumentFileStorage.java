@@ -421,6 +421,15 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
 
   @Override
   public Space getDocumentSpace(String documentId) {
+    return askSpaceGuard(documentId, DocumentSpaceGuard::getDocumentSpace);
+  }
+
+  @Override
+  public String getAccessRuleRefusal(String documentId) {
+    return askSpaceGuard(documentId, DocumentSpaceGuard::getAccessRuleRefusal);
+  }
+
+  private <T> T askSpaceGuard(String documentId, GuardQuestion<T> question) {
     SessionProvider sessionProvider = SessionProvider.createSystemProvider();
     try {
       ManageableRepository repository = repositoryService.getCurrentRepository();
@@ -434,12 +443,17 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       if (node.isNodeType(NodeTypeConstants.NT_VERSION)) {
         node = node.getNode(NodeTypeConstants.JCR_FROZEN_NODE);
       }
-      return getDocumentSpaceGuard().getDocumentSpace(node);
+      return question.ask(getDocumentSpaceGuard(), node);
     } catch (RepositoryException e) {
-      throw new IllegalStateException("The space of document " + documentId + " could not be resolved", e);
+      throw new IllegalStateException("What governs the access of document " + documentId + " could not be resolved", e);
     } finally {
       sessionProvider.close();
     }
+  }
+
+  @FunctionalInterface
+  private interface GuardQuestion<T> {
+    T ask(DocumentSpaceGuard guard, Node node) throws RepositoryException;
   }
 
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
@@ -5262,6 +5276,18 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
     }
   }
 
+  private boolean isLeftOutOfPublicArchive(Node node) {
+    if (isInTrashFailClosed(node)) {
+      return true;
+    }
+    try {
+      return getDocumentSpaceGuard().getAccessRuleRefusal(node) != null;
+    } catch (RepositoryException e) {
+      LOG.error("Error while checking whether a rule governs the access of a node: it is left out of a public archive", e);
+      return true;
+    }
+  }
+
   /**
    * Whether a node is in the trash, true when that cannot be told: a public
    * archive leaves out what it cannot prove is out of the trash.
@@ -5469,9 +5495,9 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
         parentPath = "";
         walkFolderPath = tempFolderPath + "/";
       }
-      // A shortcut whose target is in the trash is left out: the archive is
-      // only built for a public link, which must not give a trashed document
-      JCRDocumentsUtil.createTempFilesAndFolders(node, "", "", walkFolderPath, parentPath, this::isInTrashFailClosed);
+      // The archive is only built for a public link, which must give neither a
+      // trashed document nor one that an application alone gives access to
+      JCRDocumentsUtil.createTempFilesAndFolders(node, "", "", walkFolderPath, parentPath, this::isLeftOutOfPublicArchive);
       zip = Files.createTempFile(ZIP_PREFIX, ZIP_EXTENSION); // NOSONAR
       zipFiles(zip.toString(), tempFolderPath);
       built = true;

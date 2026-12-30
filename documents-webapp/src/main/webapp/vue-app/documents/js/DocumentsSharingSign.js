@@ -247,14 +247,26 @@ export function canManageAccess(file) {
 }
 
 /**
- * Tells whether the space of a node keeps the viewer, who may edit it, from
- * changing its access: the action is then shown disabled, with the reason.
+ * Tells whether the viewer, who may edit a node, is kept from changing its
+ * access, by its space or by the application whose rule alone gives access to
+ * it: the action is then shown disabled, with the reason.
  *
  * @param {object} file the listed file or folder
- * @returns {boolean} true when Manage access is refused by the space
+ * @returns {boolean} true when Manage access is refused
  */
 export function isAccessManagementLimited(file) {
   return file?.acl?.canManageAccess === false;
+}
+
+/**
+ * Gives the label that tells why Manage access is disabled for a node: the
+ * application's rule's own when there is one, as it holds whatever the space.
+ *
+ * @param {object} file the listed file or folder
+ * @returns {string} the label's key
+ */
+export function getAccessRefusalLabelKey(file) {
+  return file?.acl?.accessRefusalCode || 'documents.tooltip.accessManagementLimited';
 }
 
 /**
