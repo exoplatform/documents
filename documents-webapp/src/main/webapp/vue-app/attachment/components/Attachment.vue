@@ -4,6 +4,7 @@
       :class="entityType && entityId && 'v-card__text pl-0'"
       class="attachments-application border-box-sizing transparent">
       <attachments-drawer
+        v-if="drawersLoaded"
         ref="attachmentsAppDrawer"
         :attachments="attachments"
         :entity-has-attachments="entityHasAttachments"
@@ -31,9 +32,49 @@
 </template>
 
 <script>
+const DRAWERS_MODULE = 'SHARED/attachmentDrawers';
+// The drawer takes the files of an opening this long after it
+const DRAWER_OPENING_DELAY = 400;
+
+// RequireJS keeps a module it could not load until it is forgotten
+function forgetFailedModules() {
+  const registry = window.require.s.contexts._.registry;
+  Object.keys(registry)
+    .filter(name => registry[name].error && registry[name].map.isDefine)
+    .forEach(name => window.require.undef(name));
+}
+
+// What the module still waits on and that nothing asks for anymore, at any depth
+function forgottenDependencies(module) {
+  const {registry, defined} = window.require.s.contexts._;
+  const visited = new Set();
+  const find = name => {
+    if (visited.has(name)) {
+      return [];
+    }
+    visited.add(name);
+    if (registry[name]) {
+      return registry[name].depMaps.flatMap(dependency => find(dependency.id));
+    }
+    return name === module || name in defined ? [] : [name];
+  };
+  return find(module);
+}
+
+// Forgets the modules that failed, before the request and when it fails, and asks again for
+// what was waiting on them: the next request then tries again
+function requireAfterFailures(module) {
+  forgetFailedModules();
+  return new Promise((resolve, reject) => window.require([module, ...forgottenDependencies(module)], resolve, error => {
+    forgetFailedModules();
+    reject(error);
+  }));
+}
+
 export default {
   data () {
     return {
+      drawersLoaded: false,
       attachments: [],
       files: [],
       currentSpace: {},
@@ -81,17 +122,27 @@ export default {
     this.$root.$on('reset-attachment-list', () => {
       this.attachments = [];
     });
+    // The openAttachmentsDrawer() of the module asks on the root, where the drawer may not be yet
+    this.$root.$on('open-attachments-app-drawer', () => {
+      if (!this.drawersReady) {
+        this.withDrawers(this.openAttachmentsAppDrawer);
+      }
+    });
     document.addEventListener('open-attachments-app-drawer', (event) => {
-      this.drawerList = false;
-      this.readConfiguration(event.detail);
-      this.initAttachmentEnvironment();
-      this.openAttachmentsAppDrawer();
+      this.withDrawers(() => {
+        this.drawerList = false;
+        this.readConfiguration(event.detail);
+        this.initAttachmentEnvironment();
+        this.openAttachmentsAppDrawer();
+      });
     });
     document.addEventListener('open-attachments-list-drawer', (event) => {
-      this.drawerList = true;
-      this.readConfiguration(event.detail);
-      this.initAttachmentEnvironment();
-      this.openAttachmentsDrawerList();
+      this.withDrawers(() => {
+        this.drawerList = true;
+        this.readConfiguration(event.detail);
+        this.initAttachmentEnvironment();
+        this.openAttachmentsDrawerList();
+      });
     });
     document.addEventListener('documents-supported-document-types-updated', this.refreshSupportedDocumentExtensions);
     this.refreshSupportedDocumentExtensions();
@@ -116,6 +167,52 @@ export default {
     },
     openAttachmentsAppDrawer() {
       this.$root.$emit('open-attachments-app-drawer');
+    },
+    // Runs an opening once the drawers, downloaded at the first one, are mounted: what they
+    // watch then changes after they exist. The openings made meanwhile run one after the
+    // drawer took the one before, whose files, drive and folder then stay its own
+    withDrawers(open) {
+      if (this.drawersReady && !this.lastOpening) {
+        open();
+        return;
+      }
+      if (!this.drawersPromise) {
+        document.dispatchEvent(new CustomEvent('displayTopBarLoading'));
+        this.drawersPromise = requireAfterFailures(DRAWERS_MODULE)
+          .then(() => {
+            this.drawersLoaded = true;
+            return this.$nextTick().then(() => {
+              this.drawersReady = true;
+              return true;
+            });
+          }, error => {
+            this.drawersPromise = null;
+            this.showOpeningError(`Could not load ${DRAWERS_MODULE}`, error);
+            return false;
+          })
+          .finally(() => document.dispatchEvent(new CustomEvent('hideTopBarLoading')));
+      }
+      const opening = Promise.all([this.drawersPromise, this.lastOpening])
+        .then(([ready]) => {
+          if (ready) {
+            open();
+            return new Promise(resolve => window.setTimeout(resolve, DRAWER_OPENING_DELAY));
+          }
+        })
+        .catch(error => this.showOpeningError('Error while opening the attachments drawers', error))
+        .then(() => {
+          if (this.lastOpening === opening) {
+            this.lastOpening = null;
+          }
+        });
+      this.lastOpening = opening;
+    },
+    showOpeningError(message, error) {
+      console.error(message, error);
+      document.dispatchEvent(new CustomEvent('alert-message', {detail: {
+        alertType: 'error',
+        alertMessage: this.$t('attachments.application.openError'),
+      }}));
     },
     readConfiguration(config) {
       config = config || {};

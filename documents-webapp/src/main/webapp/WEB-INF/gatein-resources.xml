@@ -441,6 +441,24 @@
     </module>
   </portlet>
 
+  <!-- Fetched at the first opening of the attachments drawers: no load-group, so a file of its own -->
+  <module>
+    <name>attachmentDrawers</name>
+    <script>
+      <minify>false</minify>
+      <path>/js/attachmentDrawers.bundle.js</path>
+    </script>
+    <depends>
+      <module>vue</module>
+    </depends>
+    <depends>
+      <module>extensionRegistry</module>
+    </depends>
+    <depends>
+      <module>commonVueComponents</module>
+    </depends>
+  </module>
+
   <module>
     <name>AttachmentIntegration</name>
     <load-group>AttachmentIntegrationGRP</load-group>
