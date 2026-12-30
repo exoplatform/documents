@@ -36,37 +36,11 @@ const DRAWERS_MODULE = 'SHARED/attachmentDrawers';
 // The drawer takes the files of an opening this long after it
 const DRAWER_OPENING_DELAY = 400;
 
-// RequireJS keeps a module it could not load until it is forgotten
-function forgetFailedModules() {
-  const registry = window.require.s.contexts._.registry;
-  Object.keys(registry)
-    .filter(name => registry[name].error && registry[name].map.isDefine)
-    .forEach(name => window.require.undef(name));
-}
-
-// What the module still waits on and that nothing asks for anymore, at any depth
-function forgottenDependencies(module) {
-  const {registry, defined} = window.require.s.contexts._;
-  const visited = new Set();
-  const find = name => {
-    if (visited.has(name)) {
-      return [];
-    }
-    visited.add(name);
-    if (registry[name]) {
-      return registry[name].depMaps.flatMap(dependency => find(dependency.id));
-    }
-    return name === module || name in defined ? [] : [name];
-  };
-  return find(module);
-}
-
-// Forgets the modules that failed, before the request and when it fails, and asks again for
-// what was waiting on them: the next request then tries again
-function requireAfterFailures(module) {
-  forgetFailedModules();
-  return new Promise((resolve, reject) => window.require([module, ...forgottenDependencies(module)], resolve, error => {
-    forgetFailedModules();
+// RequireJS keeps a module it could not load until it is forgotten. It also calls the success
+// callback of a failed request at the next success: resolve only, which a rejected promise ignores
+function requireDrawers() {
+  return new Promise((resolve, reject) => window.require([DRAWERS_MODULE], resolve, error => {
+    window.require.undef(DRAWERS_MODULE);
     reject(error);
   }));
 }
@@ -131,18 +105,17 @@ export default {
     document.addEventListener('open-attachments-app-drawer', (event) => {
       this.withDrawers(() => {
         this.drawerList = false;
-        this.readConfiguration(event.detail);
+        const driveRead = this.readConfiguration(event.detail);
         this.initAttachmentEnvironment();
-        this.openAttachmentsAppDrawer();
+        // The drawer takes the files soon after it opens: it opens once their drive is known
+        return driveRead.then(this.openAttachmentsAppDrawer);
       });
     });
     document.addEventListener('open-attachments-list-drawer', (event) => {
-      this.withDrawers(() => {
-        this.drawerList = true;
-        this.readConfiguration(event.detail);
-        this.initAttachmentEnvironment();
-        this.openAttachmentsDrawerList();
-      });
+      this.drawerList = true;
+      this.readConfiguration(event.detail);
+      this.initAttachmentEnvironment();
+      this.openAttachmentsDrawerList();
     });
     document.addEventListener('documents-supported-document-types-updated', this.refreshSupportedDocumentExtensions);
     this.refreshSupportedDocumentExtensions();
@@ -168,17 +141,13 @@ export default {
     openAttachmentsAppDrawer() {
       this.$root.$emit('open-attachments-app-drawer');
     },
-    // Runs an opening once the drawers, downloaded at the first one, are mounted: what they
-    // watch then changes after they exist. The openings made meanwhile run one after the
-    // drawer took the one before, whose files, drive and folder then stay its own
+    // Runs an opening once the drawers, downloaded at the first one, are mounted. The openings
+    // run one after the drawer took the one before, whose files, drive and folder then stay
+    // its own. An opening that waits before it opens the drawer returns a promise
     withDrawers(open) {
-      if (this.drawersReady && !this.lastOpening) {
-        open();
-        return;
-      }
       if (!this.drawersPromise) {
         document.dispatchEvent(new CustomEvent('displayTopBarLoading'));
-        this.drawersPromise = requireAfterFailures(DRAWERS_MODULE)
+        this.drawersPromise = requireDrawers()
           .then(() => {
             this.drawersLoaded = true;
             return this.$nextTick().then(() => {
@@ -195,8 +164,8 @@ export default {
       const opening = Promise.all([this.drawersPromise, this.lastOpening])
         .then(([ready]) => {
           if (ready) {
-            open();
-            return new Promise(resolve => window.setTimeout(resolve, DRAWER_OPENING_DELAY));
+            return Promise.resolve(open())
+              .then(() => new Promise(resolve => window.setTimeout(resolve, DRAWER_OPENING_DELAY)));
           }
         })
         .catch(error => this.showOpeningError('Error while opening the attachments drawers', error))
@@ -214,14 +183,16 @@ export default {
         alertMessage: this.$t('attachments.application.openError'),
       }}));
     },
+    // Resolves once the drive of the space is read, or could not be: the opening goes on either way
     readConfiguration(config) {
       config = config || {};
+      let driveRead = Promise.resolve();
       this.spaceId = this.getURLQueryParam('spaceId') || config.spaceId || eXo.env.portal.spaceId;
       this.defaultFolder = config.defaultFolder != null
         ? config.defaultFolder
         : (eXo.env.portal.spaceId && '/') || 'Public';
       if (this.spaceId) {
-        this.$spaceService.getSpaceById(this.spaceId)
+        driveRead = this.$spaceService.getSpaceById(this.spaceId)
           .then(space => {
             if (space) {
               this.currentSpace = space;
@@ -232,7 +203,8 @@ export default {
                 isSelected: true
               };
             }
-          });
+          })
+          .catch(error => console.error('Error while reading the drive of the space', error));
       } else {
         this.defaultDrive = config.defaultDrive || {
           isSelected: true,
@@ -259,6 +231,7 @@ export default {
       this.createEntityTypeFolder = config.createEntityTypeFolder;
       this.showCustomDrawerOverlay = config.showCustomDrawerOverlay;
       this.displayCreateDocumentInput = config.displayCreateDocumentInput;
+      return driveRead;
     },
     startLoadingList() {
       if (this.drawerList && this.$refs.attachmentsListDrawer) {
