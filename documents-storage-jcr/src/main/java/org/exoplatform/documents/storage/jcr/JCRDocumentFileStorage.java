@@ -4796,7 +4796,7 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * @return
    */
   @Override
-  public FileVersion restoreVersion(String versionId, String aclIdentity, boolean keepAccessList) {
+  public FileVersion restoreVersion(String versionId, String aclIdentity) {
     Identity identity = identityRegistry.getIdentity(String.valueOf(aclIdentity));
     FileVersion versionFileNode = new FileVersion();
     SessionProvider sessionProvider = null;
@@ -4841,7 +4841,6 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
             node.setProperty(NodeTypeConstants.EXO_DATE_MODIFIED, Calendar.getInstance());
             node.setProperty(NodeTypeConstants.EXO_LAST_MODIFIED_DATE, Calendar.getInstance());
           }
-          session.save();
         }
       }
       session.save();
@@ -4853,43 +4852,6 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
       }
     }
     return versionFileNode;
-  }
-
-  /**
-   * @param nodeId a document's identifier
-   * @return its access list, read through a system session, null when it has
-   *         none of its own
-   */
-  private Map<String, List<String>> getStoredAccessList(String nodeId) throws RepositoryException {
-    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
-    try {
-      return getDocumentSpaceGuard().getAccessList(getSystemNode(sessionProvider, nodeId));
-    } finally {
-      sessionProvider.close();
-    }
-  }
-
-  /**
-   * Puts back, through a system session, an access list a version restore
-   * changed: a failure leaves the restored version's access list on the
-   * document, so it is an error, never a refusal.
-   */
-  private void putBackAccessList(String nodeId, Map<String, List<String>> accessList) {
-    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
-    try {
-      getDocumentSpaceGuard().restoreAccessList(getSystemNode(sessionProvider, nodeId), accessList);
-    } catch (Exception e) {
-      LOG.error("Version of document {} restored, but its access list could not be put back", nodeId, e);
-      throw new IllegalStateException("The access list of document " + nodeId + " could not be put back", e);
-    } finally {
-      sessionProvider.close();
-    }
-  }
-
-  private Node getSystemNode(SessionProvider sessionProvider, String nodeId) throws RepositoryException {
-    ManageableRepository repository = repositoryService.getCurrentRepository();
-    Session systemSession = sessionProvider.getSession(COLLABORATION, repository);
-    return ((ExtendedSession) systemSession).getNodeByIdentifier(nodeId);
   }
 
   public Map<String, Boolean> countNodeAccessList(Node node, Identity aclIdentity) throws RepositoryException {

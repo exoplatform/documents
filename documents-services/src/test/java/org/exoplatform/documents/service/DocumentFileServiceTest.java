@@ -796,26 +796,9 @@ public class DocumentFileServiceTest {
     Throwable exception =
                         assertThrows(IllegalArgumentException.class, () -> this.documentFileService.restoreVersion(null, "user"));
     assertEquals("version id is mandatory", exception.getMessage());
-    verify(documentFileStorage, times(0)).restoreVersion(anyString(), anyString(), anyBoolean());
+    verify(documentFileStorage, times(0)).restoreVersion(anyString(), anyString());
     documentFileService.restoreVersion("123", "user");
-    verify(documentFileStorage, times(1)).restoreVersion("123", "user", false);
-  }
-
-  @Test
-  public void restoreVersionKeepsTheAccessListForAUserTheSpaceRefuses() throws Exception {
-    SpaceSecurityService spaceSecurityService = limitAccessManagement("username", false);
-
-    documentFileService.restoreVersion("123", "username");
-    verify(documentFileStorage).restoreVersion("123", "username", true);
-
-    when(spaceSecurityService.canManageDocumentsAccess(any(), any(), eq("username"))).thenReturn(true);
-    documentFileService.restoreVersion("123", "username");
-    verify(documentFileStorage).restoreVersion("123", "username", false);
-
-    // undecidable: the list is kept
-    when(spaceSecurityService.getSettings(7L)).thenThrow(new IllegalStateException("unreadable"));
-    documentFileService.restoreVersion("123", "username");
-    verify(documentFileStorage, times(2)).restoreVersion("123", "username", true);
+    verify(documentFileStorage, times(1)).restoreVersion("123", "user");
   }
 
   @Test
@@ -1906,24 +1889,6 @@ public class DocumentFileServiceTest {
 
     when(documentFileStorage.getDocumentSpace("123")).thenThrow(new IllegalStateException("unreadable"));
     assertTrue(documentFileService.isKeptInsideSpace("123"));
-  }
-
-  /**
-   * While the space keeps its documents inside, a restore keeps the current
-   * access list, whoever restores: the version's may hold an entry outside the
-   * space removed since.
-   */
-  @Test
-  public void testRestoreVersionKeepsTheAccessListWhileTheSpaceKeepsItsDocumentsInside() throws Exception {
-    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of());
-
-    documentFileService.restoreVersion("123", "username");
-    verify(documentFileStorage).restoreVersion("123", "username", true);
-    verify(spaceSecurityService, times(1)).getSettings(7L);
-
-    when(spaceSecurityService.isDocumentsKeptInside(any())).thenReturn(false);
-    documentFileService.restoreVersion("123", "username");
-    verify(documentFileStorage).restoreVersion("123", "username", false);
   }
 
   /**

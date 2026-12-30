@@ -51,12 +51,10 @@ import org.exoplatform.documents.webdav.model.WebDavException;
 import org.exoplatform.documents.webdav.model.WebDavItemOrder;
 import org.exoplatform.documents.webdav.model.WebDavItemProperty;
 import org.exoplatform.documents.webdav.model.WebDavLockResponse;
-import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.config.RepositoryConfigurationException;
 import org.exoplatform.services.jcr.core.ExtendedNode;
-import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.core.nodetype.NodeTypeDataManager;
 import org.exoplatform.services.jcr.core.nodetype.PropertyDefinitionData;
@@ -459,14 +457,6 @@ public class WebdavWriteCommandHandler {
       LOG.error("Checkout of document {} cancelled, but its access list could not be kept: check its access", uuid, e);
       throw e;
     }
-  }
-
-  /**
-   * @return the guard deciding whether a document's space lets a user change
-   *         its access list
-   */
-  protected DocumentSpaceGuard getDocumentSpaceGuard() {
-    return DocumentSpaceGuard.getInstance();
   }
 
   /**

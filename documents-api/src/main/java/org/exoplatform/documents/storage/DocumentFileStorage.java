@@ -1082,27 +1082,8 @@ public interface DocumentFileStorage {
    * @param versionId   version id
    * @param aclIdentity current user identity
    * @return {@link FileVersion}
-   * @deprecated use {@link #restoreVersion(String, String, boolean)}, which
-   *             says whether the document keeps its access list; not for
-   *             removal
    */
-  @Deprecated(since = "7.3.0")
-  default FileVersion restoreVersion(String versionId, String aclIdentity) {
-    return restoreVersion(versionId, aclIdentity, false);
-  }
-
-  /**
-   * Restores a document's version, as a new version of it
-   *
-   * @param versionId version id
-   * @param aclIdentity current user identity
-   * @param keepAccessList true to keep the document's current access list,
-   *          rather than the version's
-   * @return the version created
-   * @throws IllegalStateException when the version cannot be restored, or when
-   *           the access list kept cannot be put back once it is
-   */
-  FileVersion restoreVersion(String versionId, String aclIdentity, boolean keepAccessList);
+  FileVersion restoreVersion(String versionId, String aclIdentity);
 
   /**
    * Get the zip for download by action ID

@@ -1278,34 +1278,7 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     if (versionId == null) {
       throw new IllegalArgumentException("version id is mandatory");
     }
-    // The version's content is restored, and its access list too unless the
-    // document's space keeps the current one
-    return documentFileStorage.restoreVersion(versionId, aclIdentity, keepsAccessListOnRestore(versionId, aclIdentity));
-  }
-
-  /**
-   * Decides, on the committed settings and rows read once, whether a version
-   * restore keeps the document's current access list: for a user "Limit Access
-   * Management" refuses, and for anyone while the space keeps its documents
-   * inside, since the version's list may hold an entry outside the space
-   * removed since. Kept when it cannot be decided.
-   *
-   * @param documentId a document's identifier, or one of its versions'
-   * @param username the user
-   */
-  private boolean keepsAccessListOnRestore(String documentId, String username) {
-    try {
-      Space space = documentFileStorage.getDocumentSpace(documentId);
-      if (space == null) {
-        return false;
-      }
-      SpaceSecurityService securityService = getSpaceSecurityService();
-      SpaceSecuritySettings settings = securityService.getSettings(space.getSpaceId());
-      return securityService.isDocumentsKeptInside(settings) || !securityService.canManageDocumentsAccess(space, settings, username);
-    } catch (Exception e) {
-      LOG.warn("Access management of document {} could not be decided: its access list is kept", documentId, e);
-      return true;
-    }
+    return documentFileStorage.restoreVersion(versionId, aclIdentity);
   }
 
   @Override
