@@ -246,6 +246,10 @@ public class DocumentFileRestTest {
     FileNode file2 = new FileNode();
     FileNode file3 = new FileNode();
     FileNode file4 = new FileNode();
+    file1.setId("1");
+    file2.setId("2");
+    file3.setId("3");
+    file4.setId("4");
 
     files.add(file1);
     files.add(file2);
@@ -335,6 +339,7 @@ public class DocumentFileRestTest {
                                                                                false);
 
     FileNodeEntity nodeEntity = new FileNodeEntity();
+    nodeEntity.setId("1");
     nodeEntity.setLinkedFileId("1");
     nodeEntity.setVersionnedFileId("1");
     nodeEntity.setMimeType(":file");
@@ -360,7 +365,7 @@ public class DocumentFileRestTest {
     metadataItem.setObjectId(metadataObject.getId());
     metadataItem.setCreatorId(2);
     metadataItems.add(metadataItem);
-    when(metadataService.getMetadataItemsByObject(any())).thenReturn(metadataItems);
+    when(metadataService.getMetadataItemsByObjects("file", List.of("1", "2", "3", "4"))).thenReturn(Map.of("1", metadataItems));
     Response response4 = documentFileRest.getDocumentItems(currentOwnerId,
                                                            null,
                                                            null,

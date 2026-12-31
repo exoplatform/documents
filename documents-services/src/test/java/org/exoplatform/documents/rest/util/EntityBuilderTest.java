@@ -3,9 +3,11 @@ package org.exoplatform.documents.rest.util;
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
@@ -50,6 +52,10 @@ import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.thumbnail.ImageThumbnailService;
 import org.exoplatform.social.metadata.MetadataService;
+import org.exoplatform.social.metadata.model.Metadata;
+import org.exoplatform.social.metadata.model.MetadataItem;
+import org.exoplatform.social.metadata.model.MetadataObject;
+import org.exoplatform.social.metadata.model.MetadataType;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.manager.IdentityManager;
@@ -583,6 +589,119 @@ public class EntityBuilderTest {
     verify(publicDocumentAccessService, never()).getDocumentIdsWithPublicAccess(any());
   }
 
+  /** A page reads its metadata once, files and folders alike, each by its own id (EXO-98436). */
+  @Test
+  public void aListingReadsItsMetadataInOneCall() {
+    MetadataService metadataService = mock(MetadataService.class);
+    FileNode shortcut = (FileNode) metadataNode(new FileNode(), "shortcut");
+    shortcut.setLinkedFileId("target");
+    List<AbstractNode> page = List.of(shortcut,
+                                      metadataNode(new FileNode(), "file"),
+                                      metadataNode(new FolderNode(), "folder"),
+                                      metadataNode(new FolderNode(), "emptyFolder"));
+    // The caller, identity 1, sees the metadata of audience 0 and their own
+    when(metadataService.getMetadataItemsByObjects("file", List.of("shortcut", "file", "folder", "emptyFolder")))
+        .thenReturn(Map.of("file",
+                           List.of(metadataItem(1, "favorites", 1), metadataItem(2, "tags", 0), metadataItem(3, "favorites", 2)),
+                           "folder",
+                           List.of(metadataItem(4, "tags", 0))));
+
+    List<AbstractNodeEntity> entities = toListing(page, metadataService, "creator, metadatas");
+
+    verify(metadataService).getMetadataItemsByObjects("file", List.of("shortcut", "file", "folder", "emptyFolder"));
+    verify(metadataService, never()).getMetadataItemsByObject(any());
+    assertEquals(List.of(false, true, false, false), entities.stream().map(AbstractNodeEntity::isFavorite).toList());
+    assertNull(entities.get(0).getMetadatas());
+    assertEquals(Set.of("favorites", "tags"), entities.get(1).getMetadatas().keySet());
+    assertEquals(List.of(1L),
+                 entities.get(1).getMetadatas().get("favorites").stream().map(item -> item.getId()).toList());
+    assertEquals(Set.of("tags"), entities.get(2).getMetadatas().keySet());
+    assertNull(entities.get(3).getMetadatas());
+  }
+
+  /** A listing whose metadata cannot be read fails, rather than showing its items without it (EXO-98436). */
+  @Test
+  public void aListingFailsWhenItsMetadataCannotBeRead() {
+    MetadataService metadataService = mock(MetadataService.class);
+    List<AbstractNode> page = List.of(metadataNode(new FileNode(), "file"));
+    IllegalStateException failure = new IllegalStateException("metadata cannot be read");
+    when(metadataService.getMetadataItemsByObjects("file", List.of("file"))).thenThrow(failure);
+
+    assertSame(failure, assertThrows(IllegalStateException.class, () -> toListing(page, metadataService, "metadatas")));
+  }
+
+  /** The same answer as each document read alone, a node without any item included (EXO-98436). */
+  @Test
+  public void aListingBuildsTheSameEntitiesAsTheSingleDocuments() {
+    MetadataService metadataService = mock(MetadataService.class);
+    Map<String, List<MetadataItem>> metadataItems = Map.of("file",
+                                                           List.of(metadataItem(1, "favorites", 1), metadataItem(2, "tags", 0)));
+    when(metadataService.getMetadataItemsByObjects(eq("file"), any())).thenReturn(metadataItems);
+    when(metadataService.getMetadataItemsByObject(any()))
+        .thenAnswer(invocation -> metadataItems.getOrDefault(((MetadataObject) invocation.getArgument(0)).getId(), List.of()));
+    List<AbstractNode> page = List.of(metadataNode(new FileNode(), "file"), metadataNode(new FolderNode(), "folder"));
+    String expand = "metadatas,breadcrumb";
+
+    List<AbstractNodeEntity> singles = page.stream()
+                                           .map(node -> toSingle(node, metadataService, expand))
+                                           .toList();
+
+    assertEquals(singles, toListing(page, metadataService, expand));
+  }
+
+  @Test
+  public void aListingWithoutTheMetadataExpandReadsNone() {
+    MetadataService metadataService = mock(MetadataService.class);
+    List<AbstractNode> page = List.of(metadataNode(new FileNode(), "file"), metadataNode(new FolderNode(), "folder"));
+
+    assertEquals(2, toListing(page, metadataService, "creator,modifier").size());
+    assertEquals(2, toListing(page, metadataService, null).size());
+    assertEquals(0, toListing(List.of(), metadataService, "metadatas").size());
+
+    verifyNoInteractions(metadataService);
+  }
+
+  @Test
+  public void aSingleDocumentKeepsItsOwnMetadataRead() {
+    MetadataService metadataService = mock(MetadataService.class);
+    when(metadataService.getMetadataItemsByObject(new MetadataObject("file", "fileId")))
+        .thenReturn(List.of(metadataItem(1, "favorites", 0)));
+
+    AbstractNodeEntity entity = toSingle(metadataNode(new FileNode(), "fileId"), metadataService, "metadatas");
+
+    assertTrue(entity.isFavorite());
+    verify(metadataService, never()).getMetadataItemsByObjects(anyString(), any());
+  }
+
+  private AbstractNode metadataNode(AbstractNode node, String id) {
+    node.setId(id);
+    node.setPath("/Groups/spaces/testspace");
+    return node;
+  }
+
+  private MetadataItem metadataItem(long id, String typeName, long audienceId) {
+    Metadata metadata = new Metadata();
+    metadata.setId(id);
+    metadata.setName("name" + id);
+    metadata.setType(new MetadataType(id, typeName));
+    metadata.setAudienceId(audienceId);
+    MetadataItem item = new MetadataItem();
+    item.setId(id);
+    item.setMetadata(metadata);
+    return item;
+  }
+
+  private AbstractNodeEntity toSingle(AbstractNode node, MetadataService metadataService, String expand) {
+    return EntityBuilder.toDocumentItemEntity(documentFileService,
+                                              identityManager,
+                                              spaceService,
+                                              metadataService,
+                                              publicDocumentAccessService,
+                                              node,
+                                              expand,
+                                              1L);
+  }
+
   private AbstractNode publicNode(AbstractNode node, String id) {
     node.setId(id);
     node.setPath("/Groups/spaces/testspace");
@@ -592,13 +711,17 @@ public class EntityBuilderTest {
   }
 
   private List<AbstractNodeEntity> toListing(List<AbstractNode> page) {
+    return toListing(page, mock(MetadataService.class), null);
+  }
+
+  private List<AbstractNodeEntity> toListing(List<AbstractNode> page, MetadataService metadataService, String expand) {
     return EntityBuilder.toDocumentItemEntities(documentFileService,
                                                 identityManager,
                                                 spaceService,
-                                                mock(MetadataService.class),
+                                                metadataService,
                                                 publicDocumentAccessService,
                                                 page,
-                                                null,
+                                                expand,
                                                 1L);
   }
 
