@@ -188,7 +188,7 @@
     {
       "name": "attach_document_to_content",
       "title": "Link DMS file to a content",
-      "description": "Attach a file to a given content identified by its type (note, new, activity...) and its id",
+      "description": "Attach a file to a given content identified by its type (note, activity...) and its id",
       "input_schema": {
         "type": "object",
         "properties": {
