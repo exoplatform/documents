@@ -1,6 +1,8 @@
 package org.exoplatform.documents.service;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.constant.PublicLinkAccess;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.DownloadItem;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.model.PublicDocumentInfo;
@@ -32,15 +34,19 @@ public class PublicDocumentAccessServiceImplTest {
 
   private AbstractCodec               codec;
 
+  private DocumentFileService         documentFileService;
+
   @Before
   public void setUp() throws Exception {
     publicDocumentAccessStorage = mock(PublicDocumentAccessStorage.class);
     documentFileStorage = mock(DocumentFileStorage.class);
+    documentFileService = mock(DocumentFileService.class);
     codec = mock(AbstractCodec.class);
     CodecInitializer codecInitializer = mock(CodecInitializer.class);
     when(codecInitializer.getCodec()).thenReturn(codec);
     publicDocumentAccessService = new PublicDocumentAccessServiceImpl(publicDocumentAccessStorage,
                                                                       documentFileStorage,
+                                                                      documentFileService,
                                                                       codecInitializer);
   }
 
@@ -51,7 +57,8 @@ public class PublicDocumentAccessServiceImplTest {
     publicDocumentAccess.setNodeId("123");
     when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123")).thenReturn(publicDocumentAccess);
     when(publicDocumentAccessStorage.savePublicDocumentAccess(any(), anyLong())).thenReturn(publicDocumentAccess);
-    publicDocumentAccessService.createPublicDocumentAccess(1L, "123", "12345678", new Date().getTime(), false);
+    publicDocumentAccessService.createDocumentPublicAccess(1L, "123", "12345678", new Date().getTime(), false);
+    verify(documentFileService).checkCanCreatePublicLink("123", 1L);
     verify(publicDocumentAccessStorage).savePublicDocumentAccess(any(), anyLong());
   }
 
@@ -200,6 +207,7 @@ public class PublicDocumentAccessServiceImplTest {
   }
 
   @Test
+  @SuppressWarnings("removal")
   public void revokePublicAccess() {
     publicDocumentAccessService.revokeDocumentPublicAccess("123");
     verify(publicDocumentAccessStorage, times(1)).removePublicDocumentAccess("123");
@@ -261,5 +269,239 @@ public class PublicDocumentAccessServiceImplTest {
 
     assertNotNull(publicDocumentAccessService.getPublicDocumentAccess("123"));
     assertTrue(publicDocumentAccessService.hasDocumentPublicAccess("123"));
+  }
+
+  @Test
+  public void createPublicAccessRefusedWhenTheSpaceRefusesTheUser() throws IllegalAccessException {
+    doThrow(refusal(DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION)).when(documentFileService)
+                                                                              .checkCanCreatePublicLink("123", 1L);
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> publicDocumentAccessService.createDocumentPublicAccess(1L,
+                                                                                                                        "123",
+                                                                                                                        null,
+                                                                                                                        0L,
+                                                                                                                        false));
+
+    assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, refusal.getMessageCode());
+    verify(publicDocumentAccessStorage, never()).savePublicDocumentAccess(any(), anyLong());
+  }
+
+  /**
+   * "Keep documents inside the space" refuses the link ahead of the method's
+   * catch-all: the refusal reaches the caller with its code, instead of an
+   * error logged and a null link.
+   */
+  @Test
+  public void createPublicAccessRefusedWhenTheSpaceKeepsItsDocumentsInside() throws IllegalAccessException {
+    doThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_PUBLIC_LINK,
+                                                7L,
+                                                "123",
+                                                DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION)).when(documentFileService)
+                                                                                                           .checkCanCreatePublicLink("123",
+                                                                                                                                     1L);
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> publicDocumentAccessService.createDocumentPublicAccess(1L,
+                                                                                                                        "123",
+                                                                                                                        null,
+                                                                                                                        0L,
+                                                                                                                        false));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_PUBLIC_LINK, refusal.getMessageCode());
+    assertEquals(DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION, refusal.getAction());
+    verify(publicDocumentAccessStorage, never()).getPublicDocumentAccessByNodeId(anyString());
+    verify(publicDocumentAccessStorage, never()).savePublicDocumentAccess(any(), anyLong());
+  }
+
+  @Test
+  @SuppressWarnings("removal")
+  public void theDeprecatedCreationThrowsARefusalUnchecked() throws IllegalAccessException {
+    doThrow(refusal(DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION)).when(documentFileService)
+                                                                              .checkCanCreatePublicLink("123", 1L);
+
+    IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                                                 () -> publicDocumentAccessService.createPublicDocumentAccess(1L,
+                                                                                                              "123",
+                                                                                                              null,
+                                                                                                              0L,
+                                                                                                              false));
+
+    assertTrue(refusal.getCause() instanceof DocumentSharingRefusedException);
+    verify(publicDocumentAccessStorage, never()).savePublicDocumentAccess(any(), anyLong());
+  }
+
+  @Test
+  public void revokePublicAccessOnBehalfOfAnAllowedUser() throws IllegalAccessException {
+    publicDocumentAccessService.revokeDocumentPublicAccess("123", 1L);
+
+    verify(documentFileService).checkCanManageAccess("123", 1L, DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION);
+    verify(publicDocumentAccessStorage).removePublicDocumentAccess("123");
+  }
+
+  @Test
+  public void revokePublicAccessRefusedWhenTheSpaceRefusesTheUser() throws IllegalAccessException {
+    doThrow(refusal(DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION)).when(documentFileService)
+                                                                              .checkCanManageAccess("123",
+                                                                                                    1L,
+                                                                                                    DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION);
+
+    assertThrows(DocumentSharingRefusedException.class, () -> publicDocumentAccessService.revokeDocumentPublicAccess("123", 1L));
+
+    verify(publicDocumentAccessStorage, never()).removePublicDocumentAccess(anyString());
+  }
+
+  /**
+   * While its space keeps its documents inside, a document's public link is
+   * answered as no link, whatever the link's state: valid, expired or locked.
+   * Nothing of the document is read for the public link page.
+   */
+  @Test
+  public void aLinkOfADocumentKeptInsideItsSpaceServesNothing() throws ObjectNotFoundException {
+    when(documentFileService.isKeptInsideSpace("123")).thenReturn(true);
+    for (PublicDocumentAccess link : java.util.List.of(new PublicDocumentAccess(1L, "123", null, null, null),
+                                                       new PublicDocumentAccess(2L, "123", null, null, new Date(0)),
+                                                       new PublicDocumentAccess(3L, "123", "1000:00:00", "encoded", null))) {
+      when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123")).thenReturn(link);
+
+      assertTrue(publicDocumentAccessService.isPublicDocumentAccessExpired("123"));
+      assertFalse(publicDocumentAccessService.isDocumentPublicAccessValid("123", "password"));
+      assertThrows(ObjectNotFoundException.class, () -> publicDocumentAccessService.getPublicDocumentInfo("123"));
+    }
+    verify(documentFileStorage, never()).getDocumentDownloadInfo(anyString());
+  }
+
+  @Test
+  public void aLinkOfADocumentWhoseSpaceLetsItServeIsServed() throws ObjectNotFoundException {
+    when(documentFileService.isKeptInsideSpace("123")).thenReturn(false);
+    when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123")).thenReturn(new PublicDocumentAccess(1L,
+                                                                                                                 "123",
+                                                                                                                 null,
+                                                                                                                 null,
+                                                                                                                 null));
+    when(documentFileStorage.getDocumentDownloadInfo("123")).thenReturn(new DownloadItem("123", "document.pdf", null, null));
+
+    assertFalse(publicDocumentAccessService.isPublicDocumentAccessExpired("123"));
+    assertTrue(publicDocumentAccessService.isDocumentPublicAccessValid("123", null));
+    assertEquals("document.pdf", publicDocumentAccessService.getPublicDocumentInfo("123").getDocumentName());
+  }
+
+  /**
+   * A link recorded on a request's file serves nothing, nor does one whose rule
+   * can't be read; its removal for the platform asks no user's right. Mutation:
+   * read the space only, or serve on a failed read, and this test fails.
+   */
+  @Test
+  public void aLinkOfADocumentARuleGovernsServesNothing() {
+    when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123")).thenReturn(new PublicDocumentAccess(1L,
+                                                                                                                 "123",
+                                                                                                                 null,
+                                                                                                                 null,
+                                                                                                                 null));
+    when(documentFileStorage.getAccessRuleRefusal("123")).thenReturn(DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY)
+                                                         .thenThrow(new IllegalStateException("unreadable"))
+                                                         .thenReturn(null);
+
+    assertEquals(PublicLinkAccess.NONE, publicDocumentAccessService.getLinkAccess("123", null));
+    assertEquals(PublicLinkAccess.NONE, publicDocumentAccessService.getLinkAccess("123", null));
+    assertEquals(PublicLinkAccess.GRANTED, publicDocumentAccessService.getLinkAccess("123", null));
+
+    publicDocumentAccessService.removeDocumentPublicAccess("123");
+    verify(publicDocumentAccessStorage).removePublicDocumentAccess("123");
+  }
+
+  /**
+   * An id with no link asks nothing of its space: nothing of its node is read.
+   */
+  @Test
+  public void anIdWithNoLinkReadsNothingOfItsSpace() {
+    when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123")).thenReturn(null);
+
+    assertTrue(publicDocumentAccessService.isPublicDocumentAccessExpired("123"));
+    assertFalse(publicDocumentAccessService.isDocumentPublicAccessValid("123", null));
+    assertThrows(ObjectNotFoundException.class, () -> publicDocumentAccessService.getPublicDocumentInfo("123"));
+    verify(documentFileService, never()).isKeptInsideSpace(anyString());
+  }
+
+  @Test
+  public void isProtectedBySpace() {
+    when(documentFileService.isKeptInsideSpace("123")).thenReturn(true);
+    assertTrue(publicDocumentAccessService.isProtectedBySpace("123"));
+    when(documentFileService.isKeptInsideSpace("123")).thenReturn(false);
+    assertFalse(publicDocumentAccessService.isProtectedBySpace("123"));
+  }
+
+  /**
+   * The link is read once and its space once per decision; a protected
+   * document's link is answered as no link before its expiry or password is
+   * read, and an id with no link asks nothing of its space.
+   */
+  @Test
+  public void getLinkAccess() throws Exception {
+    when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("none")).thenReturn(null);
+    assertEquals(PublicLinkAccess.NONE, publicDocumentAccessService.getLinkAccess("none", null));
+    verify(documentFileService, never()).isKeptInsideSpace("none");
+
+    PublicDocumentAccess expired = new PublicDocumentAccess(1L, "123", null, null, new Date(0));
+    when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123")).thenReturn(expired);
+    when(documentFileService.isKeptInsideSpace("123")).thenReturn(true);
+    assertEquals(PublicLinkAccess.NONE, publicDocumentAccessService.getLinkAccess("123", null));
+
+    when(documentFileService.isKeptInsideSpace("123")).thenReturn(false);
+    assertEquals(PublicLinkAccess.EXPIRED, publicDocumentAccessService.getLinkAccess("123", null));
+
+    String hashKey = generatePasswordHash("Secret123456");
+    when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123")).thenReturn(new PublicDocumentAccess(1L,
+                                                                                                                 "123",
+                                                                                                                 hashKey,
+                                                                                                                 "encoded",
+                                                                                                                 null));
+    assertEquals(PublicLinkAccess.INVALID_PASSWORD, publicDocumentAccessService.getLinkAccess("123", "wrong"));
+    // asked without a password, a locked link is refused before the password is checked: no error is logged
+    assertEquals(PublicLinkAccess.INVALID_PASSWORD, publicDocumentAccessService.getLinkAccess("123", null));
+    assertEquals(PublicLinkAccess.GRANTED, publicDocumentAccessService.getLinkAccess("123", "Secret123456"));
+
+    when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123")).thenReturn(new PublicDocumentAccess(1L,
+                                                                                                                 "123",
+                                                                                                                 null,
+                                                                                                                 null,
+                                                                                                                 null));
+    assertEquals(PublicLinkAccess.GRANTED, publicDocumentAccessService.getLinkAccess("123", null));
+    verify(publicDocumentAccessStorage, times(6)).getPublicDocumentAccessByNodeId("123");
+    verify(documentFileService, times(6)).isKeptInsideSpace("123");
+  }
+
+  /**
+   * A locked link asked without a password is a normal refusal: it is answered
+   * as a wrong password and logs no error. Mutant: the null password handed to
+   * the password check, whose failure is logged at ERROR.
+   */
+  @Test
+  public void aLockedLinkAskedWithoutPasswordLogsNoError() throws Exception {
+    when(documentFileService.isKeptInsideSpace("123")).thenReturn(false);
+    String hashKey = generatePasswordHash("Secret123456");
+    when(publicDocumentAccessStorage.getPublicDocumentAccessByNodeId("123")).thenReturn(new PublicDocumentAccess(1L,
+                                                                                                                 "123",
+                                                                                                                 hashKey,
+                                                                                                                 "encoded",
+                                                                                                                 null));
+    ch.qos.logback.classic.Logger rootLogger =
+                                             (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+    ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> logged =
+                                                                                          new ch.qos.logback.core.read.ListAppender<>();
+    logged.start();
+    rootLogger.addAppender(logged);
+    try {
+      assertEquals(PublicLinkAccess.INVALID_PASSWORD, publicDocumentAccessService.getLinkAccess("123", null));
+    } finally {
+      rootLogger.detachAppender(logged);
+    }
+    assertTrue(logged.list.stream()
+                          .noneMatch(event -> event.getLevel() == ch.qos.logback.classic.Level.ERROR
+                              && event.getLoggerName().contains(PublicDocumentAccessServiceImpl.class.getSimpleName())));
+  }
+
+  private static DocumentSharingRefusedException refusal(String action) {
+    return new DocumentSharingRefusedException(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, 7L, "123", action);
   }
 }

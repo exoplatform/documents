@@ -69,6 +69,7 @@ import org.exoplatform.services.jcr.impl.WorkspaceContainer;
 import org.exoplatform.services.jcr.impl.core.NodeImpl;
 import org.exoplatform.services.jcr.impl.core.SessionImpl;
 import org.exoplatform.services.jcr.util.Text;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.organization.Group;
@@ -84,9 +85,21 @@ import org.exoplatform.social.core.service.LinkProvider;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
+import io.meeds.social.space.security.model.SpaceSecuritySettings;
+import io.meeds.social.space.security.service.SpaceSecurityService;
+
 import lombok.SneakyThrows;
 
 public class JCRDocumentsUtil {
+  /** The decisions of the listing the thread runs, by space and user */
+  private static final ThreadLocal<Map<String, Boolean>> ACCESS_DECISIONS = new ThreadLocal<>();
+
+  /**
+   * Suffix of the key of a space's "Keep documents inside the space" decision,
+   * beside its users' "space id/user name" keys: no user name holds a '#'
+   */
+  private static final String                           KEPT_INSIDE_DECISION_SUFFIX = "#keptInside";
+
   private static final Log                              LOG                           =
                                                             ExoLogger.getLogger(JCRDocumentsUtil.class);
 
@@ -159,6 +172,15 @@ public class JCRDocumentsUtil {
   }
 
   /**
+   * @param nodeHierarchyCreator the service resolving the groups home
+   * @param space a space
+   * @return the path of the space's drive root, its group's Documents folder
+   */
+  public static String getSpaceDriveRootPath(NodeHierarchyCreator nodeHierarchyCreator, Space space) {
+    return getGroupsPath(nodeHierarchyCreator) + space.getGroupId() + "/" + DOCUMENTS_NODE;
+  }
+
+  /**
    * @return the JCR path holding every user's home node, e.g. {@code /Users}.
    */
   public static String getUsersPath() {
@@ -198,6 +220,53 @@ public class JCRDocumentsUtil {
                                            SpaceService spaceService,
                                            boolean includeHiddenFiles,
                                            Predicate<Node> skipTarget) throws RepositoryException {
+    try (AccessDecisionScope decisions = openAccessDecisions()) {
+      return listFileNodes(identityManager, nodeIterator, aclIdentity, session, spaceService, includeHiddenFiles, skipTarget);
+    }
+  }
+
+  /**
+   * Converts search results to file nodes, in one listing scope
+   *
+   * @return the file nodes of the results whose node is found, in their order
+   */
+  public static List<FileNode> toSearchedFileNodes(IdentityManager identityManager,
+                                                   Session session,
+                                                   Identity aclIdentity,
+                                                   Collection<? extends SearchResult> searchResults,
+                                                   SpaceService spaceService) {
+    try (AccessDecisionScope decisions = openAccessDecisions()) {
+      return searchResults.stream()
+                          .map(result -> toFileNode(identityManager, session, aclIdentity, result, spaceService))
+                          .filter(Objects::nonNull)
+                          .collect(Collectors.toList());
+    }
+  }
+
+  /**
+   * Opens the scope of a listing, whose documents decide whether their space
+   * lets the user manage their access once per space and user rather than once
+   * per document; a scope opened inside another shares its decisions.
+   *
+   * @return the scope, to close in a try-with-resources statement
+   */
+  public static AccessDecisionScope openAccessDecisions() {
+    if (ACCESS_DECISIONS.get() != null) {
+      return () -> {
+        // the enclosing scope closes the decisions
+      };
+    }
+    ACCESS_DECISIONS.set(new HashMap<>());
+    return ACCESS_DECISIONS::remove;
+  }
+
+  private static List<FileNode> listFileNodes(IdentityManager identityManager,
+                                              NodeIterator nodeIterator,
+                                              Identity aclIdentity,
+                                              Session session,
+                                              SpaceService spaceService,
+                                              boolean includeHiddenFiles,
+                                              Predicate<Node> skipTarget) throws RepositoryException {
     List<FileNode> fileNodes = new ArrayList<>();
     JCRDeleteFileStorage jCRDeleteFileStorage =  CommonsUtils.getService(JCRDeleteFileStorage.class);
     Map<String, String> documetsToDelete = jCRDeleteFileStorage.getDocumentsToDelete();
@@ -362,31 +431,33 @@ public class JCRDocumentsUtil {
                                                      boolean includeHiddenFiles,
                                                      Predicate<Node> skipTarget) {
     List<AbstractNode> fileNodes = new ArrayList<>();
-    while (nodeIterator.hasNext()) {
-      Node node = nodeIterator.nextNode();
-      String sourceID = "";
-      Node sourceNode = node;
-      try {
-        if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
-          sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
-          sourceNode = getNodeByIdentifier(session, sourceID);
-          if (sourceNode == null || (skipTarget != null && skipTarget.test(sourceNode))) {
-            continue;
+    try (AccessDecisionScope decisions = openAccessDecisions()) {
+      while (nodeIterator.hasNext()) {
+        Node node = nodeIterator.nextNode();
+        String sourceID = "";
+        Node sourceNode = node;
+        try {
+          if (node.isNodeType(NodeTypeConstants.EXO_SYMLINK)) {
+            sourceID = node.getProperty(NodeTypeConstants.EXO_SYMLINK_UUID).getString();
+            sourceNode = getNodeByIdentifier(session, sourceID);
+            if (sourceNode == null || (skipTarget != null && skipTarget.test(sourceNode))) {
+              continue;
+            }
           }
+          if ((sourceNode.isNodeType(NodeTypeConstants.NT_FOLDER) || sourceNode.isNodeType(NodeTypeConstants.NT_UNSTRUCTURED))
+              && (!node.isNodeType(NodeTypeConstants.EXO_HIDDENABLE) || includeHiddenFiles)) {
+            FolderNode folderNode = toFolderNode(identityManager, aclIdentity, node, sourceID, spaceService);
+            fileNodes.add(folderNode);
+          }
+          if ((sourceNode.isNodeType(NodeTypeConstants.NT_FILE))
+              && (!node.isNodeType(NodeTypeConstants.EXO_HIDDENABLE) || includeHiddenFiles)) {
+            FileNode fileNode = toFileNode(identityManager, aclIdentity, node, sourceID, spaceService);
+            fileNode.setMimeType(getMimeType(sourceNode));
+            fileNodes.add(fileNode);
+          }
+        } catch (RepositoryException e) {
+          LOG.warn("Error getting Folder Node for search result with path {}", node, e);
         }
-        if ((sourceNode.isNodeType(NodeTypeConstants.NT_FOLDER) || sourceNode.isNodeType(NodeTypeConstants.NT_UNSTRUCTURED))
-            && (!node.isNodeType(NodeTypeConstants.EXO_HIDDENABLE) || includeHiddenFiles)) {
-          FolderNode folderNode = toFolderNode(identityManager, aclIdentity, node, sourceID, spaceService);
-          fileNodes.add(folderNode);
-        }
-        if ((sourceNode.isNodeType(NodeTypeConstants.NT_FILE))
-            && (!node.isNodeType(NodeTypeConstants.EXO_HIDDENABLE) || includeHiddenFiles)) {
-          FileNode fileNode = toFileNode(identityManager, aclIdentity, node, sourceID, spaceService);
-          fileNode.setMimeType(getMimeType(sourceNode));
-          fileNodes.add(fileNode);
-        }
-      } catch (RepositoryException e) {
-        LOG.warn("Error getting Folder Node for search result with path {}", node, e);
       }
     }
     return fileNodes;
@@ -778,7 +849,54 @@ public class JCRDocumentsUtil {
     // Owning the containing space outranks a node's own ACL for delete purposes — see
     // isInUserPrivateSpace.
     canDelete = canDelete || isInUserPrivateSpace(node, userId);
-    documentNode.setAcl(new NodePermission(true, canEdit, canDelete, isPublic, permissions,null, null,null));
+    NodePermission nodePermission = new NodePermission(true, canEdit, canDelete, isPublic, permissions, null, null, null);
+    setAccessManagementFlags(node, nodePermission, canEdit, userId);
+    documentNode.setAcl(nodePermission);
+  }
+
+  /**
+   * Sets the code of the application's rule that alone gives access to the node
+   * (a link's target), if any, the pretty name of the space holding it, then
+   * whether that space lets the user change its access list and whether
+   * it keeps its documents inside, both decided for display on the space's
+   * cached settings, once per space in a listing: a refusal of a change itself
+   * reads the committed ones. A space that cannot be resolved, or whose
+   * settings cannot be read, is shown as refusing both; in the second case its
+   * name is kept.
+   */
+  private static void setAccessManagementFlags(Node node, NodePermission nodePermission, boolean canEdit, String username) {
+    try {
+      DocumentSpaceGuard guard = DocumentSpaceGuard.getInstance();
+      nodePermission.setAccessRefusalCode(guard.getAccessRuleRefusal(node));
+      boolean canChangeAccess = canEdit && nodePermission.getAccessRefusalCode() == null;
+      Space space = guard.getDocumentSpace(node);
+      if (space == null) {
+        nodePermission.setCanManageAccess(canChangeAccess);
+        return;
+      }
+      nodePermission.setSpacePrettyName(space.getPrettyName());
+      Map<String, Boolean> decisions = ACCESS_DECISIONS.get();
+      String accessDecisionKey = space.getId() + "/" + username;
+      String keptInsideDecisionKey = space.getId() + KEPT_INSIDE_DECISION_SUFFIX;
+      Boolean canManageAccess = decisions == null ? null : decisions.get(accessDecisionKey);
+      Boolean keptInside = decisions == null ? null : decisions.get(keptInsideDecisionKey);
+      if (canManageAccess == null || keptInside == null) {
+        SpaceSecurityService spaceSecurityService = CommonsUtils.getService(SpaceSecurityService.class);
+        SpaceSecuritySettings settings = spaceSecurityService.getDisplaySettings(space);
+        canManageAccess = spaceSecurityService.canManageDocumentsAccess(space, settings, username);
+        keptInside = spaceSecurityService.isDocumentsKeptInside(settings);
+        if (decisions != null) {
+          decisions.put(accessDecisionKey, canManageAccess);
+          decisions.put(keptInsideDecisionKey, keptInside);
+        }
+      }
+      nodePermission.setCanManageAccess(canChangeAccess && canManageAccess);
+      nodePermission.setKeptInsideSpace(keptInside);
+    } catch (Exception e) {
+      LOG.debug("Access management of node {} could not be decided: shown as refused", node, e);
+      nodePermission.setCanManageAccess(false);
+      nodePermission.setKeptInsideSpace(true);
+    }
   }
 
   private static String getPermissionRole (String membershipType){
@@ -1620,10 +1738,11 @@ public class JCRDocumentsUtil {
 
   /**
    * Same as {@link #createTempFilesAndFolders(Node, String, String, String, String)},
-   * leaving out the shortcuts whose target satisfies {@code skipTarget}.
+   * leaving out the nodes below the downloaded one, and the shortcuts whose
+   * target, satisfy {@code skipTarget}.
    *
-   * @param skipTarget tests the target of a shortcut met in the walk, a target
-   *          it accepts is not copied; null skips none
+   * @param skipTarget tests each node met in the walk and the target of each
+   *          shortcut, what it accepts is not copied; null skips none
    * @throws DownloadTooLargeException when the walk passes the limits of
    *           {@link DownloadBudget#fromConfiguration()}
    */
@@ -1668,7 +1787,8 @@ public class JCRDocumentsUtil {
    * shortcuts met inside another shortcut's target: each one is copied once for
    * each downloaded folder, at the place of the first such shortcut that has a
    * place in the download. A shortcut whose target {@code skipTarget} accepts
-   * is left out. Every node visited is charged to {@code budget}, a shortcut's
+   * is left out, and so is a node below the downloaded one that it accepts.
+   * Every node visited is charged to {@code budget}, a shortcut's
    * target as well as the shortcut.
    */
   private static void createTempFilesAndFolders(Node node,
@@ -1699,6 +1819,9 @@ public class JCRDocumentsUtil {
         NodeIterator nodeIterator = node.getNodes();
         while (nodeIterator.hasNext()) {
           Node child = nodeIterator.nextNode();
+          if (skipTarget != null && skipTarget.test(child)) {
+            continue;
+          }
           createTempFilesAndFolders(child,
                                     symlinkPath,
                                     sourcePath,

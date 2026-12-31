@@ -47,4 +47,43 @@ public class NodePermission {
 
   private Map<Long,String> toUnShare;
 
+  /**
+   * Whether the document's space lets the user change its access list: false
+   * when its "Limit Access Management" setting refuses the user, or when the
+   * user cannot edit the document.
+   */
+  private boolean canManageAccess = true;
+
+  /**
+   * Whether the document's space keeps its documents inside: its "Keep
+   * documents inside the space" setting refuses every share outside the space,
+   * everyone and public links included.
+   */
+  private boolean keptInsideSpace;
+
+  /**
+   * The pretty name of the space whose drive holds the document, a link's target
+   * included: the space {@link #keptInsideSpace} was decided on. Null when the
+   * document is in no space, or when its space could not be resolved.
+   */
+  private String spacePrettyName;
+
+  /**
+   * The code of the rule of an application that alone gives access to the
+   * document, which is the key of its label: nobody may change its access then.
+   * Null when no application holds such a rule on it.
+   */
+  private String accessRefusalCode;
+
+  public NodePermission(boolean canAccess,
+                        boolean canEdit,
+                        boolean canDelete,
+                        boolean isPublic,
+                        List<PermissionEntry> permissions,
+                        Map<Long, String> toShare,
+                        Map<Long, String> toNotify,
+                        Map<Long, String> toUnShare) {
+    this(canAccess, canEdit, canDelete, isPublic, permissions, toShare, toNotify, toUnShare, true, false, null, null);
+  }
+
 }

@@ -159,6 +159,13 @@ export default {
   data: () => ({
     fileIndicators: {byFile: {}},
     sharingReference: {mode: null, folderId: null, folder: null},
+    // The refusals of the space's settings and of a request's file, each answered 403 with its code, which is its label's key
+    spaceRefusalCodes: [
+      'documents.space.accessManagementLimited',
+      'documents.space.keptInside.share',
+      'documents.space.keptInside.publicLink',
+      'documents.request.projectMembersOnly',
+    ],
     canAdd: false,
     spaceCanAdd: false,
     versions: [],
@@ -1714,12 +1721,21 @@ export default {
           this.$root.$emit('show-alert', {type: 'success', message: this.$t('documents.label.saveVisibility.success')});
           this.$root.$emit('visibility-saved');
         })
-        .catch(() => {
-          this.$root.$emit('show-alert', {type: 'error', message: this.$t('documents.label.saveVisibility.error')});
-        })
+        .catch(this.showSaveVisibilityError)
         .finally(() => {
           this.loading = false;
         });
+    },
+    showSaveVisibilityError(error) {
+      // A refusal answers 403 with the rule's code
+      const code = error?.status === 403 && error.text ? error.text() : Promise.resolve(error?.message);
+      return code.catch(() => null).then(refusalCode => {
+        const message = this.spaceRefusalCodes.includes(refusalCode)
+          ? this.$t(refusalCode)
+          : this.$t('documents.label.saveVisibility.error');
+        this.$root.$emit('show-alert', {type: 'error', message});
+        this.$root.$emit('visibility-save-failed');
+      });
     },
     openDrawer(files) {
 

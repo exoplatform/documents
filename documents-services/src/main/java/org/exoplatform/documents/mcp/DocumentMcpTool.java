@@ -69,6 +69,7 @@ import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.constant.DocumentUploadLimit;
 import org.exoplatform.documents.constant.FileListingType;
 import org.exoplatform.documents.constant.UploadConflictAction;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.mcp.model.BreadcrumbItemModel;
 import org.exoplatform.documents.mcp.model.DocumentFileModel;
 import org.exoplatform.documents.mcp.model.ChunkedUpload;
@@ -311,6 +312,10 @@ public class DocumentMcpTool implements McpToolPlugin {
    */
   static final String              MSG_NAME_IS_NOT_AN_ID  =
                                                          "'%s' is not an id, so no document was found with it: an id is a value a tool returned, never a name. Find the document's id with a search tool first: search_documents with its name as name finds the files and folders of that name in every drive you can read, each with its space and folder. When several match, name them and ask which one is meant; when none does, say what you searched.";
+
+  /** The refusal of a share or a public link of a request's file, in the words Documents shows it. */
+  private static final String      MSG_PROJECT_MEMBERS_ONLY =
+                                                            "Files of a request can only be shared with the members of its project";
 
   /** The refusal of an unknown space id, saying how to find the space. */
   private static final String      MSG_SPACE_NOT_FOUND    =
@@ -2906,11 +2911,13 @@ public class DocumentMcpTool implements McpToolPlugin {
     long expiration = expirationDate == null ? 0L : expirationDate.longValue();
     PublicDocumentAccess access;
     try {
-      access = publicDocumentAccessService.createPublicDocumentAccess(userIdentityId,
-                                                                     documentId,
-                                                                     StringUtils.isBlank(password) ? null : password,
-                                                                     expiration,
-                                                                     false);
+      access = publicDocumentAccessService.createDocumentPublicAccess(userIdentityId,
+                                                                      documentId,
+                                                                      StringUtils.isBlank(password) ? null : password,
+                                                                      expiration,
+                                                                      false);
+    } catch (DocumentSharingRefusedException e) {
+      throw toToolRefusal(e);
     } catch (ObjectAlreadyExistsException e) {
       throw new IllegalStateException("A public link was created for document %s at the same time. Retry to set its options."
           .formatted(documentId));
@@ -3047,7 +3054,22 @@ public class DocumentMcpTool implements McpToolPlugin {
                                                                                toShare,
                                                                                toNotify,
                                                                                null);
-    documentFileService.updatePermissions(documentId, nodePermission, getCurrentUserIdentityId());
+    try {
+      documentFileService.updatePermissions(documentId, nodePermission, getCurrentUserIdentityId());
+    } catch (DocumentSharingRefusedException e) {
+      throw toToolRefusal(e);
+    }
+  }
+
+  /**
+   * Logs the refusal of a share or of a public link, and says it to the
+   * assistant: in words for a request's file, whose reason no setting the user
+   * can look up gives, by its code for the others.
+   */
+  private IllegalAccessException toToolRefusal(DocumentSharingRefusedException refusal) {
+    refusal.audit(getCurrentUserName(), DocumentSharingRefusedException.MCP_CHANNEL);
+    return DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY.equals(refusal.getMessageCode()) ? new IllegalAccessException(MSG_PROJECT_MEMBERS_ONLY)
+                                                                                                 : refusal;
   }
 
   /**
@@ -3092,7 +3114,9 @@ public class DocumentMcpTool implements McpToolPlugin {
    * Whether the reconstructed collaborator list already contains the given
    * identity with any grant (read or edit). When true, the share must NOT append
    * a (recipient,"read") entry, as that would overwrite an existing higher grant
-   * (edit) when the storage writes the permissions map in list order.
+   * (edit) when the storage writes the permissions map in list order. A space
+   * reached only through its managers, redactors and publishers is not shared
+   * with its members: the share asks for the whole space.
    */
   private static boolean alreadyGrantsAccess(List<PermissionEntry> permissions, Identity identity) {
     if (permissions == null || identity == null) {
@@ -3101,7 +3125,8 @@ public class DocumentMcpTool implements McpToolPlugin {
     return permissions.stream().anyMatch(entry -> {
       Identity existing = entry.getIdentity();
       return existing != null && StringUtils.equals(existing.getProviderId(), identity.getProviderId())
-             && StringUtils.equals(existing.getRemoteId(), identity.getRemoteId());
+             && StringUtils.equals(existing.getRemoteId(), identity.getRemoteId())
+             && !PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name().equals(entry.getRole());
     });
   }
 

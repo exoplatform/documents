@@ -20,6 +20,8 @@ import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.exoplatform.commons.ObjectAlreadyExistsException;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.constant.PublicLinkAccess;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.DownloadItem;
 import org.exoplatform.documents.model.PublicDocumentAccess;
 import org.exoplatform.documents.model.PublicDocumentInfo;
@@ -52,6 +54,8 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
 
   private final AbstractCodec codec;
 
+  private final DocumentFileService   documentFileService;
+
 
   private static final String         HASHING_ALGORITHM            = "PBKDF2WithHmacSHA512";
 
@@ -62,10 +66,12 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
   
   public PublicDocumentAccessServiceImpl(PublicDocumentAccessStorage publicDocumentAccessStorage,
                                          DocumentFileStorage documentFileStorage,
+                                         DocumentFileService documentFileService,
                                          CodecInitializer codecInitializer)
       throws TokenServiceInitializationException {
     this.publicDocumentAccessStorage = publicDocumentAccessStorage;
     this.documentFileStorage = documentFileStorage;
+    this.documentFileService = documentFileService;
     this.codec = codecInitializer.getCodec();
   }
 
@@ -73,11 +79,31 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
    * {@inheritDoc}
    */
   @Override
+  @Deprecated(forRemoval = true, since = "7.3.0")
   public PublicDocumentAccess createPublicDocumentAccess(long docOwnerId,
                                                          String nodeId,
                                                          String password,
                                                          Long expirationDate,
                                                          boolean hasPassword) throws ObjectAlreadyExistsException {
+    try {
+      return createDocumentPublicAccess(docOwnerId, nodeId, password, expirationDate, hasPassword);
+    } catch (IllegalAccessException e) {
+      throw new IllegalStateException("Public link of document " + nodeId + " refused", e);
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public PublicDocumentAccess createDocumentPublicAccess(long docOwnerId,
+                                                         String nodeId,
+                                                         String password,
+                                                         Long expirationDate,
+                                                         boolean hasPassword) throws IllegalAccessException,
+                                                                              ObjectAlreadyExistsException {
+    // Decided ahead of the catch-all below, so that a refusal reaches the caller
+    documentFileService.checkCanCreatePublicLink(nodeId, docOwnerId);
     try {
       PublicDocumentAccess publicDocumentAccess = publicDocumentAccessStorage.getPublicDocumentAccessByNodeId(nodeId);
       Date expiration = expirationDate != 0L ? new Date(expirationDate) : null;
@@ -162,7 +188,7 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
    */
   @Override
   public boolean isPublicDocumentAccessExpired(String documentId) {
-    PublicDocumentAccess publicDocumentAccess = getActivePublicDocumentAccess(documentId);
+    PublicDocumentAccess publicDocumentAccess = getServingLink(documentId);
     if (publicDocumentAccess == null) {
       return true;
     }
@@ -174,7 +200,7 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
    */
   @Override
   public boolean isDocumentPublicAccessValid(String documentId, String password) {
-    PublicDocumentAccess publicDocumentAccess = getActivePublicDocumentAccess(documentId);
+    PublicDocumentAccess publicDocumentAccess = getServingLink(documentId);
     if (publicDocumentAccess == null) {
       return false;
     }
@@ -208,7 +234,7 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
     if (documentId == null) {
       throw new IllegalArgumentException("document id is mandatory");
     }
-    PublicDocumentAccess publicDocumentAccess = getActivePublicDocumentAccess(documentId);
+    PublicDocumentAccess publicDocumentAccess = getServingLink(documentId);
     if (publicDocumentAccess == null) {
       throw new ObjectNotFoundException("Document has no public access link");
     }
@@ -226,6 +252,7 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
    * {@inheritDoc}
    */
   @Override
+  @Deprecated(forRemoval = true, since = "7.3.0")
   public void revokeDocumentPublicAccess(String documentId) {
     publicDocumentAccessStorage.removePublicDocumentAccess(documentId);
   }
@@ -241,6 +268,71 @@ public class PublicDocumentAccessServiceImpl implements PublicDocumentAccessServ
       return null;
     }
     return publicDocumentAccess;
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public void revokeDocumentPublicAccess(String documentId, long userIdentityId) throws IllegalAccessException {
+    documentFileService.checkCanManageAccess(documentId, userIdentityId, DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION);
+    publicDocumentAccessStorage.removePublicDocumentAccess(documentId);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public void removeDocumentPublicAccess(String documentId) {
+    publicDocumentAccessStorage.removePublicDocumentAccess(documentId);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public boolean isProtectedBySpace(String documentId) {
+    return documentFileService.isKeptInsideSpace(documentId);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public PublicLinkAccess getLinkAccess(String documentId, String password) {
+    PublicDocumentAccess publicDocumentAccess = getServingLink(documentId);
+    if (publicDocumentAccess == null) {
+      return PublicLinkAccess.NONE;
+    } else if (isExpired(publicDocumentAccess)) {
+      return PublicLinkAccess.EXPIRED;
+    } else if (publicDocumentAccess.getPasswordHashKey() != null
+        && (password == null || !validatePassword(password, publicDocumentAccess.getPasswordHashKey()))) {
+      // A locked link asked without a password is refused as a wrong password, logging nothing
+      return PublicLinkAccess.INVALID_PASSWORD;
+    }
+    return PublicLinkAccess.GRANTED;
+  }
+
+  /**
+   * The document's public link, when it has one, its document is not in the
+   * trash and what governs its access lets it serve: a link of a document whose
+   * space keeps its documents inside, or that an application's rule alone gives
+   * access to, is answered as no link, before its expiry or its password is
+   * read.
+   */
+  private PublicDocumentAccess getServingLink(String documentId) {
+    PublicDocumentAccess publicDocumentAccess = getActivePublicDocumentAccess(documentId);
+    return publicDocumentAccess == null || isProtectedByRule(documentId) || isProtectedBySpace(documentId) ? null
+                                                                                                           : publicDocumentAccess;
+  }
+
+  private boolean isProtectedByRule(String documentId) {
+    try {
+      return documentFileStorage.getAccessRuleRefusal(documentId) != null;
+    } catch (RuntimeException e) {
+      LOG.warn("Whether a rule governs the access of document {} could not be read: its public link serves nothing", documentId, e);
+      return true;
+    }
   }
 
   private static boolean isExpired(PublicDocumentAccess publicDocumentAccess) {

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
@@ -57,6 +58,7 @@ import org.exoplatform.documents.model.DownloadTooLargeException;
 import org.exoplatform.documents.storage.TrashStorage;
 import org.exoplatform.documents.storage.jcr.util.JCRDocumentsUtil;
 import org.exoplatform.container.StandaloneContainer;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -132,6 +134,8 @@ class PublicLinkFolderDownloadTest {
 
   private static JCRDocumentFileStorage storage;
 
+  private static final DocumentSpaceGuard spaceGuard = mock(DocumentSpaceGuard.class);
+
   private static String                 sharedFolderId;
 
   private static String                 restrictedFolderId;
@@ -206,7 +210,12 @@ class PublicLinkFolderDownloadTest {
     restrictedFolderId = ((ExtendedNode) restricted).getIdentifier();
     sharedWithMemberId = ((ExtendedNode) sharedWithMember).getIdentifier();
 
-    storage = new JCRDocumentFileStorage(null, repositoryService, null, null, null, null, null, null, null, null, null, trashStorage);
+    storage = new JCRDocumentFileStorage(null, repositoryService, null, null, null, null, null, null, null, null, null, trashStorage) {
+      @Override
+      protected DocumentSpaceGuard getDocumentSpaceGuard() {
+        return spaceGuard;
+      }
+    };
   }
 
   @AfterAll
@@ -258,6 +267,32 @@ class PublicLinkFolderDownloadTest {
       Files.deleteIfExists(new File(second).toPath());
     }
     assertEquals(tempFoldersBefore, tempDownloadFolders(), "no temp folder is left behind");
+  }
+
+  /**
+   * What an application alone gives access to is left out of a public archive,
+   * met in the folder or through a shortcut, and so is what can't be told.
+   * Mutation: test the shortcuts' targets only, or keep a node on a failed
+   * read, and this test fails.
+   */
+  @Test
+  void aNodeARuleGovernsIsLeftOut() throws Exception {
+    when(spaceGuard.getAccessRuleRefusal(any())).thenAnswer(invocation -> {
+      String path = invocation.getArgument(0, Node.class).getPath();
+      if (path.endsWith("/public.txt")) {
+        throw new javax.jcr.RepositoryException("unreadable");
+      }
+      return path.endsWith("/ForMary") || path.endsWith("/readable-target.txt") ? "a.rule.code" : null;
+    });
+    try {
+      List<String> entries = zipEntries(storage.downloadFolder(sharedFolderId, MEMBER));
+
+      assertFalse(entries.stream().anyMatch(entry -> entry.contains("ForMary")), "a folder the rule governs: " + entries);
+      assertFalse(entries.stream().anyMatch(entry -> entry.contains("readable-target")), "a shortcut to one: " + entries);
+      assertFalse(entries.stream().anyMatch(entry -> entry.contains("public.txt")), "one that can't be told: " + entries);
+    } finally {
+      reset(spaceGuard);
+    }
   }
 
   @Test

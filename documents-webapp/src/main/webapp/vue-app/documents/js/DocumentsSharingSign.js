@@ -247,6 +247,29 @@ export function canManageAccess(file) {
 }
 
 /**
+ * Tells whether the viewer, who may edit a node, is kept from changing its
+ * access, by its space or by the application whose rule alone gives access to
+ * it: the action is then shown disabled, with the reason.
+ *
+ * @param {object} file the listed file or folder
+ * @returns {boolean} true when Manage access is refused
+ */
+export function isAccessManagementLimited(file) {
+  return file?.acl?.canManageAccess === false;
+}
+
+/**
+ * Gives the label that tells why Manage access is disabled for a node: the
+ * application's rule's own when there is one, as it holds whatever the space.
+ *
+ * @param {object} file the listed file or folder
+ * @returns {string} the label's key
+ */
+export function getAccessRefusalLabelKey(file) {
+  return file?.acl?.accessRefusalCode || 'documents.tooltip.accessManagementLimited';
+}
+
+/**
  * Opens Manage access for a node, when the viewer may still change its
  * access, and tells the analytics which view it was opened from.
  *
@@ -256,7 +279,7 @@ export function canManageAccess(file) {
  * @returns {void}
  */
 export function openManageAccess(root, file, view) {
-  if (!canManageAccess(file)) {
+  if (!canManageAccess(file) || isAccessManagementLimited(file)) {
     return;
   }
   root.$emit('open-visibility-drawer', file);

@@ -48,13 +48,14 @@
       <template #activator="{ on, attrs }">
         <v-btn
           :aria-label="accessLabel"
+          :aria-disabled="accessManagementLimited ? 'true' : null"
           class="documents-row-action documents-row-access"
           icon
           small
           v-bind="attrs"
           v-on="on"
           @click="manageAccess">
-          <v-icon size="16">fas fa-shield-alt</v-icon>
+          <v-icon :class="accessManagementLimited && 'icon-disabled-color'" size="16">fas fa-shield-alt</v-icon>
         </v-btn>
       </template>
       <span>{{ accessLabel }}</span>
@@ -101,7 +102,7 @@
   </div>
 </template>
 <script>
-import {canManageAccess as mayManageAccess, openManageAccess} from '../../../../js/DocumentsSharingSign.js';
+import {canManageAccess as mayManageAccess, getAccessRefusalLabelKey, isAccessManagementLimited, openManageAccess} from '../../../../js/DocumentsSharingSign.js';
 
 export default {
   props: {
@@ -143,8 +144,12 @@ export default {
     canManageAccess() {
       return mayManageAccess(this.file);
     },
+    accessManagementLimited() {
+      return isAccessManagementLimited(this.file);
+    },
     accessLabel() {
-      return this.$t('documents.label.visibility');
+      return this.accessManagementLimited ? this.$t(getAccessRefusalLabelKey(this.file))
+        : this.$t('documents.label.visibility');
     },
     detailsLabel() {
       return this.$t('documents.label.show.details');

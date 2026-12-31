@@ -26,10 +26,13 @@ import java.util.*;
 
 import io.meeds.analytics.api.service.AnalyticsService;
 import io.meeds.portal.thumbnail.model.FileContent;
+import io.meeds.social.space.security.model.SpaceSecuritySettings;
+import io.meeds.social.space.security.service.SpaceSecurityService;
 import org.junit.Before;
 import org.junit.Test;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.commons.file.model.FileInfo;
 import org.exoplatform.commons.file.model.FileItem;
 import org.exoplatform.documents.constant.FileListingType;
@@ -63,6 +66,12 @@ import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 
 public class DocumentFileServiceTest {
+
+  private static final String     OWNER          = "owner";
+
+  private static final String     ADMINISTRATORS = "*:/platform/administrators";
+
+  private static final String     TEAM_MEMBERS   = "*:/spaces/team";
 
   private DocumentFileStorage     documentFileStorage;
 
@@ -132,6 +141,8 @@ public class DocumentFileServiceTest {
     when(identityRegistry.getIdentity(userName)).thenReturn(userID);
     when(identityManager.getIdentity(currentOwnerId)).thenReturn(currentIdentity);
     when(identityManager.getOrCreateIdentity(eq(OrganizationIdentityProvider.NAME), eq(userName))).thenReturn(currentIdentity);
+    // the users changing access in these tests may edit the documents
+    when(documentFileStorage.hasEditPermissions(anyString(), any())).thenReturn(true);
   }
 
   @Test
@@ -472,6 +483,113 @@ public class DocumentFileServiceTest {
   }
 
   @Test
+  public void testUpdatePermissionsRefusedWhenTheSpaceLimitsAccessManagement() throws Exception {
+    NodePermission nodePermission = new NodePermission();
+    nodePermission.setToShare(Map.of(1L, "read"));
+    SpaceSecurityService spaceSecurityService = limitAccessManagement("username", false);
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> documentFileService.updatePermissions("123",
+                                                                                                       nodePermission,
+                                                                                                       1L));
+
+    assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, refusal.getMessageCode());
+    assertEquals(7L, refusal.getSpaceId());
+    assertEquals("123", refusal.getDocumentId());
+    assertEquals(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION, refusal.getAction());
+    verify(spaceSecurityService).getSettings(7L);
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testUpdatePermissionsAllowedWhenTheSpaceLetsTheUserManageAccess() throws Exception {
+    NodePermission nodePermission = new NodePermission();
+    nodePermission.setToShare(Map.of(1L, "read"));
+    limitAccessManagement("username", true);
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("username");
+    when(identityRegistry.getIdentity("username")).thenReturn(aclIdentity);
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+
+    verify(documentFileStorage).updatePermissions("123", nodePermission, aclIdentity, Map.of());
+    verify(documentFileStorage).shareDocument("123", 1L, aclIdentity, false);
+  }
+
+  @Test
+  public void testShareDocumentRefusedWhenTheSpaceLimitsAccessManagement() throws Exception {
+    limitAccessManagement("username", false);
+
+    assertThrows(DocumentSharingRefusedException.class, () -> documentFileService.shareDocument("123", 5L, 1L, false));
+
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testShareDocumentAllowedWhenTheSpaceLetsTheUserManageAccess() throws Exception {
+    limitAccessManagement("username", true);
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("username");
+    when(identityRegistry.getIdentity("username")).thenReturn(aclIdentity);
+
+    documentFileService.shareDocument("123", 5L, 1L, true);
+
+    verify(documentFileStorage).shareDocument("123", 5L, aclIdentity, true);
+  }
+
+  @Test
+  public void testCheckCanManageAccess() throws Exception {
+    SpaceSecurityService spaceSecurityService = limitAccessManagement("username", false);
+    assertThrows(DocumentSharingRefusedException.class,
+                 () -> documentFileService.checkCanManageAccess("123", 1L, DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION));
+
+    when(spaceSecurityService.canManageDocumentsAccess(any(), any(), eq("username"))).thenReturn(true);
+    documentFileService.checkCanManageAccess("123", 1L, DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION);
+  }
+
+  @Test
+  public void testCheckCanManageAccessOfADocumentOutsideEverySpace() throws Exception {
+    SpaceSecurityService spaceSecurityService = limitAccessManagement("username", false);
+    when(documentFileStorage.getDocumentSpace("123")).thenReturn(null);
+
+    documentFileService.checkCanManageAccess("123", 1L, DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION);
+    verify(spaceSecurityService, never()).getSettings(anyLong());
+  }
+
+  @Test
+  public void testCheckCanManageAccessRefusedWhenTheSpaceIsGone() throws Exception {
+    SpaceSecurityService spaceSecurityService = limitAccessManagement("username", true);
+    when(spaceSecurityService.getSettings(7L)).thenThrow(new ObjectNotFoundException("gone"));
+
+    DocumentSharingRefusedException refusal =
+                                            assertThrows(DocumentSharingRefusedException.class,
+                                                         () -> documentFileService.checkCanManageAccess("123",
+                                                                                                        1L,
+                                                                                                        DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION));
+    assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, refusal.getMessageCode());
+  }
+
+  /**
+   * Document 123 lies in space 7, whose settings limit access management;
+   * the space lets the user manage access or not.
+   */
+  private SpaceSecurityService limitAccessManagement(String username, boolean allowed) throws Exception {
+    Identity socialIdentity = new Identity(OrganizationIdentityProvider.NAME, username);
+    socialIdentity.setId("1");
+    when(identityManager.getIdentity(1L)).thenReturn(socialIdentity);
+    Space space = new Space();
+    space.setId(7L);
+    when(documentFileStorage.getDocumentSpace("123")).thenReturn(space);
+    SpaceSecuritySettings settings = new SpaceSecuritySettings();
+    settings.setLimitAccessManagement(true);
+    SpaceSecurityService spaceSecurityService = mock(SpaceSecurityService.class);
+    when(spaceSecurityService.getSettings(7L)).thenReturn(settings);
+    when(spaceSecurityService.canManageDocumentsAccess(space, settings, username)).thenReturn(allowed);
+    documentFileService = spy(documentFileService);
+    doReturn(spaceSecurityService).when(documentFileService).getSpaceSecurityService();
+    return spaceSecurityService;
+  }
+
+  @Test
   public void testUpdatePermissions() throws IllegalAccessException {
     NodePermission nodePermission = new NodePermission();
     Map<Long, String> toShare = new HashMap<>();
@@ -483,14 +601,14 @@ public class DocumentFileServiceTest {
     when(socialIdentity.getRemoteId()).thenReturn("username");
     when(identityManager.getIdentity(1)).thenReturn(socialIdentity);
     documentFileService.updatePermissions("123", nodePermission, 1L);
-    verify(documentFileStorage, times(1)).updatePermissions("123", nodePermission, identity);
+    verify(documentFileStorage, times(1)).updatePermissions("123", nodePermission, identity, Map.of());
     verify(documentFileStorage, times(1)).shareDocument("123", 1L, identity, false);
     //
     Map<Long, String> toNotify = new HashMap<>();
     toNotify.put(1L, "read");
     nodePermission.setToNotify(toNotify);
     documentFileService.updatePermissions("123", nodePermission, 1L);
-    verify(documentFileStorage, atLeast(1)).updatePermissions("123", nodePermission, identity);
+    verify(documentFileStorage, atLeast(1)).updatePermissions("123", nodePermission, identity, Map.of());
     verify(documentFileStorage, atLeast(1)).shareDocument("123", 1L, identity, true);
 
   }
@@ -1503,6 +1621,707 @@ public class DocumentFileServiceTest {
     assertEquals(List.of("x"), documentFileService.listFileIds("f", "", 1));
     when(documentFileStorage.listFileIds("f", "x", 1)).thenReturn(List.of("y"));
     assertEquals(List.of("y"), documentFileService.listFileIds("f", "x", 1));
+  }
+
+  @Test
+  public void testUpdatePermissionsRefusedWhenItGivesEveryoneTheDocumentOfASpaceKeepingItsDocumentsInside() throws Exception {
+    assertSharingRefused(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS), Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "any"));
+  }
+
+  @Test
+  public void testUpdatePermissionsRefusedWhenItSharesWithAnotherSpace() throws Exception {
+    assertSharingRefused(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS), Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/other"));
+  }
+
+  @Test
+  public void testUpdatePermissionsRefusedWhenItSharesWithTheManagersOfASubSpace() throws Exception {
+    // A sub-space has a group of its own, outside its parent space
+    assertSharingRefused(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS),
+                         Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "manager:/spaces/team_sub", "redactor:/spaces/team_sub"));
+  }
+
+  @Test
+  public void testUpdatePermissionsRefusedWhenItSharesWithAPlatformGroup() throws Exception {
+    assertSharingRefused(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS), Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/platform/users"));
+  }
+
+  @Test
+  public void testUpdatePermissionsRefusedWhenItSharesWithAUserWhoIsNotAMember() throws Exception {
+    SpaceSecurityService spaceSecurityService = assertSharingRefused(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS),
+                                                                     Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "outsider"));
+    verify(spaceSecurityService).getCommittedMembers(7L, Set.of("outsider"));
+  }
+
+  /**
+   * Nobody is exempt: the space's manager, who is also a platform
+   * administrator, is refused as any member is.
+   */
+  @Test
+  public void testUpdatePermissionsRefusedToTheSpaceManagerAndPlatformAdministrator() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS),
+                                                                    Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "any"));
+    when(spaceSecurityService.getMemberStatuses(anyLong(), anyString())).thenReturn(Set.of(io.meeds.social.space.constant.SpaceMembershipStatus.MANAGER));
+    when(spaceSecurityService.canManageSpace(any(), anyString())).thenReturn(true);
+
+    assertThrows(DocumentSharingRefusedException.class, () -> documentFileService.updatePermissions("123", request(), 1L));
+
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+  }
+
+  @Test
+  public void testUpdatePermissionsAllowedWhenItSharesWithAMember() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS), Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "member"));
+
+    NodePermission nodePermission = request();
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), any());
+  }
+
+  @Test
+  public void testUpdatePermissionsAllowedWhenItRemovesOneOfTwoSharesOutsideTheSpace() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/other", "outsider"),
+                        Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "outsider"));
+
+    NodePermission nodePermission = request();
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), any());
+  }
+
+  /**
+   * A share outside the space the stored access list already holds is kept
+   * and shared again, while an entry inside the space is edited.
+   */
+  @Test
+  public void testUpdatePermissionsAllowedWhenItEditsAnInsideEntryOfADocumentSharedOutside() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/other", "member"),
+                        Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/other", "member"));
+    shareDestination(5L, SpaceIdentityProvider.NAME, "other", "/spaces/other");
+
+    NodePermission nodePermission = request();
+    nodePermission.setToShare(Map.of(5L, "read"));
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), any());
+    verify(documentFileStorage).shareDocument(eq("123"), eq(5L), any(), anyBoolean());
+  }
+
+  @Test
+  public void testUpdatePermissionsAllowedWhenItKeepsEveryoneTheDocumentAlreadyGives() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "any"), Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "any"));
+
+    NodePermission nodePermission = request();
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), any());
+  }
+
+  /**
+   * A share destination the request does not list among its entries is still
+   * decided: its share would place the document in the other space's drive.
+   */
+  @Test
+  public void testUpdatePermissionsRefusedWhenItSharesWithASpaceTheAccessListDoesNotHold() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS), Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS));
+    shareDestination(5L, SpaceIdentityProvider.NAME, "other", "/spaces/other");
+    NodePermission nodePermission = request();
+    nodePermission.setToShare(Map.of(5L, "read"));
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> documentFileService.updatePermissions("123", nodePermission, 1L));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, refusal.getMessageCode());
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testUpdatePermissionsDecidesOnTheCommittedSettingsReadOnce() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS),
+                                                                    Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "member"));
+    shareDestination(5L, OrganizationIdentityProvider.NAME, "member", null);
+    shareDestination(6L, SpaceIdentityProvider.NAME, "team", "/spaces/team");
+    NodePermission nodePermission = request();
+    nodePermission.setToShare(Map.of(5L, "read", 6L, "read"));
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+
+    verify(spaceSecurityService, times(1)).getSettings(7L);
+    verify(spaceSecurityService, never()).getDisplaySettings(any());
+    verify(spaceSecurityService, times(1)).getCommittedMembers(anyLong(), anyCollection());
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), any());
+  }
+
+  @Test
+  public void testUpdatePermissionsAllowedWhenTheSpaceDoesNotKeepItsDocumentsInside() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of(OWNER, "any"));
+    when(spaceSecurityService.isDocumentsKeptInside(any())).thenReturn(false);
+
+    NodePermission nodePermission = request();
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+
+    verify(documentFileStorage, never()).getAccessChange(anyString(), any(), any());
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), any());
+  }
+
+  @Test
+  public void testUpdatePermissionsOfADocumentOutsideEverySpaceIsNotDecided() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of(OWNER, "any"));
+    when(documentFileStorage.getDocumentSpace("123")).thenReturn(null);
+
+    NodePermission nodePermission = request();
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+
+    verify(spaceSecurityService, never()).getSettings(anyLong());
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), any());
+  }
+
+  @Test
+  public void testUpdatePermissionsWritesNothingWhenTheStoredAccessCannotBeRead() throws Exception {
+    keepDocumentsInside(Set.of(OWNER), Set.of(OWNER));
+    when(documentFileStorage.getAccessChange(anyString(), any(), any())).thenThrow(new IllegalStateException("unreadable"));
+
+    assertThrows(IllegalStateException.class, () -> documentFileService.updatePermissions("123", request(), 1L));
+
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+  }
+
+  @Test
+  public void testShareDocumentRefusedWhenTheDestinationIsOutsideAndNotInTheAccessList() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS), Set.of());
+    shareDestination(5L, OrganizationIdentityProvider.NAME, "outsider", null);
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> documentFileService.shareDocument("123", 5L, 1L, false));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, refusal.getMessageCode());
+    assertEquals(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION, refusal.getAction());
+    verify(documentFileStorage).getAccessChange(eq("123"), any(), isNull());
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testShareDocumentAllowedWhenTheAccessListHoldsTheDestination() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/other"), Set.of());
+    shareDestination(5L, SpaceIdentityProvider.NAME, "other", "/spaces/other");
+
+    documentFileService.shareDocument("123", 5L, 1L, false);
+
+    verify(documentFileStorage).shareDocument(eq("123"), eq(5L), any(), eq(false));
+  }
+
+  @Test
+  public void testShareDocumentAllowedWhenTheDestinationIsAMember() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS), Set.of());
+    shareDestination(5L, OrganizationIdentityProvider.NAME, "member", null);
+
+    documentFileService.shareDocument("123", 5L, 1L, true);
+
+    verify(documentFileStorage).shareDocument(eq("123"), eq(5L), any(), eq(true));
+  }
+
+  @Test
+  public void testShareDocumentRefusedWhenTheDestinationIsUnknown() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS), Set.of());
+
+    assertThrows(DocumentSharingRefusedException.class, () -> documentFileService.shareDocument("123", 404L, 1L, false));
+
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testCheckCanCreatePublicLinkRefusedWhenTheSpaceKeepsItsDocumentsInside() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of());
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> documentFileService.checkCanCreatePublicLink("123", 1L));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_PUBLIC_LINK, refusal.getMessageCode());
+    assertEquals(DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION, refusal.getAction());
+    assertEquals(7L, refusal.getSpaceId());
+    verify(spaceSecurityService, times(1)).getSettings(7L);
+  }
+
+  @Test
+  public void testCheckCanCreatePublicLinkAllowedWhenTheSpaceDoesNotKeepItsDocumentsInside() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of());
+    when(spaceSecurityService.isDocumentsKeptInside(any())).thenReturn(false);
+
+    documentFileService.checkCanCreatePublicLink("123", 1L);
+  }
+
+  /**
+   * With both settings on, "Limit Access Management" refuses a user it
+   * refuses first, under its own code.
+   */
+  @Test
+  public void testCheckCanCreatePublicLinkRefusesOnLimitedAccessManagementFirst() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of());
+    when(spaceSecurityService.canManageDocumentsAccess(any(), any(), eq("username"))).thenReturn(false);
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> documentFileService.checkCanCreatePublicLink("123", 1L));
+
+    assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, refusal.getMessageCode());
+  }
+
+  @Test
+  public void testIsKeptInsideSpace() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of());
+    assertTrue(documentFileService.isKeptInsideSpace("123"));
+
+    when(spaceSecurityService.isDocumentsKeptInside(any())).thenReturn(false);
+    assertFalse(documentFileService.isKeptInsideSpace("123"));
+    verify(spaceSecurityService, never()).getDisplaySettings(any());
+
+    when(documentFileStorage.getDocumentSpace("123")).thenReturn(null);
+    assertFalse(documentFileService.isKeptInsideSpace("123"));
+  }
+
+  @Test
+  public void testIsKeptInsideSpaceWhenItsSettingsCannotBeRead() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of());
+    when(spaceSecurityService.isDocumentsKeptInside(any())).thenReturn(false);
+
+    when(spaceSecurityService.getSettings(7L)).thenThrow(new ObjectNotFoundException("gone"));
+    assertTrue(documentFileService.isKeptInsideSpace("123"));
+
+    when(documentFileStorage.getDocumentSpace("123")).thenThrow(new IllegalStateException("unreadable"));
+    assertTrue(documentFileService.isKeptInsideSpace("123"));
+  }
+
+  /**
+   * A user who cannot edit the document is refused before anything of its
+   * stored access or of its space's settings is read: the answer is the same
+   * whatever its access list and its space's settings.
+   */
+  @Test
+  public void testChangingAccessIsRefusedToANonEditorBeforeAnyRead() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER, TEAM_MEMBERS, "*:/spaces/other"),
+                                                                    Set.of(OWNER, TEAM_MEMBERS, "*:/spaces/other"));
+    when(documentFileStorage.hasEditPermissions(eq("123"), any())).thenReturn(false);
+    shareDestination(5L, SpaceIdentityProvider.NAME, "other", "/spaces/other");
+
+    IllegalAccessException refusal = assertThrows(IllegalAccessException.class,
+                                                  () -> documentFileService.updatePermissions("123", request(), 1L));
+    assertFalse(refusal instanceof DocumentSharingRefusedException);
+    assertThrows(IllegalAccessException.class, () -> documentFileService.shareDocument("123", 5L, 1L, false));
+    assertThrows(IllegalAccessException.class, () -> documentFileService.shareDocument("123", 404L, 1L, false));
+
+    verify(documentFileStorage, never()).getAccessChange(anyString(), any(), any());
+    verify(documentFileStorage, never()).getDocumentSpace(anyString());
+    verify(spaceSecurityService, never()).getSettings(anyLong());
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+  }
+
+  /**
+   * A save asks for a stored "member:" membership of an outside space as the
+   * whole group ("*:"), and for a stored "manager:" one as managers, redactors
+   * and publishers, the roles the drawer reads them back as: each is unchanged
+   * and written in its stored form.
+   */
+  @Test
+  public void testUpdatePermissionsWritesAnUnchangedOutsideGroupInItsStoredForm() throws Exception {
+    spaceGroups("/spaces/q", "/spaces/r");
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "member:/spaces/q", "manager:/spaces/r"),
+                        Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "member", "*:/spaces/q",
+                               "manager:/spaces/r", "redactor:/spaces/r", "publisher:/spaces/r"));
+    NodePermission nodePermission = request();
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+    Set<String> managerForm = Set.of("manager:/spaces/r");
+    verify(documentFileStorage).updatePermissions(eq("123"),
+                                                  eq(nodePermission),
+                                                  any(),
+                                                  eq(Map.of("*:/spaces/q",
+                                                            Set.of("member:/spaces/q"),
+                                                            "manager:/spaces/r",
+                                                            managerForm,
+                                                            "redactor:/spaces/r",
+                                                            managerForm,
+                                                            "publisher:/spaces/r",
+                                                            managerForm)));
+  }
+
+  /**
+   * A stored "manager:" membership of an outside space, saved unchanged from
+   * the drawer, keeps only that membership; asked as the whole group, it
+   * reaches more of that space and is refused, the list unchanged.
+   */
+  @Test
+  public void testUpdatePermissionsKeepsAStoredManagerMembershipAsIs() throws Exception {
+    spaceGroups("/spaces/b");
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "manager:/spaces/b"),
+                        Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS,
+                               "manager:/spaces/b", "redactor:/spaces/b", "publisher:/spaces/b"));
+    NodePermission nodePermission = request();
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+    Set<String> managerForm = Set.of("manager:/spaces/b");
+    verify(documentFileStorage).updatePermissions(eq("123"),
+                                                  eq(nodePermission),
+                                                  any(),
+                                                  eq(Map.of("manager:/spaces/b",
+                                                            managerForm,
+                                                            "redactor:/spaces/b",
+                                                            managerForm,
+                                                            "publisher:/spaces/b",
+                                                            managerForm)));
+  }
+
+  @Test
+  public void testUpdatePermissionsRefusesAStoredManagerMembershipWidenedToTheWholeGroup() throws Exception {
+    spaceGroups("/spaces/b");
+    assertSharingRefused(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "manager:/spaces/b"),
+                         Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/b"));
+  }
+
+  /**
+   * Every membership of a group that is not a space's, a "manager:" one
+   * included, reads back as the whole group: saved unchanged, it is written as
+   * stored.
+   */
+  @Test
+  public void testUpdatePermissionsKeepsAStoredPlatformGroupMembershipAsIs() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "manager:/platform/x"),
+                        Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/platform/x"));
+    NodePermission nodePermission = request();
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+    verify(documentFileStorage).updatePermissions(eq("123"),
+                                                  eq(nodePermission),
+                                                  any(),
+                                                  eq(Map.of("*:/platform/x", Set.of("manager:/platform/x"))));
+  }
+
+  /**
+   * An outside space stored as its members (read) and its managers (edit),
+   * asked as the whole group only: the whole group's role is unchanged and
+   * written as the stored "member:" membership, the managers' role is removed.
+   */
+  @Test
+  public void testUpdatePermissionsComparesEachRoleOfAnOutsideSpaceApart() throws Exception {
+    spaceGroups("/spaces/b");
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "member:/spaces/b", "manager:/spaces/b"),
+                        Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/b"));
+    NodePermission nodePermission = request();
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+    verify(documentFileStorage).updatePermissions(eq("123"),
+                                                  eq(nodePermission),
+                                                  any(),
+                                                  eq(Map.of("*:/spaces/b", Set.of("member:/spaces/b"))));
+  }
+
+  /**
+   * An outside space the stored list holds whole, narrowed to its managers,
+   * redactors and publishers: they reach no one new, and are written as asked.
+   */
+  @Test
+  public void testUpdatePermissionsNarrowsAnOutsideSpaceHeldWholeToItsManagers() throws Exception {
+    spaceGroups("/spaces/b");
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/b"),
+                        Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS,
+                               "manager:/spaces/b", "redactor:/spaces/b", "publisher:/spaces/b"));
+    NodePermission nodePermission = request();
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), eq(Map.of()));
+  }
+
+  /**
+   * An outside space held whole, with its managers editing, saved unchanged
+   * from the drawer with both roles: the whole group adds no one, and the
+   * managers' role is written as sent, as its managers, redactors and
+   * publishers, never in its stored form.
+   */
+  @Test
+  public void testUpdatePermissionsWritesTheManagersOfAnOutsideSpaceHeldWholeAsSent() throws Exception {
+    spaceGroups("/spaces/b");
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/b", "manager:/spaces/b"),
+                        Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/b",
+                               "manager:/spaces/b", "redactor:/spaces/b", "publisher:/spaces/b"));
+    NodePermission nodePermission = request();
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), eq(Map.of()));
+  }
+
+  /**
+   * The space's own group is inside: asked as managers, redactors and
+   * publishers where only "manager:" is stored, it is written as asked, as
+   * when the space does not keep its documents inside.
+   */
+  @Test
+  public void testUpdatePermissionsWritesTheSpaceOwnGroupAsAsked() throws Exception {
+    spaceGroups("/spaces/team");
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, "manager:/spaces/team"),
+                        Set.of(OWNER, ADMINISTRATORS,
+                               "manager:/spaces/team", "redactor:/spaces/team", "publisher:/spaces/team"));
+    NodePermission nodePermission = request();
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), eq(Map.of()));
+  }
+
+  /**
+   * The drawer shares a document with each space collaborator on every save:
+   * an outside space stored as its managers, saved unchanged, is shared again,
+   * its role written in its stored form.
+   */
+  @Test
+  public void testUpdatePermissionsKeepsSharingAnOutsideSpaceItsRequestWritesInItsStoredForm() throws Exception {
+    spaceGroups("/spaces/b");
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "manager:/spaces/b"),
+                        Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS,
+                               "manager:/spaces/b", "redactor:/spaces/b", "publisher:/spaces/b"));
+    shareDestination(5L, SpaceIdentityProvider.NAME, "b", "/spaces/b");
+    NodePermission nodePermission = request();
+    nodePermission.setToShare(Map.of(5L, "read"));
+
+    documentFileService.updatePermissions("123", nodePermission, 1L);
+    verify(documentFileStorage).updatePermissions(eq("123"), eq(nodePermission), any(), argThat(storedForms -> storedForms.size() == 3));
+    verify(documentFileStorage).shareDocument(eq("123"), eq(5L), any(), anyBoolean());
+  }
+
+  /**
+   * A share to a space writes its whole group: a stored "manager:" membership
+   * of that space does not hold it.
+   */
+  @Test
+  public void testShareDocumentRefusesASpaceTheStoredListReachesOnlyThroughItsManagers() throws Exception {
+    spaceGroups("/spaces/b");
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "manager:/spaces/b"), Set.of());
+    shareDestination(5L, SpaceIdentityProvider.NAME, "b", "/spaces/b");
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> documentFileService.shareDocument("123", 5L, 1L, false));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, refusal.getMessageCode());
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testShareDocumentKeepsASpaceTheStoredListReachesWhole() throws Exception {
+    spaceGroups("/spaces/q");
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "member:/spaces/q"), Set.of());
+    shareDestination(5L, SpaceIdentityProvider.NAME, "q", "/spaces/q");
+
+    documentFileService.shareDocument("123", 5L, 1L, false);
+    verify(documentFileStorage).shareDocument(eq("123"), eq(5L), any(), eq(false));
+  }
+
+  @Test
+  public void testUpdatePermissionsRefusesAGroupTheStoredListDoesNotReach() throws Exception {
+    // a group whose id starts like a stored one is another group
+    assertSharingRefused(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "member:/spaces/q"),
+                         Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "*:/spaces/q", "*:/spaces/qq"));
+  }
+
+  /**
+   * A group is matched whole: a stored membership of a group whose id only
+   * ends with the requested group's id keeps nothing, as an entry or as a share
+   * destination. Mutant: the ':' dropped from the matched suffix.
+   */
+  @Test
+  public void testUpdatePermissionsMatchesAStoredGroupWhole() throws Exception {
+    assertSharingRefused(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "member:/partners/spaces/q"),
+                         Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "member:/partners/spaces/q", "*:/spaces/q"));
+  }
+
+  @Test
+  public void testShareDocumentMatchesAStoredGroupWhole() throws Exception {
+    keepDocumentsInside(Set.of(OWNER, ADMINISTRATORS, TEAM_MEMBERS, "member:/partners/spaces/q"), Set.of());
+    shareDestination(5L, SpaceIdentityProvider.NAME, "q", "/spaces/q");
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> documentFileService.shareDocument("123", 5L, 1L, false));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, refusal.getMessageCode());
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testGetSpaceAccessReadsTheSettingsOnce() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of());
+
+    DocumentSpaceAccess spaceAccess = documentFileService.getSpaceAccess("123", 1L);
+    assertTrue(spaceAccess.canManageAccess());
+    assertTrue(spaceAccess.keptInsideSpace());
+    verify(spaceSecurityService, times(1)).getSettings(7L);
+    verify(documentFileStorage, times(1)).getDocumentSpace("123");
+
+    when(spaceSecurityService.canManageDocumentsAccess(any(), any(), eq("username"))).thenReturn(false);
+    when(spaceSecurityService.isDocumentsKeptInside(any())).thenReturn(false);
+    spaceAccess = documentFileService.getSpaceAccess("123", 1L);
+    assertFalse(spaceAccess.canManageAccess());
+    assertFalse(spaceAccess.keptInsideSpace());
+
+    when(documentFileStorage.getDocumentSpace("123")).thenReturn(null);
+    spaceAccess = documentFileService.getSpaceAccess("123", 1L);
+    assertTrue(spaceAccess.canManageAccess());
+    assertFalse(spaceAccess.keptInsideSpace());
+
+    when(documentFileStorage.getDocumentSpace("123")).thenThrow(new IllegalStateException("unreadable"));
+    spaceAccess = documentFileService.getSpaceAccess("123", 1L);
+    assertFalse(spaceAccess.canManageAccess());
+    assertTrue(spaceAccess.keptInsideSpace());
+  }
+
+  @Test
+  public void testGetSpaceAccessOfAGoneSpaceRefusesBoth() throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(Set.of(OWNER), Set.of());
+    when(spaceSecurityService.getSettings(7L)).thenThrow(new ObjectNotFoundException("gone"));
+
+    DocumentSpaceAccess spaceAccess = documentFileService.getSpaceAccess("123", 1L);
+    assertFalse(spaceAccess.canManageAccess());
+    assertTrue(spaceAccess.keptInsideSpace());
+  }
+
+  /**
+   * A request's file is refused every change of its access and every public
+   * link, by the code of its rule, in a space whose settings let the user
+   * through as in no space. Mutation: ask the rule after the space, or not at
+   * all, and this test fails.
+   */
+  @Test
+  public void testADocumentARuleGovernsIsRefusedWhateverItsSpace() throws Exception {
+    limitAccessManagement("username", true);
+    when(documentFileStorage.getAccessRuleRefusal("123")).thenReturn(DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY);
+    for (Space space : Arrays.asList(documentFileStorage.getDocumentSpace("123"), null)) {
+      when(documentFileStorage.getDocumentSpace("123")).thenReturn(space);
+      NodePermission nodePermission = request();
+
+      assertRefusedByRule(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                          () -> documentFileService.updatePermissions("123", nodePermission, 1L));
+      assertRefusedByRule(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                          () -> documentFileService.shareDocument("123", 2L, 1L, false));
+      assertRefusedByRule(DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION,
+                          () -> documentFileService.checkCanCreatePublicLink("123", 1L));
+      assertFalse(documentFileService.getSpaceAccess("123", 1L).canManageAccess());
+      // removing a link takes an access away
+      documentFileService.checkCanManageAccess("123", 1L, DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION);
+    }
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+  }
+
+  /** Mutation: let the change through when the rule can't be read and this test fails. */
+  @Test
+  public void testAnUnreadableRuleRefuses() throws Exception {
+    limitAccessManagement("username", true);
+    when(documentFileStorage.getAccessRuleRefusal("123")).thenThrow(new IllegalStateException("unreadable"));
+
+    assertThrows(IllegalStateException.class, () -> documentFileService.checkCanCreatePublicLink("123", 1L));
+    assertThrows(IllegalStateException.class, () -> documentFileService.updatePermissions("123", request(), 1L));
+    assertFalse(documentFileService.getSpaceAccess("123", 1L).canManageAccess());
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+  }
+
+  /** A user who can't edit the document learns nothing of its rule. */
+  @Test
+  public void testTheRuleIsNotReadForAUserWhoCannotEdit() throws Exception {
+    limitAccessManagement("username", true);
+    when(documentFileStorage.hasEditPermissions(anyString(), any())).thenReturn(false);
+
+    IllegalAccessException refusal = assertThrows(IllegalAccessException.class,
+                                                  () -> documentFileService.updatePermissions("123", request(), 1L));
+    assertFalse(refusal instanceof DocumentSharingRefusedException);
+    verify(documentFileStorage, never()).getAccessRuleRefusal(anyString());
+  }
+
+  private void assertRefusedByRule(String action, org.junit.function.ThrowingRunnable change) {
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class, change);
+    assertEquals(DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY, refusal.getMessageCode());
+    assertEquals(0L, refusal.getSpaceId());
+    assertEquals("123", refusal.getDocumentId());
+    assertEquals(action, refusal.getAction());
+  }
+
+  private SpaceSecurityService assertSharingRefused(Set<String> storedIdentities, Set<String> requestedIdentities) throws Exception {
+    SpaceSecurityService spaceSecurityService = keepDocumentsInside(storedIdentities, requestedIdentities);
+    Space space = documentFileStorage.getDocumentSpace("123");
+    NodePermission nodePermission = request();
+
+    DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                           () -> documentFileService.updatePermissions("123", nodePermission, 1L));
+
+    assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, refusal.getMessageCode());
+    assertEquals(7L, refusal.getSpaceId());
+    assertEquals("123", refusal.getDocumentId());
+    assertEquals(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION, refusal.getAction());
+    verify(documentFileStorage).getAccessChange("123", space, nodePermission);
+    verify(documentFileStorage, never()).updatePermissions(anyString(), any(), any(), any());
+    verify(documentFileStorage, never()).shareDocument(anyString(), anyLong(), any(), anyBoolean());
+    return spaceSecurityService;
+  }
+
+  /**
+   * Document 123 lies in space 7 (group /spaces/team), whose committed
+   * settings keep its documents inside and let the user manage access. Its
+   * stored access list is the given one, a save of the request writes the
+   * given identities, its owner is "owner", its space's drive root holds the
+   * space's members and the platform administrators, and "member" is the one
+   * enabled member among the users asked for.
+   */
+  private SpaceSecurityService keepDocumentsInside(Set<String> storedIdentities, Set<String> requestedIdentities) throws Exception {
+    Identity socialIdentity = new Identity(OrganizationIdentityProvider.NAME, "username");
+    socialIdentity.setId("1");
+    when(identityManager.getIdentity(1L)).thenReturn(socialIdentity);
+    org.exoplatform.services.security.Identity aclIdentity = new org.exoplatform.services.security.Identity("username");
+    when(identityRegistry.getIdentity("username")).thenReturn(aclIdentity);
+    Space space = new Space();
+    space.setId(7L);
+    space.setGroupId("/spaces/team");
+    when(documentFileStorage.getDocumentSpace("123")).thenReturn(space);
+    SpaceSecuritySettings settings = new SpaceSecuritySettings();
+    settings.setKeepDocumentsInside(true);
+    SpaceSecurityService spaceSecurityService = mock(SpaceSecurityService.class);
+    when(spaceSecurityService.getSettings(7L)).thenReturn(settings);
+    when(spaceSecurityService.canManageDocumentsAccess(space, settings, "username")).thenReturn(true);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
+    when(spaceSecurityService.getCommittedMembers(eq(7L), anyCollection())).thenAnswer(invocation -> {
+      Collection<String> usernames = invocation.getArgument(1);
+      return usernames.contains("member") ? Set.of("member") : Set.of();
+    });
+    when(documentFileStorage.getAccessChange(eq("123"), eq(space), any())).thenReturn(new DocumentAccessChange(storedIdentities,
+                                                                                                              requestedIdentities,
+                                                                                                              OWNER,
+                                                                                                              Set.of(TEAM_MEMBERS,
+                                                                                                                     ADMINISTRATORS)));
+    documentFileService = spy(documentFileService);
+    doReturn(spaceSecurityService).when(documentFileService).getSpaceSecurityService();
+    return spaceSecurityService;
+  }
+
+  /** A request sharing with nobody, as the drawer sends it */
+  private static NodePermission request() {
+    NodePermission nodePermission = new NodePermission();
+    nodePermission.setToShare(new HashMap<>());
+    return nodePermission;
+  }
+
+  /** These groups are spaces' groups: their manager memberships read back as managers, redactors and publishers */
+  private void spaceGroups(String... groupIds) {
+    for (String groupId : groupIds) {
+      Space groupSpace = new Space();
+      groupSpace.setGroupId(groupId);
+      when(spaceService.getSpaceByGroupId(groupId)).thenReturn(groupSpace);
+    }
+  }
+
+  private void shareDestination(long identityId, String providerId, String remoteId, String groupId) {
+    Identity destination = new Identity(providerId, remoteId);
+    destination.setId(String.valueOf(identityId));
+    when(identityManager.getIdentity(identityId)).thenReturn(destination);
+    if (groupId != null) {
+      Space destinationSpace = new Space();
+      destinationSpace.setPrettyName(remoteId);
+      destinationSpace.setGroupId(groupId);
+      when(spaceService.getSpaceByPrettyName(remoteId)).thenReturn(destinationSpace);
+    }
   }
 
 }

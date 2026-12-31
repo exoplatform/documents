@@ -60,7 +60,7 @@
   </span>
 </template>
 <script>
-import {FOLDER_MODE, getSharingSigns, canManageAccess as mayManageAccess, openManageAccess} from '../../../../js/DocumentsSharingSign.js';
+import {FOLDER_MODE, getSharingSigns, canManageAccess as mayManageAccess, isAccessManagementLimited, openManageAccess} from '../../../../js/DocumentsSharingSign.js';
 
 export default {
   inject: {
@@ -97,7 +97,7 @@ export default {
         .map(sign => ({id: sign.id, icon: sign.icon, label: this.$t(sign.labelKey)}));
     },
     canManageAccess() {
-      return mayManageAccess(this.file);
+      return mayManageAccess(this.file) && !isAccessManagementLimited(this.file);
     },
   },
   methods: {

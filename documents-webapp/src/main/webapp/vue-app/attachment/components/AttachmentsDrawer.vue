@@ -39,6 +39,10 @@
               v-if="(!entityType && !entityId) || !attachToEntity && displayCreateDocumentInput"
               :has-attachments="hasUploadedFiles" />
           </div>
+          <attachments-request-notice
+            v-if="displayRequestNotice"
+            :attachments="renderedAttachments"
+            :space-id="spaceId" />
           <attachments-uploaded-files
             :attachments="attachments"
             :new-uploaded-files="newUploadedFiles"
@@ -232,6 +236,10 @@ export default {
         }
       });
       return files;
+    },
+    displayRequestNotice() {
+      // A post's or an article's readers aren't the ones of its attachments
+      return this.sourceApp === 'activityStream' || this.sourceApp === 'note';
     },
     hasUploadedFiles() {
       return this.renderedAttachments.length > 0;

@@ -1,4 +1,5 @@
 import AttachmentsDrawer  from './components/AttachmentsDrawer.vue';
+import AttachmentsRequestNotice from './components/AttachmentsRequestNotice.vue';
 import AttachmentItem  from './components/attachments-upload-components/AttachmentItem.vue';
 import AttachmentsFolderActionsMenu  from './components/attachments-drive-explorer/AttachmentsFolderActionsMenu.vue';
 import Attachment from './components/Attachment.vue';
@@ -39,6 +40,7 @@ import DocumentsFileEditNameCell from '../documents/components/body/table/cells/
 
 const components = {
   'attachments-drawer': AttachmentsDrawer,
+  'attachments-request-notice': AttachmentsRequestNotice,
   'attachment': Attachment,
   'attachment-item': AttachmentItem,
   'attachments-drive-explorer-drawer': AttachmentsDriveExplorerDrawer,

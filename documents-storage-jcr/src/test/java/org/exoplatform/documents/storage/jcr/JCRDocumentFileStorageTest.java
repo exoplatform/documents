@@ -69,6 +69,7 @@ import org.exoplatform.services.jcr.impl.core.query.QueryImpl;
 import org.exoplatform.services.jcr.impl.core.query.sql.JCRSQLQueryBuilder;
 import org.exoplatform.services.cms.documents.NewDocumentTemplate;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
@@ -1362,6 +1363,8 @@ public class JCRDocumentFileStorageTest {
                             0,
                             "lastUpdatedDate",
                             "ASC");
+    // the results are converted in one listing, which decides each space's access management once
+    JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.toSearchedFileNodes(any(), any(), eq(identity), any(), any()));
 
   }
 
@@ -1810,6 +1813,191 @@ public class JCRDocumentFileStorageTest {
     this.jcrDocumentFileStorage.restoreVersion("123", "user");
     verify(node, times(1)).restore(version, true);
     verify(node, times(1)).checkin();
+  }
+
+  @Test
+  public void getDocumentSpace() throws RepositoryException {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName("repository");
+    repositoryEntry.setDefaultWorkspaceName("collaboration");
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl systemSession = mock(SessionImpl.class);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    Node node = mock(Node.class);
+    when(systemSession.getNodeByIdentifier("123")).thenReturn(node);
+    when(systemSession.getNodeByIdentifier("missing")).thenThrow(new ItemNotFoundException("missing"));
+    Space space = new Space();
+    space.setId(7L);
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    when(guard.getDocumentSpace(node)).thenReturn(space);
+
+    assertSame(space, this.jcrDocumentFileStorage.getDocumentSpace("123"));
+    assertNull(this.jcrDocumentFileStorage.getDocumentSpace("missing"));
+    verify(systemSessionProvider, times(2)).close();
+
+    // a version resolves through its frozen node, which the guard maps to its document
+    Node version = mock(Node.class);
+    Node frozenNode = mock(Node.class);
+    when(systemSession.getNodeByIdentifier("version-id")).thenReturn(version);
+    when(version.isNodeType(NodeTypeConstants.NT_VERSION)).thenReturn(true);
+    when(version.getNode(NodeTypeConstants.JCR_FROZEN_NODE)).thenReturn(frozenNode);
+    when(guard.getDocumentSpace(frozenNode)).thenReturn(space);
+    assertSame(space, this.jcrDocumentFileStorage.getDocumentSpace("version-id"));
+
+    // a read that fails for another reason is no "no space": the caller fails closed
+    when(systemSession.getNodeByIdentifier("unreadable")).thenThrow(new RepositoryException("unreadable"));
+    assertThrows(IllegalStateException.class, () -> this.jcrDocumentFileStorage.getDocumentSpace("unreadable"));
+
+    when(guard.getDocumentSpace(node)).thenThrow(new RepositoryException("unreadable"));
+    assertThrows(IllegalStateException.class, () -> this.jcrDocumentFileStorage.getDocumentSpace("123"));
+  }
+
+  /** Mutation: answer null on a failed read and this test fails. */
+  @Test
+  public void getAccessRuleRefusal() throws RepositoryException {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName("repository");
+    repositoryEntry.setDefaultWorkspaceName("collaboration");
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl systemSession = mock(SessionImpl.class);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    Node node = mock(Node.class);
+    when(systemSession.getNodeByIdentifier("123")).thenReturn(node);
+    when(systemSession.getNodeByIdentifier("missing")).thenThrow(new ItemNotFoundException("missing"));
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    when(guard.getAccessRuleRefusal(node)).thenReturn("a.rule.code").thenReturn(null).thenThrow(new RepositoryException("unreadable"));
+
+    assertEquals("a.rule.code", jcrDocumentFileStorage.getAccessRuleRefusal("123"));
+    assertNull(jcrDocumentFileStorage.getAccessRuleRefusal("123"));
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.getAccessRuleRefusal("123"));
+    assertNull(jcrDocumentFileStorage.getAccessRuleRefusal("missing"));
+    verify(systemSessionProvider, times(4)).close();
+  }
+
+  /**
+   * The access a change is decided on is read through a system session: the
+   * access list the document reads, one identity per entry whatever its
+   * permission types; what a save of the request writes, as
+   * {@code updatePermissions} writes it; the owner; and the identities of the
+   * space's drive root.
+   */
+  @Test
+  public void getAccessChange() throws RepositoryException {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName("repository");
+    repositoryEntry.setDefaultWorkspaceName("collaboration");
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl systemSession = mock(SessionImpl.class);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(systemSession.getNodeByIdentifier("123")).thenReturn(node);
+    when(node.getPath()).thenReturn("/Groups/spaces/team/Documents/report.pdf");
+    AccessControlList storedAccessList = new AccessControlList("owner", new ArrayList<>());
+    storedAccessList.addPermissions("*:/spaces/team", new String[] { PermissionType.READ, PermissionType.ADD_NODE });
+    storedAccessList.addPermissions("*:/spaces/other", new String[] { PermissionType.READ });
+    when(node.getACL()).thenReturn(storedAccessList);
+    when(node.hasProperty(NodeTypeConstants.EXO_OWNER)).thenReturn(true);
+    Property ownerProperty = mock(Property.class);
+    when(ownerProperty.getString()).thenReturn("owner");
+    when(node.getProperty(NodeTypeConstants.EXO_OWNER)).thenReturn(ownerProperty);
+    Space space = new Space();
+    space.setGroupId("/spaces/team");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getSpaceDriveRootPath(nodeHierarchyCreator, space))
+                      .thenReturn("/Groups/spaces/team/Documents");
+    org.exoplatform.services.jcr.impl.core.NodeImpl driveRoot = mock(org.exoplatform.services.jcr.impl.core.NodeImpl.class);
+    when(systemSession.itemExists("/Groups/spaces/team/Documents")).thenReturn(true);
+    doReturn(driveRoot).when(systemSession).getItem("/Groups/spaces/team/Documents");
+    DocumentSpaceGuard guard = mockDocumentSpaceGuard();
+    when(guard.getAccessList(driveRoot)).thenReturn(Map.of("*:/spaces/team",
+                                                           List.of(PermissionType.READ),
+                                                           "*:/platform/administrators",
+                                                           List.of(PermissionType.READ)));
+    Space otherSpace = new Space();
+    otherSpace.setGroupId("/spaces/other");
+    when(spaceService.getSpaceByPrettyName("other")).thenReturn(otherSpace);
+    NodePermission nodePermission = new NodePermission();
+    nodePermission.setPublic(true);
+    nodePermission.setPermissions(List.of(new PermissionEntry(new Identity("space", "other"),
+                                                              "read",
+                                                              PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name()),
+                                          new PermissionEntry(new Identity("group", "/platform/users"), "edit", null),
+                                          new PermissionEntry(new Identity("organization", "john"), "read", null)));
+
+    DocumentAccessChange accessChange = jcrDocumentFileStorage.getAccessChange("123", space, nodePermission);
+
+    assertEquals(Set.of("*:/spaces/team", "*:/spaces/other"), accessChange.storedIdentities());
+    assertEquals(Set.of("owner",
+                        "*:/platform/administrators",
+                        "any",
+                        "manager:/spaces/other",
+                        "redactor:/spaces/other",
+                        "publisher:/spaces/other",
+                        "*:/platform/users",
+                        "john"),
+                 accessChange.requestedIdentities());
+    assertEquals("owner", accessChange.owner());
+    assertEquals(Set.of("*:/spaces/team", "*:/platform/administrators"), accessChange.driveRootIdentities());
+    verify(systemSessionProvider).close();
+
+    // no request: nothing requested; a drive root with no access list of its own adds no identity
+    when(guard.getAccessList(driveRoot)).thenReturn(null);
+    accessChange = jcrDocumentFileStorage.getAccessChange("123", space, null);
+    assertEquals(Set.of(), accessChange.requestedIdentities());
+    assertEquals(Set.of(), accessChange.driveRootIdentities());
+
+    // a document the repository cannot read is no empty access list: the caller fails closed
+    when(systemSession.getNodeByIdentifier("unreadable")).thenThrow(new RepositoryException("unreadable"));
+    assertThrows(IllegalStateException.class, () -> jcrDocumentFileStorage.getAccessChange("unreadable", space, null));
+  }
+
+  /**
+   * In a personal drive, a save writes no entry for the platform
+   * administrators.
+   */
+  @Test
+  public void getAccessChangeOfAPersonalDocument() throws RepositoryException {
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setDefaultWorkspaceName("collaboration");
+    when(manageableRepository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    SessionImpl systemSession = mock(SessionImpl.class);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    when(systemSessionProvider.getSession("collaboration", manageableRepository)).thenReturn(systemSession);
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(systemSession.getNodeByIdentifier("123")).thenReturn(node);
+    when(node.getPath()).thenReturn("/Users/j___/jo___/joh___/john/Private/Documents/report.pdf");
+    when(node.getACL()).thenReturn(new AccessControlList("john", new ArrayList<>()));
+    Space space = new Space();
+    space.setGroupId("/spaces/team");
+    mockDocumentSpaceGuard();
+    NodePermission nodePermission = new NodePermission();
+    nodePermission.setPermissions(List.of());
+
+    DocumentAccessChange accessChange = jcrDocumentFileStorage.getAccessChange("123", space, nodePermission);
+
+    assertEquals(Set.of(), accessChange.requestedIdentities());
+    assertNull(accessChange.owner());
+  }
+
+  private DocumentSpaceGuard mockDocumentSpaceGuard() {
+    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
+    this.jcrDocumentFileStorage = spy(this.jcrDocumentFileStorage);
+    doReturn(guard).when(this.jcrDocumentFileStorage).getDocumentSpaceGuard();
+    return guard;
   }
 
   @Test
@@ -3050,8 +3238,86 @@ public class JCRDocumentFileStorageTest {
     assertEquals(2, nodePermission.getToUnShare().size());
     assertTrue(nodePermission.getToUnShare().containsKey(3L));
     assertTrue(nodePermission.getToUnShare().containsKey(4L));
+
+    // A requested membership that has a stored form is written as that form,
+    // at the permission the request gives the membership; a stored form of a
+    // membership the request does not write is not written
+    clearInvocations(node);
+    Set<String> managerForm = Set.of("manager:/spaces/spaceTest");
+    jcrDocumentFileStorage.updatePermissions("123",
+                                             nodePermission,
+                                             aclIdentity,
+                                             Map.of("*:/platform/users",
+                                                    Set.of("member:/platform/users"),
+                                                    "manager:/spaces/spaceTest",
+                                                    managerForm,
+                                                    "redactor:/spaces/spaceTest",
+                                                    managerForm,
+                                                    "publisher:/spaces/spaceTest",
+                                                    managerForm,
+                                                    "*:/spaces/notRequested",
+                                                    Set.of("member:/spaces/notRequested")));
+    verify(node).setPermissions(argThat((Map<String, String[]> map) -> Arrays.equals(map.get("manager:/spaces/spaceTest"),
+                                                                                     PermissionType.ALL)
+        && !map.containsKey("redactor:/spaces/spaceTest") && !map.containsKey("publisher:/spaces/spaceTest")
+        && Arrays.equals(map.get("member:/platform/users"), new String[] { "read" })
+        && !map.containsKey("*:/platform/users")
+        && !map.containsKey("member:/spaces/notRequested")
+        && Arrays.equals(map.get("John"), PermissionType.ALL)));
   }
   
+  /**
+   * A space stored as its whole group (view) and its managers (edit), saved
+   * with both roles, keeps both and is not unshared; saved with its managers'
+   * role only, its whole group goes and the space is unshared, its link in
+   * the space's shared folder removed.
+   */
+  @Test
+  public void TestUpdatePermissionKeepsBothRolesOfASpace() throws RepositoryException {
+    org.exoplatform.services.security.Identity aclIdentity = mock(org.exoplatform.services.security.Identity.class);
+    org.exoplatform.social.core.identity.model.Identity spaceIdentity = mock(org.exoplatform.social.core.identity.model.Identity.class);
+    Space space = mock(Space.class);
+    when(spaceIdentity.getProviderId()).thenReturn("space");
+    when(spaceIdentity.getRemoteId()).thenReturn("b");
+    lenient().when(spaceIdentity.getId()).thenReturn("5");
+    ManageableRepository manageableRepository = mock(ManageableRepository.class);
+    lenient().when(repositoryService.getCurrentRepository()).thenReturn(manageableRepository);
+    Session session = mock(Session.class);
+    SessionProvider sessionProvider = mock(SessionProvider.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getUserSessionProvider(repositoryService, aclIdentity))
+                      .thenReturn(sessionProvider);
+    lenient().when(sessionProvider.getSession("collaboration", manageableRepository)).thenReturn(session);
+    ExtendedNode node = mock(ExtendedNode.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(session, "123")).thenReturn(node);
+    lenient().when(spaceService.getSpaceByPrettyName("b")).thenReturn(space);
+    lenient().when(spaceService.getSpaceByGroupId("/spaces/b")).thenReturn(space);
+    lenient().when(space.getGroupId()).thenReturn("/spaces/b");
+    lenient().when(space.getPrettyName()).thenReturn("b");
+    lenient().when(identityManager.getOrCreateSpaceIdentity("b")).thenReturn(spaceIdentity);
+    lenient().when(node.canAddMixin(NodeTypeConstants.EXO_PRIVILEGEABLE)).thenReturn(true);
+    AccessControlList storedAccessList = new AccessControlList("root", new ArrayList<>());
+    storedAccessList.addPermissions("*:/spaces/b", new String[] { PermissionType.READ });
+    storedAccessList.addPermissions("manager:/spaces/b", PermissionType.ALL);
+    when(node.getACL()).thenReturn(storedAccessList);
+    NodePermission bothRoles = new NodePermission();
+    bothRoles.setPermissions(List.of(new PermissionEntry(spaceIdentity, "edit", PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name()),
+                                     new PermissionEntry(spaceIdentity, "read", PermissionRole.ALL.name())));
+
+    jcrDocumentFileStorage.updatePermissions("123", bothRoles, aclIdentity);
+
+    // A managers' role sent with no stored form is written as the space's managers, redactors and publishers
+    verify(node).setPermissions(argThat((Map<String, String[]> map) -> Arrays.equals(map.get("*:/spaces/b"), new String[] { PermissionType.READ })
+        && Arrays.equals(map.get("manager:/spaces/b"), PermissionType.ALL)
+        && Arrays.equals(map.get("redactor:/spaces/b"), PermissionType.ALL)
+        && Arrays.equals(map.get("publisher:/spaces/b"), PermissionType.ALL)));
+    assertTrue(bothRoles.getToUnShare().isEmpty());
+
+    NodePermission managersOnly = new NodePermission();
+    managersOnly.setPermissions(List.of(new PermissionEntry(spaceIdentity, "edit", PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name())));
+    jcrDocumentFileStorage.updatePermissions("123", managersOnly, aclIdentity);
+    assertTrue(managersOnly.getToUnShare().containsKey(5L));
+  }
+
   private Session getMockedSession(org.exoplatform.services.security.Identity identity) throws RepositoryException {
     SessionProvider systemSessionprovider = mock(SessionProvider.class);
     SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionprovider);

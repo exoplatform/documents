@@ -47,4 +47,49 @@ public class NodePermissionEntity {
    */
   private boolean hasPublicLink;
 
+  /**
+   * Whether the document's space lets the user change its access list.
+   */
+  private boolean canManageAccess = true;
+
+  /**
+   * Whether the document's space keeps its documents inside: the UI disables
+   * every share outside the space, everyone and the public link included.
+   */
+  private boolean keptInsideSpace;
+
+  /**
+   * The pretty name of the space whose drive holds the document, a link's target
+   * included: the UI lists that space's members as the ones a document kept
+   * inside can still be shared with. Null when the document is in no space, or
+   * when its space could not be resolved.
+   */
+  private String spacePrettyName;
+
+  /**
+   * The code of the rule of an application that alone gives access to the
+   * document, which is the key of its label: the UI disables every change of its
+   * access and tells why. Null when no application holds such a rule on it.
+   */
+  private String accessRefusalCode;
+
+  public NodePermissionEntity(boolean canAccess,
+                              boolean canEdit,
+                              boolean canDelete,
+                              boolean allMembersCanEdit,
+                              String visibilityChoice,
+                              List<PermissionEntryEntity> collaborators) {
+    this(canAccess,
+         canEdit,
+         canDelete,
+         allMembersCanEdit,
+         visibilityChoice,
+         collaborators,
+         false,
+         true,
+         false,
+         null,
+         null);
+  }
+
 }

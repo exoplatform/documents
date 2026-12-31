@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -450,7 +451,23 @@ public interface DocumentFileStorage {
 
   void renameDocument(long ownerId, String documentID, String title, Identity aclIdentity) throws IllegalAccessException,  ObjectAlreadyExistsException,
                                                                                ObjectNotFoundException;
-  void updatePermissions(String documentID, NodePermission nodePermissionEntity, Identity aclIdentity);
+  default void updatePermissions(String documentID, NodePermission nodePermissionEntity, Identity aclIdentity) {
+    updatePermissions(documentID, nodePermissionEntity, aclIdentity, Map.of());
+  }
+
+  /**
+   * Writes the document's access list the request describes.
+   *
+   * @param storedForms requested group memberships, such as
+   *          {@code *:/spaces/team}, each mapped to the stored memberships
+   *          written in its place, such as {@code member:/spaces/team}, at the
+   *          permission the request gives it; a membership the request leaves
+   *          out is removed
+   */
+  void updatePermissions(String documentID,
+                         NodePermission nodePermissionEntity,
+                         Identity aclIdentity,
+                         Map<String, Set<String>> storedForms);
 
   /**
    * Starts the download of a list of documents, leaving out those the user
@@ -561,7 +578,51 @@ public interface DocumentFileStorage {
   default List<String> listFileIds(String folderId, String afterId, int limit) {
     throw new UnsupportedOperationException();
   }
-  
+
+  /**
+   * Resolves the space a document belongs to from its stored path: a symlink
+   * resolves to its target, a version to its versionable document, a trashed
+   * document through its restore path.
+   *
+   * @param documentId the identifier of a document, or of one of its versions
+   * @return the space whose drive holds the document, or null when the document
+   *         lies in no space's drive or does not exist
+   * @throws IllegalStateException when the document cannot be read: the caller
+   *           fails closed
+   */
+  Space getDocumentSpace(String documentId);
+
+  /**
+   * Asks the applications whether the rule of one of them alone gives access to
+   * the document, whoever asks: its access is then neither changed nor extended
+   * by a public link, in a space or not.
+   *
+   * @param documentId the identifier of a document, a version, a link or a
+   *          folder
+   * @return the code of the refusal, or null when no such rule holds the
+   *         document or when it no longer exists
+   * @throws IllegalStateException when it can't be decided: the caller fails
+   *           closed
+   */
+  String getAccessRuleRefusal(String documentId);
+
+  /**
+   * Reads, through a system session, what a change of a space document's
+   * access is decided on: the access list the document reads, the identities a
+   * save of the requested permissions would write on it, its owner, and the
+   * access list of the space's drive root. It reads whatever the caller's
+   * rights: the caller has checked that the user may edit the document first.
+   *
+   * @param documentId the identifier of the document whose access changes; a
+   *          symlink's own access list is the one read and written
+   * @param space the space the document belongs to
+   * @param permissions the permissions a save would write, null when none
+   * @return the document's stored and requested access
+   * @throws IllegalStateException when the document or the drive root cannot
+   *           be read: the caller fails closed
+   */
+  DocumentAccessChange getAccessChange(String documentId, Space space, NodePermission permissions);
+
   default void updateDocumentDescription(long ownerId,
                                          String documentID,
                                          String description,

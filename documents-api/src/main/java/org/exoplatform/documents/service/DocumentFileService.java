@@ -31,6 +31,7 @@ import org.exoplatform.commons.file.model.FileItem;
 import org.exoplatform.documents.constant.FileListingType;
 import org.exoplatform.documents.constant.TranscriptionStatus;
 import org.exoplatform.documents.constant.UploadConflictAction;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.social.core.identity.model.Identity;
@@ -400,17 +401,39 @@ public interface DocumentFileService {
                          List<AbstractNode> documents,
                          long authenticatedUserId) throws IllegalAccessException, ObjectNotFoundException;
 
+  /**
+   * Writes the document's access list and shares it with the identities of
+   * {@code NodePermission#toShare}. The space of the document decides the
+   * whole request before anything is written, for a user who may edit the
+   * document: "Limit Access Management" as {@link #checkCanManageAccess}, then
+   * "Keep documents inside the space", which refuses an identity outside the
+   * space, everyone included, that the request adds to the document's stored
+   * access list or shares it with. A membership of a group the stored list
+   * already reaches, whatever its type, is not counted as added.
+   *
+   * @param documentId the document's identifier
+   * @param nodePermissionEntity the access list to write and the shares to make
+   * @param authenticatedUserId the social identity id of the user changing it
+   * @throws DocumentSharingRefusedException when the space refuses the change
+   * @throws IllegalAccessException when the user is unknown or cannot edit the
+   *           document
+   */
   void updatePermissions(String documentId,
                          NodePermission nodePermissionEntity,
                          long authenticatedUserId) throws IllegalAccessException;
 
   /**
-   * Shares a document with given user or space
+   * Shares a document with given user or space. Its space decides as for
+   * {@link #updatePermissions}: under "Keep documents inside the space", a
+   * destination outside the space that the document's stored access list does
+   * not hold is refused, and one it holds is shared again.
    *
    * @param documentId document id
    * @param destId target user or space identity id
    * @param authenticatedUserId current user Identity id
-   * @throws IllegalAccessException
+   * @throws DocumentSharingRefusedException when the space refuses the share
+   * @throws IllegalAccessException when the user is unknown or cannot edit the
+   *           document
    */
   void shareDocument(String documentId, long destId, long authenticatedUserId, boolean broadcast) throws IllegalAccessException;
 
@@ -699,6 +722,51 @@ public interface DocumentFileService {
   default List<String> listFileIds(String folderId, String afterId, int limit) {
     throw new UnsupportedOperationException();
   }
+
+  /**
+   * Refuses a change of the document's access, its public link included, that
+   * its space's "Limit Access Management" setting forbids to the user. The
+   * decision reads the space's committed settings and roles.
+   *
+   * @param documentId the document's identifier
+   * @param userIdentityId the social identity id of the user changing it
+   * @param action the change, one of the
+   *          {@link DocumentSharingRefusedException} actions
+   * @throws DocumentSharingRefusedException when the space refuses the change
+   * @throws IllegalAccessException when the user is unknown
+   */
+  void checkCanManageAccess(String documentId, long userIdentityId, String action) throws IllegalAccessException;
+
+  /**
+   * Refuses the creation, or the update, of the document's public link when
+   * its space forbids it to the user: "Limit Access Management" as
+   * {@link #checkCanManageAccess}, then "Keep documents inside the space",
+   * which refuses every public link. The decision reads the space's committed
+   * settings once.
+   *
+   * @param documentId the document's identifier
+   * @param userIdentityId the social identity id of the user creating the link
+   * @throws DocumentSharingRefusedException when the space refuses the link
+   * @throws IllegalAccessException when the user is unknown
+   */
+  void checkCanCreatePublicLink(String documentId, long userIdentityId) throws IllegalAccessException;
+
+  /**
+   * @param documentId the document's identifier
+   * @return whether the document's space keeps its documents inside, on the
+   *         space's committed settings; true when they cannot be read
+   */
+  boolean isKeptInsideSpace(String documentId);
+
+  /**
+   * @param documentId the document's identifier
+   * @param userIdentityId the social identity id of the user
+   * @return whether the document's space lets the user change its access list,
+   *         and whether it keeps its documents inside, both decided on one
+   *         read of the space's committed settings and roles; a document whose
+   *         space or settings cannot be read refuses both
+   */
+  DocumentSpaceAccess getSpaceAccess(String documentId, long userIdentityId);
 
   org.exoplatform.services.security.Identity getAclUserIdentity(String userName) throws IllegalAccessException;
 

@@ -56,6 +56,8 @@ import org.exoplatform.commons.api.settings.data.Scope;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.DocumentSortField;
 import org.exoplatform.documents.constant.FileListingType;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
+import org.exoplatform.documents.constant.PublicLinkAccess;
 import org.exoplatform.documents.model.*;
 import org.exoplatform.documents.rest.model.*;
 import org.exoplatform.documents.rest.util.EntityBuilder;
@@ -91,6 +93,7 @@ import org.exoplatform.social.metadata.model.MetadataType;
 
 import io.meeds.analytics.api.service.AnalyticsService;
 import io.meeds.portal.thumbnail.model.FileContent;
+import io.meeds.social.space.security.SpaceSecurityAudit;
 import jakarta.servlet.http.HttpServletRequest;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
@@ -1362,7 +1365,6 @@ public class DocumentFileRestTest {
                        .thenReturn(nodePermission);
     nodeEntity.getAcl().setVisibilityChoice(Visibility.COLLABORATORS_AND_PUBLIC_ACCESS.name());
     doNothing().when(documentFileService).updatePermissions("123", nodePermission, 1L);
-    doNothing().when(publicDocumentAccessService).revokeDocumentPublicAccess("123");
     Response response2 = documentFileRest1.updatePermissions(nodeEntity);
     assertEquals(Response.Status.NO_CONTENT.getStatusCode(), response2.getStatus());
     doThrow(new IllegalAccessException()).when(documentFileService).updatePermissions("123", nodePermission, 1L);
@@ -1376,6 +1378,250 @@ public class DocumentFileRestTest {
     Response response4 = documentFileRest1.updatePermissions(nodeEntity);
     assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response4.getStatus());
 
+  }
+
+  @Test
+  public void testUpdatePermissionsRefusedWhenTheSpaceLimitsAccessManagement() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = new DocumentFileRest(documentFileService,
+                                                              spaceService,
+                                                              identityManager,
+                                                              metadataService,
+                                                              settingService,
+                                                              publicDocumentAccessService,
+                                                              externalDownloadService,
+                                                              documentWebDavService);
+    FileNodeEntity nodeEntity = new FileNodeEntity();
+    nodeEntity.setId("123");
+    nodeEntity.setAcl(new NodePermissionEntity());
+    NodePermission nodePermission = new NodePermission();
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    mockEntityBuilder().when(() -> EntityBuilder.toNodePermission(nodeEntity, documentFileService, spaceService, identityManager))
+                       .thenReturn(nodePermission);
+    doThrow(accessManagementRefusal(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION)).when(documentFileService)
+                                                                                           .updatePermissions("123",
+                                                                                                              nodePermission,
+                                                                                                              1L);
+
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = documentFileRest1.updatePermissions(nodeEntity);
+
+      assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, response.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "123",
+                                                          DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+  }
+
+  @Test
+  public void testCreatePublicAccessLinkRefusedWhenTheSpaceLimitsAccessManagement() throws Exception {
+    DocumentFileService documentFileService1 = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = new DocumentFileRest(documentFileService1,
+                                                              spaceService,
+                                                              identityManager,
+                                                              metadataService,
+                                                              settingService,
+                                                              publicDocumentAccessService,
+                                                              externalDownloadService,
+                                                              documentWebDavService);
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    when(documentFileService1.hasEditPermissionOnDocument("123", 1L)).thenReturn(true);
+    when(publicDocumentAccessService.createDocumentPublicAccess(1L, "123", null, 0L, false))
+                                                                                          .thenThrow(accessManagementRefusal(DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION));
+
+    PublicDocumentAccessOptionsEntity options = new PublicDocumentAccessOptionsEntity();
+    options.setExpirationDate(0L);
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = documentFileRest1.createPublicAccessLink(null, "123", options);
+
+      assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, response.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "123",
+                                                          DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+  }
+
+  @Test
+  public void testRevokePublicAccessLink() throws Exception {
+    DocumentFileService documentFileService1 = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = new DocumentFileRest(documentFileService1,
+                                                              spaceService,
+                                                              identityManager,
+                                                              metadataService,
+                                                              settingService,
+                                                              publicDocumentAccessService,
+                                                              externalDownloadService,
+                                                              documentWebDavService);
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    when(documentFileService1.hasEditPermissionOnDocument("123", 1L)).thenReturn(true);
+
+    Response response = documentFileRest1.revokePublicAccessLink("123");
+
+    assertEquals(Response.Status.NO_CONTENT.getStatusCode(), response.getStatus());
+    verify(publicDocumentAccessService).revokeDocumentPublicAccess("123", 1L);
+
+    doThrow(accessManagementRefusal(DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION)).when(publicDocumentAccessService)
+                                                                                           .revokeDocumentPublicAccess("123",
+                                                                                                                       1L);
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      response = documentFileRest1.revokePublicAccessLink("123");
+
+      assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, response.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "123",
+                                                          DocumentSharingRefusedException.REVOKE_PUBLIC_LINK_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+  }
+
+  @Test
+  public void testGetDocumentAnswersAccessManagementOnTheCommittedSettings() throws Exception {
+    DocumentFileService documentFileService1 = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = new DocumentFileRest(documentFileService1,
+                                                              spaceService,
+                                                              identityManager,
+                                                              metadataService,
+                                                              settingService,
+                                                              publicDocumentAccessService,
+                                                              externalDownloadService,
+                                                              documentWebDavService);
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+    FileNode document = new FileNode();
+    when(documentFileService1.getDocumentById("123", "mary")).thenReturn(document);
+    FileNodeEntity entity = new FileNodeEntity();
+    // the cached space still lets the user manage access
+    NodePermissionEntity acl = new NodePermissionEntity();
+    acl.setCanEdit(true);
+    entity.setAcl(acl);
+    mockEntityBuilder().when(() -> EntityBuilder.toDocumentItemEntity(documentFileService1,
+                                                                      identityManager,
+                                                                      spaceService,
+                                                                      metadataService,
+                                                                      publicDocumentAccessService,
+                                                                      document,
+                                                                      null,
+                                                                      1L))
+                       .thenReturn(entity);
+    when(documentFileService1.getSpaceAccess("123", 1L)).thenReturn(new DocumentSpaceAccess(false, false));
+
+    Response response = documentFileRest1.getDocument("123", null);
+
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    assertFalse(((AbstractNodeEntity) response.getEntity()).getAcl().isCanManageAccess());
+
+    // a refusal the cached listing still says is turned back on by the committed decision
+    entity.getAcl().setCanManageAccess(false);
+    when(documentFileService1.getSpaceAccess("123", 1L)).thenReturn(new DocumentSpaceAccess(true, false));
+    response = documentFileRest1.getDocument("123", null);
+    assertTrue(((AbstractNodeEntity) response.getEntity()).getAcl().isCanManageAccess());
+
+    // "Keep documents inside the space" is answered on the committed settings, whatever the cached listing said
+    assertFalse(((AbstractNodeEntity) response.getEntity()).getAcl().isKeptInsideSpace());
+    when(documentFileService1.getSpaceAccess("123", 1L)).thenReturn(new DocumentSpaceAccess(true, true));
+    response = documentFileRest1.getDocument("123", null);
+    assertTrue(((AbstractNodeEntity) response.getEntity()).getAcl().isKeptInsideSpace());
+    entity.getAcl().setKeptInsideSpace(true);
+    when(documentFileService1.getSpaceAccess("123", 1L)).thenReturn(new DocumentSpaceAccess(true, false));
+    response = documentFileRest1.getDocument("123", null);
+    assertFalse(((AbstractNodeEntity) response.getEntity()).getAcl().isKeptInsideSpace());
+
+    // a user who may not edit the document never manages its access
+    entity.getAcl().setCanEdit(false);
+    response = documentFileRest1.getDocument("123", null);
+    assertFalse(((AbstractNodeEntity) response.getEntity()).getAcl().isCanManageAccess());
+  }
+
+  @Test
+  public void testUpdatePermissionsRefusedWhenTheSpaceKeepsItsDocumentsInside() throws Exception {
+    DocumentFileService documentFileService = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = new DocumentFileRest(documentFileService,
+                                                              spaceService,
+                                                              identityManager,
+                                                              metadataService,
+                                                              settingService,
+                                                              publicDocumentAccessService,
+                                                              externalDownloadService,
+                                                              documentWebDavService);
+    FileNodeEntity nodeEntity = new FileNodeEntity();
+    nodeEntity.setId("123");
+    nodeEntity.setAcl(new NodePermissionEntity());
+    NodePermission nodePermission = new NodePermission();
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    mockEntityBuilder().when(() -> EntityBuilder.toNodePermission(nodeEntity, documentFileService, spaceService, identityManager))
+                       .thenReturn(nodePermission);
+    doThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_SHARE,
+                                                7L,
+                                                "123",
+                                                DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION)).when(documentFileService)
+                                                                                                           .updatePermissions("123",
+                                                                                                                              nodePermission,
+                                                                                                                              1L);
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = documentFileRest1.updatePermissions(nodeEntity);
+
+      assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, response.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "123",
+                                                          DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+  }
+
+  @Test
+  public void testCreatePublicAccessLinkRefusedWhenTheSpaceKeepsItsDocumentsInside() throws Exception {
+    DocumentFileService documentFileService1 = mock(DocumentFileService.class);
+    DocumentFileRest documentFileRest1 = new DocumentFileRest(documentFileService1,
+                                                              spaceService,
+                                                              identityManager,
+                                                              metadataService,
+                                                              settingService,
+                                                              publicDocumentAccessService,
+                                                              externalDownloadService,
+                                                              documentWebDavService);
+    mockRestUtils().when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    when(documentFileService1.hasEditPermissionOnDocument("123", 1L)).thenReturn(true);
+    when(publicDocumentAccessService.createDocumentPublicAccess(1L, "123", null, 0L, false))
+                                                                                          .thenThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_PUBLIC_LINK,
+                                                                                                                                         7L,
+                                                                                                                                         "123",
+                                                                                                                                         DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION));
+    PublicDocumentAccessOptionsEntity options = new PublicDocumentAccessOptionsEntity();
+    options.setExpirationDate(0L);
+    mockRestUtils().when(RestUtils::getCurrentUser).thenReturn("mary");
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = documentFileRest1.createPublicAccessLink(null, "123", options);
+
+      assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_PUBLIC_LINK, response.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          "123",
+                                                          DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION,
+                                                          "mary",
+                                                          DocumentSharingRefusedException.REST_CHANNEL));
+    }
+  }
+
+  private static DocumentSharingRefusedException accessManagementRefusal(String action) {
+    return new DocumentSharingRefusedException(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, 7L, "123", action);
   }
 
   @Test
@@ -1936,7 +2182,7 @@ public class DocumentFileRestTest {
     params.setPassword("Password123456");
     response = documentFileRest1.createPublicAccessLink(request, "123", params);
     assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
-    when(publicDocumentAccessService.createPublicDocumentAccess(1L,
+    when(publicDocumentAccessService.createDocumentPublicAccess(1L,
                                                                 "123",
                                                                 "Password123456",
                                                                 expirationDate,
@@ -1946,7 +2192,7 @@ public class DocumentFileRestTest {
     when(publicDocumentAccessService.getPublicDocumentAccess("123")).thenReturn(null, publicDocumentAccess);
     response = documentFileRest1.createPublicAccessLink(request, "123", params);
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
-    when(publicDocumentAccessService.createPublicDocumentAccess(1L,
+    when(publicDocumentAccessService.createDocumentPublicAccess(1L,
                                                                 "123",
                                                                 "Password123456",
                                                                 expirationDate,
@@ -1964,13 +2210,13 @@ public class DocumentFileRestTest {
       // no error of its own
       logs.list.clear();
       doReturn(null).when(publicDocumentAccessService)
-                    .createPublicDocumentAccess(1L, "123", "Password123456", expirationDate, false);
+                    .createDocumentPublicAccess(1L, "123", "Password123456", expirationDate, false);
       response = documentFileRest1.createPublicAccessLink(request, "123", params);
       assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
       assertEquals(0, errors(logs));
 
       doThrow(new ObjectAlreadyExistsException("exists")).when(publicDocumentAccessService)
-                                                         .createPublicDocumentAccess(1L,
+                                                         .createDocumentPublicAccess(1L,
                                                                                      "123",
                                                                                      "Password123456",
                                                                                      expirationDate,
@@ -2102,8 +2348,9 @@ public class DocumentFileRestTest {
     Response response = documentFileRest.downloadDocument(null, null);
     assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
     assertNoStore(response);
-    when(publicDocumentAccessService.isPublicDocumentAccessExpired("123")).thenReturn(true, false);
-    when(publicDocumentAccessService.isDocumentPublicAccessValid("123", null)).thenReturn(false, true);
+    when(publicDocumentAccessService.getLinkAccess("123", null)).thenReturn(PublicLinkAccess.EXPIRED,
+                                                                          PublicLinkAccess.INVALID_PASSWORD,
+                                                                          PublicLinkAccess.GRANTED);
     response = documentFileRest.downloadDocument("123", null);
     assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
     assertNoStore(response);
@@ -2132,7 +2379,7 @@ public class DocumentFileRestTest {
   @Test
   public void downloadFolderOfAPublicLinkPastTheLimitsAnswersAnErrorAndLogsOneWarning() throws Exception {
     DownloadItem folderItem = new DownloadItem("456", "folder", null, null);
-    when(publicDocumentAccessService.isDocumentPublicAccessValid("456", null)).thenReturn(true);
+    when(publicDocumentAccessService.getLinkAccess("456", null)).thenReturn(PublicLinkAccess.GRANTED);
     when(externalDownloadService.getDocumentDownloadItem("456")).thenReturn(folderItem);
     when(externalDownloadService.downloadZippedFolder("456")).thenThrow(new DownloadTooLargeException("The download visits more than 5 items"));
     ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(DocumentFileRest.class);
@@ -2162,6 +2409,35 @@ public class DocumentFileRestTest {
     assertNull("a refusal is logged without a stack trace", problems.get(0).getThrowableProxy());
   }
 
+  /**
+   * A protected document's link is answered on every endpoint as a node with
+   * no link: the downloads as an expired link, the public link page as 404,
+   * each private and no-store, and nothing of the document is read.
+   */
+  @Test
+  public void aProtectedDocumentLinkIsAnsweredAsNoLinkOnEveryEndpoint() throws Exception {
+    when(publicDocumentAccessService.getLinkAccess("123", "password")).thenReturn(PublicLinkAccess.NONE);
+    when(publicDocumentAccessService.getPublicDocumentInfo("123")).thenThrow(new ObjectNotFoundException("no link"));
+
+    Response response = documentFileRest.downloadDocument("123", "password");
+    assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
+    assertEquals("access expired", response.getEntity());
+    assertNoStore(response);
+
+    response = documentFileRest.checkDocumentDownload("123", "password");
+    assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
+    assertNoStore(response);
+
+    response = documentFileRest.publicAccessDocument("123");
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+    assertNull(response.getEntity());
+    assertNoStore(response);
+
+    verify(externalDownloadService, never()).getDocumentDownloadItem(anyString());
+    verify(externalDownloadService, never()).checkDocumentDownload(anyString());
+    verify(publicDocumentAccessService, times(2)).getLinkAccess("123", "password");
+  }
+
   private static void assertNoStore(Response response) {
     assertTrue("a download's answer, whatever its status, is never kept by a cache",
                String.valueOf(response.getMetadata().getFirst("Cache-Control")).contains("no-store"));
@@ -2179,7 +2455,7 @@ public class DocumentFileRestTest {
     assertTrue(head.isAnnotationPresent(javax.ws.rs.HEAD.class));
     assertEquals("/download", head.getAnnotation(javax.ws.rs.Path.class).value());
 
-    when(publicDocumentAccessService.isDocumentPublicAccessValid("456", null)).thenReturn(true);
+    when(publicDocumentAccessService.getLinkAccess("456", null)).thenReturn(PublicLinkAccess.GRANTED);
     Response response = documentFileRest.checkDocumentDownload("456", null);
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
     assertNull(response.getEntity());
@@ -2191,21 +2467,21 @@ public class DocumentFileRestTest {
     assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
     assertNoStore(response);
 
-    when(publicDocumentAccessService.isPublicDocumentAccessExpired("789")).thenReturn(true);
+    when(publicDocumentAccessService.getLinkAccess("789", null)).thenReturn(PublicLinkAccess.EXPIRED);
     response = documentFileRest.checkDocumentDownload("789", null);
     assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
     assertNoStore(response);
     verify(externalDownloadService, never()).checkDocumentDownload("789");
 
     // A password-protected link: the HEAD passes the caller's password on
-    when(publicDocumentAccessService.isDocumentPublicAccessValid("321", "right")).thenReturn(true);
+    when(publicDocumentAccessService.getLinkAccess("321", "right")).thenReturn(PublicLinkAccess.GRANTED);
     response = documentFileRest.checkDocumentDownload("321", "right");
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
     assertNoStore(response);
     verify(externalDownloadService).checkDocumentDownload("321");
 
     // The same link asked with a wrong password
-    when(publicDocumentAccessService.isDocumentPublicAccessValid("321", "wrong")).thenReturn(false);
+    when(publicDocumentAccessService.getLinkAccess("321", "wrong")).thenReturn(PublicLinkAccess.INVALID_PASSWORD);
     response = documentFileRest.checkDocumentDownload("321", "wrong");
     assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
     assertNoStore(response);
@@ -2226,7 +2502,7 @@ public class DocumentFileRestTest {
   @Test
   public void downloadFolderOfAPublicLinkTheCreatorCannotArchiveIsNotFound() throws Exception {
     DownloadItem folderItem = new DownloadItem("456", "folder", null, null);
-    when(publicDocumentAccessService.isDocumentPublicAccessValid("456", null)).thenReturn(true);
+    when(publicDocumentAccessService.getLinkAccess("456", null)).thenReturn(PublicLinkAccess.GRANTED);
     when(externalDownloadService.getDocumentDownloadItem("456")).thenReturn(folderItem);
     when(externalDownloadService.downloadZippedFolder("456")).thenThrow(ObjectNotFoundException.class);
 
@@ -2255,7 +2531,7 @@ public class DocumentFileRestTest {
     ByteArrayOutputStream content = new ByteArrayOutputStream();
     content.write(1);
     DownloadItem fileItem = new DownloadItem("789", "file.txt", content, "text/plain");
-    when(publicDocumentAccessService.isDocumentPublicAccessValid("789", null)).thenReturn(true);
+    when(publicDocumentAccessService.getLinkAccess("789", null)).thenReturn(PublicLinkAccess.GRANTED);
     when(externalDownloadService.getDocumentDownloadItem("789")).thenReturn(fileItem);
     response = documentFileRest.downloadDocument("789", null);
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());

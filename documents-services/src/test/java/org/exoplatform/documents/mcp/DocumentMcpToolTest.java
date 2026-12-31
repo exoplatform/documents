@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -57,6 +58,7 @@ import org.exoplatform.commons.api.settings.SettingValue;
 import org.exoplatform.commons.api.settings.data.Context;
 import org.exoplatform.commons.api.settings.data.Scope;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.documents.exception.DocumentSharingRefusedException;
 import org.exoplatform.documents.mcp.model.BreadcrumbItemModel;
 import org.exoplatform.documents.mcp.model.DocumentAccessModel;
 import org.exoplatform.documents.mcp.model.DocumentCollaboratorModel;
@@ -105,6 +107,7 @@ import io.meeds.mcp.server.constant.Origin;
 import io.meeds.mcp.server.model.ActingIdentity;
 import io.meeds.mcp.server.tool.util.UploadToolUtils;
 import io.meeds.mcp.server.util.McpToolUtils;
+import io.meeds.social.space.security.SpaceSecurityAudit;
 import io.meeds.social.translation.service.TranslationService;
 import static org.junit.Assert.assertArrayEquals;
 import static org.mockito.Mockito.doAnswer;
@@ -2848,7 +2851,7 @@ public class DocumentMcpToolTest {
     Date expiration = new Date(1893456000000L);
     PublicDocumentAccess access = new PublicDocumentAccess(1L, DOCUMENT_ID, null, null, expiration);
     access.setDecodedPassword("s3cretPass");
-    when(publicDocumentAccessService.createPublicDocumentAccess(eq(USER_IDENTITY_ID),
+    when(publicDocumentAccessService.createDocumentPublicAccess(eq(USER_IDENTITY_ID),
                                                                eq(DOCUMENT_ID),
                                                                eq("s3cretPass"),
                                                                anyLong(),
@@ -2866,7 +2869,7 @@ public class DocumentMcpToolTest {
   public void createPublicLinkCreatedAtTheSameTimeAsksToRetry() throws Exception {
     when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
     when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
-    when(publicDocumentAccessService.createPublicDocumentAccess(anyLong(), eq(DOCUMENT_ID), any(), anyLong(), anyBoolean()))
+    when(publicDocumentAccessService.createDocumentPublicAccess(anyLong(), eq(DOCUMENT_ID), any(), anyLong(), anyBoolean()))
         .thenThrow(new ObjectAlreadyExistsException("exists"));
 
     IllegalStateException error = assertThrows(IllegalStateException.class,
@@ -2882,7 +2885,7 @@ public class DocumentMcpToolTest {
 
     // Too short for the same password policy DocumentFileRest applies (min 9 chars).
     assertThrows(IllegalArgumentException.class, () -> documentMcpTool.createPublicLink(DOCUMENT_ID, "short", null));
-    verify(publicDocumentAccessService, never()).createPublicDocumentAccess(anyLong(), anyString(), anyString(), anyLong(), anyBoolean());
+    verify(publicDocumentAccessService, never()).createDocumentPublicAccess(anyLong(), anyString(), anyString(), anyLong(), anyBoolean());
   }
 
   @Test
@@ -2891,6 +2894,33 @@ public class DocumentMcpToolTest {
     when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(false);
 
     assertThrows(IllegalAccessException.class, () -> documentMcpTool.createPublicLink(DOCUMENT_ID, null, null));
+  }
+
+  @Test
+  public void createPublicLinkRefusedWhenTheSpaceLimitsAccessManagement() throws Exception {
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+    when(publicDocumentAccessService.createDocumentPublicAccess(anyLong(),
+                                                               anyString(),
+                                                               any(),
+                                                               anyLong(),
+                                                               anyBoolean()))
+                                                                             .thenThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED,
+                                                                                                                            7L,
+                                                                                                                            DOCUMENT_ID,
+                                                                                                                            DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                             () -> documentMcpTool.createPublicLink(DOCUMENT_ID, null, null));
+
+      assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, refusal.getMessage());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          DOCUMENT_ID,
+                                                          DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION,
+                                                          USERNAME,
+                                                          DocumentSharingRefusedException.MCP_CHANNEL));
+    }
   }
 
   @Test
@@ -2955,6 +2985,54 @@ public class DocumentMcpToolTest {
                                                   eq(USER_IDENTITY_ID));
   }
 
+  /**
+   * A space the document reaches only through its managers, redactors and
+   * publishers is not shared with its members: sharing with it asks for the
+   * whole space, beside the role already given.
+   */
+  @Test
+  public void shareDocumentWithASpaceReachedThroughItsManagersAsksForTheWholeSpace() throws Exception {
+    Space space = new Space();
+    space.setId(String.valueOf(SPACE_ID));
+    space.setPrettyName("engineering");
+    when(spaceService.getSpaceById(String.valueOf(SPACE_ID))).thenReturn(space);
+    org.exoplatform.social.core.identity.model.Identity spaceIdentity =
+                                                                       new org.exoplatform.social.core.identity.model.Identity("300");
+    spaceIdentity.setProviderId("space");
+    spaceIdentity.setRemoteId("engineering");
+    when(identityManager.getOrCreateSpaceIdentity("engineering")).thenReturn(spaceIdentity);
+    FileNode node = fileNode(DOCUMENT_ID, "application/pdf");
+    node.setAcl(new NodePermission(true,
+                                   true,
+                                   false,
+                                   false,
+                                   List.of(new PermissionEntry(spaceIdentity,
+                                                               "set_property",
+                                                               PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name())),
+                                   new java.util.HashMap<>(),
+                                   new java.util.HashMap<>(),
+                                   null));
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(node);
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+
+    documentMcpTool.shareDocument(DOCUMENT_ID, null, SPACE_ID, null, false);
+
+    verify(documentFileService).updatePermissions(eq(DOCUMENT_ID),
+                                                  argThat((NodePermission np) -> np.getPermissions()
+                                                                                   .stream()
+                                                                                   .anyMatch(p -> p.getIdentity() == spaceIdentity
+                                                                                                  && "read".equals(p.getPermission())
+                                                                                                  && PermissionRole.ALL.name()
+                                                                                                                       .equals(p.getRole()))
+                                                                                 && np.getPermissions()
+                                                                                      .stream()
+                                                                                      .anyMatch(p -> p.getIdentity() == spaceIdentity
+                                                                                                     && "edit".equals(p.getPermission())
+                                                                                                     && PermissionRole.MANAGERS_REDACTORS_PUBLISHERS.name()
+                                                                                                                                                    .equals(p.getRole()))),
+                                                  eq(USER_IDENTITY_ID));
+  }
+
   @Test
   public void shareDocumentRequiresExactlyOneRecipient() throws Exception {
     when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
@@ -2963,6 +3041,127 @@ public class DocumentMcpToolTest {
     assertThrows(IllegalArgumentException.class, () -> documentMcpTool.shareDocument(DOCUMENT_ID, null, null, null, null));
     // both recipients
     assertThrows(IllegalArgumentException.class, () -> documentMcpTool.shareDocument(DOCUMENT_ID, "bob", SPACE_ID, null, null));
+  }
+
+  @Test
+  public void shareDocumentRefusedWhenTheSpaceLimitsAccessManagement() throws Exception {
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+    when(identityManager.getOrCreateUserIdentity("bob")).thenReturn(new org.exoplatform.social.core.identity.model.Identity("200"));
+    doThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED,
+                                                7L,
+                                                DOCUMENT_ID,
+                                                DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION))
+                                                                                                     .when(documentFileService)
+                                                                                                     .updatePermissions(eq(DOCUMENT_ID),
+                                                                                                                        any(),
+                                                                                                                        eq(USER_IDENTITY_ID));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                             () -> documentMcpTool.shareDocument(DOCUMENT_ID, "bob", null, null, null));
+
+      assertEquals(DocumentSharingRefusedException.ACCESS_MANAGEMENT_LIMITED, refusal.getMessage());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          DOCUMENT_ID,
+                                                          DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                                                          USERNAME,
+                                                          DocumentSharingRefusedException.MCP_CHANNEL));
+    }
+  }
+
+  /**
+   * The assistant is told in words why a request's file is neither shared nor
+   * given a public link, and each refusal is logged. Mutation: return the code
+   * and this test fails.
+   */
+  @Test
+  public void sharingARequestsFileIsRefusedInWords() throws Exception {
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+    when(identityManager.getOrCreateUserIdentity("bob")).thenReturn(new org.exoplatform.social.core.identity.model.Identity("200"));
+    doThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY,
+                                                0L,
+                                                DOCUMENT_ID,
+                                                DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION)).when(documentFileService)
+                                                                                                           .updatePermissions(eq(DOCUMENT_ID),
+                                                                                                                              any(),
+                                                                                                                              eq(USER_IDENTITY_ID));
+    when(publicDocumentAccessService.createDocumentPublicAccess(anyLong(), anyString(), any(), anyLong(), anyBoolean()))
+                                                                                                                        .thenThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.PROJECT_MEMBERS_ONLY,
+                                                                                                                                                                       0L,
+                                                                                                                                                                       DOCUMENT_ID,
+                                                                                                                                                                       DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      for (ThrowingRunnable tool : List.<ThrowingRunnable> of(() -> documentMcpTool.shareDocument(DOCUMENT_ID, "bob", null, null, null),
+                                                             () -> documentMcpTool.createPublicLink(DOCUMENT_ID, null, null))) {
+        assertEquals("Files of a request can only be shared with the members of its project",
+                     assertThrows(IllegalAccessException.class, tool).getMessage());
+      }
+      for (String action : List.of(DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                                   DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION)) {
+        audit.verify(() -> SpaceSecurityAudit.actionRefused(0L, DOCUMENT_ID, action, USERNAME, DocumentSharingRefusedException.MCP_CHANNEL));
+      }
+    }
+  }
+
+  /**
+   * The tool returns the code of "Keep documents inside the space" as its
+   * error, and the refusal is logged with the MCP channel.
+   */
+  @Test
+  public void shareDocumentRefusedWhenTheSpaceKeepsItsDocumentsInside() throws Exception {
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+    when(identityManager.getOrCreateUserIdentity("bob")).thenReturn(new org.exoplatform.social.core.identity.model.Identity("200"));
+    doThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_SHARE,
+                                                7L,
+                                                DOCUMENT_ID,
+                                                DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION))
+                                                                                                     .when(documentFileService)
+                                                                                                     .updatePermissions(eq(DOCUMENT_ID),
+                                                                                                                        any(),
+                                                                                                                        eq(USER_IDENTITY_ID));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                             () -> documentMcpTool.shareDocument(DOCUMENT_ID, "bob", null, null, null));
+
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_SHARE, refusal.getMessage());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          DOCUMENT_ID,
+                                                          DocumentSharingRefusedException.CHANGE_PERMISSIONS_ACTION,
+                                                          USERNAME,
+                                                          DocumentSharingRefusedException.MCP_CHANNEL));
+    }
+  }
+
+  @Test
+  public void createPublicLinkRefusedWhenTheSpaceKeepsItsDocumentsInside() throws Exception {
+    when(documentFileService.getDocumentById(DOCUMENT_ID, USERNAME)).thenReturn(fileNode(DOCUMENT_ID, "application/pdf"));
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, USER_IDENTITY_ID)).thenReturn(true);
+    when(publicDocumentAccessService.createDocumentPublicAccess(anyLong(),
+                                                               anyString(),
+                                                               any(),
+                                                               anyLong(),
+                                                               anyBoolean()))
+                                                                             .thenThrow(new DocumentSharingRefusedException(DocumentSharingRefusedException.KEPT_INSIDE_PUBLIC_LINK,
+                                                                                                                            7L,
+                                                                                                                            DOCUMENT_ID,
+                                                                                                                            DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      DocumentSharingRefusedException refusal = assertThrows(DocumentSharingRefusedException.class,
+                                                             () -> documentMcpTool.createPublicLink(DOCUMENT_ID, null, null));
+
+      assertEquals(DocumentSharingRefusedException.KEPT_INSIDE_PUBLIC_LINK, refusal.getMessage());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L,
+                                                          DOCUMENT_ID,
+                                                          DocumentSharingRefusedException.CREATE_PUBLIC_LINK_ACTION,
+                                                          USERNAME,
+                                                          DocumentSharingRefusedException.MCP_CHANNEL));
+    }
   }
 
   @Test

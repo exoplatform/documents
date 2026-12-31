@@ -16,6 +16,7 @@
  */
 package org.exoplatform.documents.storage.jcr.webdav.plugin;
 
+import static org.exoplatform.documents.webdav.model.constant.PropertyConstants.getStatusDescription;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -25,6 +26,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mockStatic;
@@ -39,6 +41,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import javax.jcr.Node;
 import javax.jcr.Property;
@@ -157,6 +160,16 @@ public class WebdavWriteCommandHandlerTest {
   @InjectMocks
   private WebdavWriteCommandHandler handler;
 
+  /** The spellings a client may use for exo:permissions. */
+  private static final List<QName>  ACCESS_LIST_NAMES  = List.of(new QName("http://www.exoplatform.com/jcr/exo/1.0",
+                                                                           "permissions",
+                                                                           "exo"),
+                                                                 new QName("http://www.exoplatform.com/jcr/exo/1.0",
+                                                                           "permissions",
+                                                                           "x"),
+                                                                 new QName("exo:", "permissions"),
+                                                                 new QName("urn:any", "permissions", "exo"));
+
   @AfterClass
   public static void afterRunBare() throws Exception { // NOSONAR
     JCR_DOCUMENTS_UTIL.close();
@@ -198,6 +211,53 @@ public class WebdavWriteCommandHandlerTest {
     when(contentNode.setProperty(anyString(), anyString())).thenReturn(property);
     when(contentNode.setProperty(anyString(), any(InputStream.class))).thenReturn(property);
     when(contentNode.setProperty(eq("jcr:lastModified"), any(java.util.Calendar.class))).thenReturn(property);
+  }
+
+  @Test
+  @SneakyThrows
+  public void testSavePropertiesNeverWritesTheAccessList() {
+    for (QName accessList : ACCESS_LIST_NAMES) {
+      Map<String, Collection<WebDavItemProperty>> result =
+                                                         handler.saveProperties(session,
+                                                                                JCR_PATH,
+                                                                                List.of(new WebDavItemProperty(accessList,
+                                                                                                               "*:/spaces/other read")),
+                                                                                Collections.emptyList());
+
+      assertEquals(Set.of(getStatusDescription(HTTPStatus.CONFLICT)), result.keySet());
+    }
+    verify(node, never()).setProperty(eq("exo:permissions"), anyString());
+    verify(node, never()).setProperty(eq("exo:permissions"), any(String[].class));
+  }
+
+  @Test
+  @SneakyThrows
+  public void testSavePropertiesLeavesOtherExoPropertiesToTheJcr() {
+    Map<String, Collection<WebDavItemProperty>> result =
+                                                       handler.saveProperties(session,
+                                                                              JCR_PATH,
+                                                                              List.of(new WebDavItemProperty(new QName("http://www.exoplatform.com/jcr/exo/1.0",
+                                                                                                                       "title",
+                                                                                                                       "exo"),
+                                                                                                             "Report")),
+                                                                              Collections.emptyList());
+
+    assertFalse(result.containsKey(getStatusDescription(HTTPStatus.CONFLICT)));
+  }
+
+  @Test
+  @SneakyThrows
+  public void testSavePropertiesNeverRemovesTheAccessList() {
+    for (QName accessList : ACCESS_LIST_NAMES) {
+      Map<String, Collection<WebDavItemProperty>> result =
+                                                         handler.saveProperties(session,
+                                                                                JCR_PATH,
+                                                                                Collections.emptyList(),
+                                                                                List.of(new WebDavItemProperty(accessList)));
+
+      assertEquals(Set.of(getStatusDescription(HTTPStatus.CONFLICT)), result.keySet());
+    }
+    verify(node, never()).getProperty(anyString());
   }
 
   @Test
