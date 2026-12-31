@@ -5458,6 +5458,8 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
   public boolean hasFolderNodes(Node node, boolean showHidden) throws RepositoryException {
     String statementOfFolders = getFolderDocumentsQuery(node.getPath(), "", "", FOLDER_NODE_TYPES, null, null, showHidden);
     Query jcrQuery = node.getSession().getWorkspace().getQueryManager().createQuery(statementOfFolders, Query.SQL);
+    // One sub-folder the user can read answers: the query stops at the first
+    ((QueryImpl) jcrQuery).setLimit(1);
     QueryResult queryResult = jcrQuery.execute();
     return queryResult.getNodes().getSize() > 0;
   }

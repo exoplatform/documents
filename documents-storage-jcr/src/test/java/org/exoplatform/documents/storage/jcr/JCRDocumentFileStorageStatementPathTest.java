@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -43,6 +44,7 @@ import javax.jcr.query.RowIterator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
 import org.exoplatform.documents.constant.DocumentSortField;
@@ -73,6 +75,8 @@ class JCRDocumentFileStorageStatementPathTest {
   private static final String            FOLDER_PATH = ROOT_PATH + "/" + RICH_NAME;
 
   private final List<String>             statements  = new ArrayList<>();
+
+  private final List<QueryImpl>          queries     = new ArrayList<>();
 
   private MockedStatic<JCRDocumentsUtil> jcrDocumentsUtil;
 
@@ -122,6 +126,7 @@ class JCRDocumentFileStorageStatementPathTest {
     when(queryManager.createQuery(anyString(), eq(Query.SQL))).thenAnswer(invocation -> {
       statements.add(invocation.getArgument(0));
       QueryImpl query = mock(QueryImpl.class);
+      queries.add(query);
       QueryResult result = mock(QueryResult.class);
       when(query.execute()).thenReturn(result);
       when(result.getNodes()).thenReturn(mock(NodeIterator.class));
@@ -150,6 +155,17 @@ class JCRDocumentFileStorageStatementPathTest {
 
     assertEquals(1, statements.size());
     assertEquals(FOLDER_PATH + "/%", parsedPath(statements.get(0)));
+  }
+
+  @Test
+  void hasFolderNodesStopsAtTheFirstSubFolder() throws Exception {
+    Node folder = folderNode(FOLDER_PATH);
+
+    storage.hasFolderNodes(folder, false);
+
+    InOrder order = inOrder(queries.get(0));
+    order.verify(queries.get(0)).setLimit(1);
+    order.verify(queries.get(0)).execute();
   }
 
   @Test

@@ -72,34 +72,64 @@ export default {
     pageSize: 20,
     drivesLimit: 20,
     drivesOffset: 0,
+    treeRequested: false,
+    openingOwnerId: null,
+    openingFolderPath: null,
+    drivesRequest: null,
   }),
+  watch: {
+    treeViewExpended() {
+      if (this.treeViewExpended && !this.treeRequested) {
+        this.retrieveDocumentTree(this.openingOwnerId, this.openingFolderPath);
+      }
+    },
+  },
   created() {
-    this.retrieveDocumentTree();
-    this.$root.$on('set-advanced-filter', advancedFilter => {
-      this.showHidden = advancedFilter.showHidden;
+    // the drive and path an opening asks the tree for, when it is not asked for yet
+    this.openingOwnerId = this.$root.ownerId;
+    this.openingFolderPath = this.folderPath;
+    if (this.treeViewExpended) {
       this.retrieveDocumentTree();
-    });
+    } else if (!eXo.env.portal.spaceIdentityId) {
+      // the breadcrumb and the creation drawers read the drives, tree open or not
+      this.drivesRequest = this.getUserSpaces();
+    }
+    this.$root.$on('set-advanced-filter', this.applyAdvancedFilter);
     this.$root.$on('search-drives', this.searchDrives);
   },
-  
+
   beforeDestroy() {
+    this.$root.$off('set-advanced-filter', this.applyAdvancedFilter);
     this.$root.$off('search-drives', this.searchDrives);
   },
   methods: {
-    async retrieveDocumentTree() {
+    applyAdvancedFilter(advancedFilter) {
+      this.showHidden = advancedFilter.showHidden;
+      if (this.treeViewExpended) {
+        this.retrieveDocumentTree();
+      } else {
+        // a closed tree is asked for at its next opening, for the drive and path of now
+        this.treeRequested = false;
+        this.openingOwnerId = this.$root.ownerId;
+        this.openingFolderPath = this.folderPath;
+      }
+    },
+    async retrieveDocumentTree(ownerId = this.$root.ownerId, folderPath = this.folderPath) {
+      this.treeRequested = true;
       this.items = [];
       this.loading = true;
       try {
         const promises = [
           this.$documentFileService.getFullTreeData(
-            this.$root.ownerId,
+            ownerId,
             null,
-            this.folderPath,
+            folderPath,
             this.showHidden
           )
         ];
         if (!eXo.env.portal.spaceIdentityId) {
-          promises.push(this.getUserSpaces());
+          promises.push(this.drivesRequest || this.getUserSpaces());
+          this.drivesRequest = null;
           promises.push(this.getUserProfile());
         } else {
           promises.push(Promise.resolve(null));
