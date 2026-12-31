@@ -1333,7 +1333,7 @@ export default {
       if (event?.detail?.forceUpdate) {
         this.viewExtensions = {};
       }
-      if (!this.$root.settings.enabledViewList || this.$root.settings.enabledViewList.length > 0)
+      if (this.$root.settings.enabledViewList?.length > 0)
       {
         extensions = extensions.filter(item => this.$root.settings.enabledViewList.includes(item.id));
       }

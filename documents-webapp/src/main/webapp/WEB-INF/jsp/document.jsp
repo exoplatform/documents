@@ -16,6 +16,7 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 %>
+<%@ page import="org.exoplatform.documents.portlet.DocumentPortlet" %>
 <%@taglib uri="http://java.sun.com/portlet_2_0" prefix="portlet" %>
 <portlet:defineObjects />
 <portlet:actionURL var="saveSettingsUrl" />
@@ -35,7 +36,7 @@
     <div data-app="true" class="v-application transparent v-application--is-ltr theme--light"
       id="<%=domId%>">
       <script type="text/javascript">
-          require(['PORTLET/documents-portlet/Documents'], app => app.init('<%=domId%>', <%=canEdit%>, <%=settings%>, '<%=saveSettingsUrl%>', <%=isAdministrator%>));
+          require(['PORTLET/documents-portlet/Documents'], app => app.init('<%=domId%>', <%=canEdit%>, <%=DocumentPortlet.toScriptSettings((String) settings)%>, '<%=saveSettingsUrl%>', <%=isAdministrator%>));
       </script>
     </div>
   </div>
