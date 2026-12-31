@@ -85,7 +85,7 @@ export default {
     },
   },
   created() {
-    // a first opening asks the tree of the drive and path the page was opened on
+    // the drive and path an opening asks the tree for, when it is not asked for yet
     this.openingOwnerId = this.$root.ownerId;
     this.openingFolderPath = this.folderPath;
     if (this.treeViewExpended) {
@@ -94,19 +94,26 @@ export default {
       // the breadcrumb and the creation drawers read the drives, tree open or not
       this.drivesRequest = this.getUserSpaces();
     }
-    this.$root.$on('set-advanced-filter', advancedFilter => {
-      this.showHidden = advancedFilter.showHidden;
-      if (this.treeRequested) {
-        this.retrieveDocumentTree();
-      }
-    });
+    this.$root.$on('set-advanced-filter', this.applyAdvancedFilter);
     this.$root.$on('search-drives', this.searchDrives);
   },
-  
+
   beforeDestroy() {
+    this.$root.$off('set-advanced-filter', this.applyAdvancedFilter);
     this.$root.$off('search-drives', this.searchDrives);
   },
   methods: {
+    applyAdvancedFilter(advancedFilter) {
+      this.showHidden = advancedFilter.showHidden;
+      if (this.treeViewExpended) {
+        this.retrieveDocumentTree();
+      } else {
+        // a closed tree is asked for at its next opening, for the drive and path of now
+        this.treeRequested = false;
+        this.openingOwnerId = this.$root.ownerId;
+        this.openingFolderPath = this.folderPath;
+      }
+    },
     async retrieveDocumentTree(ownerId = this.$root.ownerId, folderPath = this.folderPath) {
       this.treeRequested = true;
       this.items = [];
