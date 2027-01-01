@@ -23,6 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
@@ -37,12 +41,11 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.model.FileNode;
 import org.exoplatform.documents.model.NodePermission;
 import org.exoplatform.documents.service.DocumentFileService;
-import org.exoplatform.social.core.identity.model.Identity;
-import org.exoplatform.social.core.manager.IdentityManager;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
 
 import io.meeds.mcp.server.util.McpToolRights;
 
@@ -58,13 +61,12 @@ class DocumentRightsPrecheckTest {
   @Mock
   private DocumentFileService    documentFileService;
 
-  @Mock
-  private IdentityManager        identityManager;
-
   @InjectMocks
   private DocumentRightsPrecheck precheck;
 
-  private final FileNode         file = new FileNode();
+  private final FileNode         file   = new FileNode();
+
+  private final Identity         samuel = new Identity(USER);
 
   @BeforeEach
   void setUp() throws Exception {
@@ -72,10 +74,9 @@ class DocumentRightsPrecheckTest {
     file.setName("Prices.pdf");
     file.setCreatorUserName("mary");
     file.setAcl(new NodePermission());
-    Identity identity = new Identity("12");
-    lenient().when(identityManager.getOrCreateUserIdentity(USER)).thenReturn(identity);
-    lenient().when(documentFileService.getDocumentById("f1", USER)).thenReturn(file);
-    lenient().when(documentFileService.getDocumentById("s1", USER)).thenReturn(file);
+    lenient().when(documentFileService.getAclUserIdentity(USER)).thenReturn(samuel);
+    lenient().when(documentFileService.getDocumentByIdAsIdentity("f1", samuel)).thenReturn(file);
+    lenient().when(documentFileService.getDocumentByIdAsIdentity("s1", samuel)).thenReturn(file);
   }
 
   /** Mutants: one tool forgotten; another one checked. */
@@ -96,7 +97,7 @@ class DocumentRightsPrecheckTest {
   void needsTheRightToEdit(String tool) throws Exception {
     String refusal = refusal(tool, "f1");
     assertTrue(refusal.contains("'Prices.pdf'. Someone who can edit it can."), refusal);
-    when(documentFileService.hasEditPermissionOnDocument("f1", 12L)).thenReturn(true);
+    when(documentFileService.hasEditPermissionOnDocumentAsIdentity("f1", samuel)).thenReturn(true);
     assertDoesNotThrow(() -> precheck.check(tool, Map.of("documentId", "f1"), USER));
   }
 
@@ -126,11 +127,24 @@ class DocumentRightsPrecheckTest {
   /** A file the user can't read and one that doesn't exist get one answer, with no name. */
   @Test
   void whatCannotBeReadAnswersAsWhatDoesNotExist() throws Exception {
-    when(documentFileService.getDocumentById("gone", USER)).thenThrow(new ObjectNotFoundException("no"));
-    when(documentFileService.getDocumentById("hidden", USER)).thenThrow(new IllegalAccessException("Node hidden"));
-    when(documentFileService.getDocumentById("null", USER)).thenReturn(null);
-    for (String id : new String[] { "gone", "hidden", "null" }) {
-      assertEquals(McpToolRights.NOT_FOUND, refusal("delete_document", id));
+    assertEquals(McpToolRights.NOT_FOUND, refusal("delete_document", "hidden"));
+    when(documentFileService.getAclUserIdentity(USER)).thenThrow(new IllegalAccessException("unknown samuel")).thenReturn(null);
+    assertEquals(McpToolRights.NOT_FOUND, refusal("delete_document", "f1"));
+    assertEquals(McpToolRights.NOT_FOUND, refusal("delete_document", "f1"));
+  }
+
+  /** The rights read are those of the user it is asked about, with somebody else or nobody on the thread. Mutant: a read that acts as the thread's user. */
+  @Test
+  void theThreadsUserDoesNotCount() throws Exception {
+    try {
+      for (ConversationState state : new ConversationState[] { null, new ConversationState(new Identity("mary")) }) {
+        ConversationState.setCurrent(state);
+        assertTrue(refusal("share_document", "f1").contains("share 'Prices.pdf'"));
+      }
+      verify(documentFileService, never()).getDocumentById(any(), any());
+      verify(documentFileService, never()).hasEditPermissionOnDocument(any(), anyLong());
+    } finally {
+      ConversationState.setCurrent(null);
     }
   }
 

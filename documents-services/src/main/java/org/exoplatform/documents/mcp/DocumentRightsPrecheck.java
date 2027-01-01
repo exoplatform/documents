@@ -26,18 +26,20 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
-import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.model.AbstractNode;
 import org.exoplatform.documents.model.NodePermission;
 import org.exoplatform.documents.service.DocumentFileService;
-import org.exoplatform.social.core.manager.IdentityManager;
+import org.exoplatform.services.security.Identity;
 
 import io.meeds.mcp.server.plugin.McpToolCallPrecheck;
 import io.meeds.mcp.server.util.McpToolRights;
 
 /**
  * Refuses to delete, share, publish, hide or move a file before its user is
- * asked to approve it, when they have no right to (EXO-98516). It changes
+ * asked to approve it, when they have no right to (EXO-98516). The rights read
+ * are those of the user it is asked about, whoever the thread's user is: it is
+ * asked for each of those who may approve a request, and by an automation with
+ * nobody signed in. It changes
  * nothing and refuses nothing the tool would let run; {@link DocumentMcpTool}
  * and the store read the rights again when the call runs. The right to add in
  * the folder a file goes to isn't read here: the store tells it.
@@ -71,16 +73,12 @@ public class DocumentRightsPrecheck implements McpToolCallPrecheck {
 
   private final DocumentFileService        documentFileService;
 
-  private final IdentityManager            identityManager;
-
   /**
    * @param documentFileService reads the file as its user, and their rights
-   * @param identityManager finds the identity of the user
    */
   @Autowired
-  public DocumentRightsPrecheck(DocumentFileService documentFileService, IdentityManager identityManager) {
+  public DocumentRightsPrecheck(DocumentFileService documentFileService) {
     this.documentFileService = documentFileService;
-    this.identityManager = identityManager;
   }
 
   /**
@@ -115,37 +113,46 @@ public class DocumentRightsPrecheck implements McpToolCallPrecheck {
     if (StringUtils.isBlank(documentId)) {
       return;
     }
-    AbstractNode document = read(documentId, username);
+    Identity user = identity(username);
+    AbstractNode document = read(documentId, user);
     if (ITEM_ITSELF.contains(toolName) && !StringUtils.equals(documentId, document.getId())) {
       // a shortcut: what is read here is its target
       return;
     }
     boolean delete = DELETE.equals(toolName);
-    if (!(delete ? canDelete(document, username) : canEdit(documentId, username))) {
+    if (!(delete ? canDelete(document, username) : documentFileService.hasEditPermissionOnDocumentAsIdentity(documentId, user))) {
       throw McpToolRights.notAllowed(ACTIONS.get(toolName).formatted(document.getName()), delete ? DELETER : EDITOR);
     }
   }
 
-  private AbstractNode read(String documentId, String username) {
-    AbstractNode document;
+  /**
+   * @param username the user
+   * @return who they are for the store, whoever the thread's user is, even
+   *         when they aren't signed in; null for someone unknown, who reads
+   *         nothing
+   */
+  private Identity identity(String username) {
     try {
-      document = documentFileService.getDocumentById(documentId, username);
-    } catch (ObjectNotFoundException | IllegalAccessException e) {
+      return documentFileService.getAclUserIdentity(username);
+    } catch (IllegalAccessException e) {
+      // nothing is read for someone unknown
       throw McpToolRights.notFound();
     }
+  }
+
+  /**
+   * @param documentId the file's id
+   * @param user who reads it
+   * @return the file, a shortcut being answered as its target
+   * @throws IllegalArgumentException when the user can't read it, or when it
+   *           doesn't exist
+   */
+  private AbstractNode read(String documentId, Identity user) {
+    AbstractNode document = documentFileService.getDocumentByIdAsIdentity(documentId, user);
     if (document == null) {
       throw McpToolRights.notFound();
     }
     return document;
-  }
-
-  private boolean canEdit(String documentId, String username) {
-    long identityId = identityManager.getOrCreateUserIdentity(username).getIdentityId();
-    try {
-      return documentFileService.hasEditPermissionOnDocument(documentId, identityId);
-    } catch (IllegalAccessException e) {
-      return false;
-    }
   }
 
   /**

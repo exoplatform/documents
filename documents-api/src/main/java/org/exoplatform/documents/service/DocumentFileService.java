@@ -1286,6 +1286,22 @@ public interface DocumentFileService {
   }
 
   /**
+   * Reads a document with the given identity's own rights, whoever the current
+   * thread's user is: for a check made on behalf of a person other than the
+   * request's user, or with no request at all. A shortcut is answered as its
+   * target.
+   *
+   * @param documentId the node id
+   * @param aclIdentity the identity whose rights apply
+   * @return the document with that identity's rights on it, null when it can't
+   *         read it or when it doesn't exist
+   */
+  default AbstractNode getDocumentByIdAsIdentity(String documentId,
+                                                 org.exoplatform.services.security.Identity aclIdentity) {
+    return null;
+  }
+
+  /**
    * Import list of documents from an uploaded zip
    *
    * @param ownerId owner id

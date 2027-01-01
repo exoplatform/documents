@@ -1150,6 +1150,14 @@ public class DocumentFileServiceImpl implements DocumentFileService {
     return documentFileStorage.hasEditPermissionsAsIdentity(nodeId, aclIdentity);
   }
 
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public AbstractNode getDocumentByIdAsIdentity(String documentId, org.exoplatform.services.security.Identity aclIdentity) {
+    return documentFileStorage.getDocumentByIdAsIdentity(documentId, aclIdentity);
+  }
+
   @Override
   public void importFiles(String ownerId,
                           String folderId,

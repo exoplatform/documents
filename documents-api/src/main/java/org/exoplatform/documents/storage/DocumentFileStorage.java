@@ -1156,6 +1156,21 @@ public interface DocumentFileStorage {
   }
 
   /**
+   * Reads a document with the given identity's own rights, whoever the current
+   * thread's user is, unlike {@link #getDocumentById(String, String)}, whose
+   * session acts as the thread's user. A shortcut is answered as its target.
+   *
+   * @param documentId the node id
+   * @param aclIdentity the identity whose rights apply
+   * @return the document with that identity's rights on it, null when it can't
+   *         read it, when it doesn't exist or is in the trash, or for a missing
+   *         identity
+   */
+  default AbstractNode getDocumentByIdAsIdentity(String documentId, Identity aclIdentity) {
+    return null;
+  }
+
+  /**
    * Gets a download item of a given document
    *
    * @param documentId document id
