@@ -21,12 +21,13 @@ import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * A public (anonymous) share link created for a document, together with its
- * optional password and expiration date.
+ * A public (anonymous) share link created for a document, with its optional
+ * expiration date and whether a password protects it: the password itself is
+ * never answered, as the answer of a tool is shown and kept.
  */
 @JsonInclude(Include.NON_EMPTY)
 public record DocumentPublicLinkModel(@JsonProperty("document_id") String documentId,
                                       @JsonProperty("url") String url,
-                                      @JsonProperty("password") String password,
+                                      @JsonProperty("password_protected") boolean passwordProtected,
                                       @JsonProperty("expiration_date") String expirationDate) {
 }

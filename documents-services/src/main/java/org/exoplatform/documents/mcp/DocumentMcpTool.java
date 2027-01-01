@@ -3086,7 +3086,8 @@ public class DocumentMcpTool implements McpToolPlugin {
    * @param expirationDate an optional expiration date, as epoch milliseconds;
    *          after it the link stops working. Leave blank for a link that never
    *          expires.
-   * @return the shareable link, together with its password and expiration
+   * @return the shareable link, its expiration and whether a password
+   *         protects it, never the password
    */
   public DocumentPublicLinkModel createPublicLink(String documentId,
                                                   String password,
@@ -3126,7 +3127,7 @@ public class DocumentMcpTool implements McpToolPlugin {
     Date expirationValue = access.getExpirationDate();
     return new DocumentPublicLinkModel(documentId,
                                        PUBLIC_LINK_URL_FORMAT.formatted(documentId),
-                                       access.getDecodedPassword(),
+                                       StringUtils.isNotBlank(access.getDecodedPassword()),
                                        expirationValue == null ? null : formatDate(expirationValue));
   }
 
