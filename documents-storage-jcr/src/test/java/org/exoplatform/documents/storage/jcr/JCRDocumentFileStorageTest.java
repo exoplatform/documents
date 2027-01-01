@@ -3520,6 +3520,37 @@ public class JCRDocumentFileStorageTest {
     assertFalse(jcrDocumentFileStorage.hasEditPermissionsAsIdentity("editable", null));
   }
 
+  /**
+   * A document read for an identity is read in a session of that identity,
+   * never in the one of the thread's user, and the session is closed; one it
+   * can't read, one that isn't there and a missing identity answer null
+   * (EXO-98516). Mutants: the session taken from getUserSessionProvider, the
+   * session left open, a refusal thrown.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void aDocumentIsReadInASessionOfTheNamedIdentity() throws Exception {
+    JCR_DOCUMENTS_UTIL.clearInvocations();
+    org.exoplatform.services.security.Identity mary = new org.exoplatform.services.security.Identity("mary");
+    Session marySession = mock(Session.class);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.openUserSession(repositoryService, mary)).thenReturn(marySession);
+    Node node = mock(Node.class);
+    FileNode file = new FileNode();
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.getNodeByIdentifier(marySession, "file")).thenReturn(node);
+    org.exoplatform.services.security.Identity paul = new org.exoplatform.services.security.Identity("paul");
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.openUserSession(repositoryService, paul)).thenThrow(new RepositoryException("no access"));
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.isFile(node)).thenReturn(true);
+    JCR_DOCUMENTS_UTIL.when(() -> JCRDocumentsUtil.toFileNode(identityManager, mary, node, "", spaceService)).thenReturn(file);
+
+    assertSame(file, jcrDocumentFileStorage.getDocumentByIdAsIdentity("file", mary));
+    assertNull(jcrDocumentFileStorage.getDocumentByIdAsIdentity("gone", mary));
+    assertNull(jcrDocumentFileStorage.getDocumentByIdAsIdentity("file", paul));
+    assertNull(jcrDocumentFileStorage.getDocumentByIdAsIdentity("file", null));
+    verify(marySession, times(2)).logout();
+    JCR_DOCUMENTS_UTIL.verify(() -> JCRDocumentsUtil.getUserSessionProvider(any(), any()), never());
+  }
+
   @Test
   public void downloadFolder() throws Exception {
     org.exoplatform.services.security.Identity identity = new org.exoplatform.services.security.Identity("mary");

@@ -2860,7 +2860,8 @@ public class DocumentMcpToolTest {
 
     assertNotNull(model);
     assertEquals("/portal/download-document/" + DOCUMENT_ID, model.url());
-    assertEquals("s3cretPass", model.password());
+    assertTrue(model.passwordProtected());
+    assertFalse(model.toString().contains("s3cretPass"));
     assertNotNull(model.expirationDate());
   }
 

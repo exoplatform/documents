@@ -5169,6 +5169,29 @@ public class JCRDocumentFileStorage implements DocumentFileStorage {
    * {@inheritDoc}
    */
   @Override
+  public AbstractNode getDocumentByIdAsIdentity(String documentId, Identity aclIdentity) {
+    if (aclIdentity == null) {
+      return null;
+    }
+    Session userSession = null;
+    try {
+      // Not a getUserSessionProvider session, which acts as the thread's user
+      userSession = JCRDocumentsUtil.openUserSession(repositoryService, aclIdentity);
+      return getDocumentById(userSession, documentId, aclIdentity);
+    } catch (RepositoryException e) {
+      LOG.debug("Document {} can't be read by {}", documentId, aclIdentity.getUserId(), e);
+      return null;
+    } finally {
+      if (userSession != null) {
+        userSession.logout();
+      }
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
   public boolean hasEditPermissions(String nodeId, Identity aclUserIdentity) {
     SessionProvider sessionProvider = null;
     try {
