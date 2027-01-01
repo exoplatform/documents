@@ -59,6 +59,8 @@ class DocumentTranscriptionServiceTest {
 
   private static final String                  VIEWER      = "john";
 
+  private static final TranscriptionState      NEVER_SENT  = TranscriptionState.builder().media(true).build();
+
   @Mock
   private DocumentFileService                  documentFileService;
 
@@ -94,8 +96,91 @@ class DocumentTranscriptionServiceTest {
 
   @Test
   void retryIsRefusedToAReaderWhoCannotEditTheFile() throws Exception {
-    mockState(TranscriptionState.builder().status(TranscriptionStatus.FAILED).error("provider.timeout").media(true).build());
+    mockEditorState(TranscriptionState.builder().status(TranscriptionStatus.FAILED).error("provider.timeout").media(true).build());
     when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, VIEWER_ID)).thenReturn(false);
+
+    assertThrows(IllegalAccessException.class, () -> service.requestRetry(DOCUMENT_ID, VIEWER_ID, VIEWER));
+
+    verifyNoInteractions(listenerService);
+  }
+
+  /**
+   * An editor asks for a transcript only when the transcriber would make it for
+   * them (EXO-98772). Mutants: the transcriber not asked, asked for another user.
+   */
+  @Test
+  void anEditorMayAskOnlyForAFileTheTranscriberWouldTakeFromThem() throws Exception {
+    mockServedEditor();
+    assertTrue(service.canRequestRetry(DOCUMENT_ID, NEVER_SENT, VIEWER_ID));
+
+    when(capabilityRegistry.isServed(DOCUMENT_ID, VIEWER)).thenReturn(false);
+    assertFalse(service.canRequestRetry(DOCUMENT_ID, NEVER_SENT, VIEWER_ID));
+  }
+
+  /**
+   * The edit right is still needed, and read first (EXO-98772). Mutant: the
+   * transcriber's yes enough.
+   */
+  @Test
+  void aReaderTheTranscriberServesMayNotAsk() throws Exception {
+    mockServedEditor();
+    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, VIEWER_ID)).thenReturn(false);
+
+    assertFalse(service.canRequestRetry(DOCUMENT_ID, NEVER_SENT, VIEWER_ID));
+
+    verify(capabilityRegistry, never()).isServed(anyString(), anyString());
+  }
+
+  /** Mutant: an identity that is gone taken for a yes. */
+  @Test
+  void anEditorWhoseIdentityIsGoneMayNotAsk() throws Exception {
+    mockServedEditor();
+    when(identityManager.getIdentity(String.valueOf(VIEWER_ID))).thenReturn(null);
+
+    assertFalse(service.canRequestRetry(DOCUMENT_ID, NEVER_SENT, VIEWER_ID));
+  }
+
+  /**
+   * A file transcribed or under way offers no new try and reads no right, the
+   * page reading its state again and again (EXO-98772); one whose run was lost
+   * offers it. Mutants: the right read at each reading, a lost run taken for one
+   * under way.
+   */
+  @Test
+  void aFileTranscribedOrUnderWayReadsNoRight_butOneWhoseRunWasLostDoes() throws Exception {
+    mockServedEditor();
+    long now = System.currentTimeMillis();
+    assertFalse(service.canRequestRetry(DOCUMENT_ID, stateOf(TranscriptionStatus.DONE, now), VIEWER_ID));
+    assertFalse(service.canRequestRetry(DOCUMENT_ID, stateOf(TranscriptionStatus.QUEUED, now), VIEWER_ID));
+    assertFalse(service.canRequestRetry(DOCUMENT_ID, stateOf(TranscriptionStatus.PROCESSING, now), VIEWER_ID));
+    verifyNoInteractions(documentFileService, capabilityRegistry);
+
+    long lost = now - DocumentTranscriptionService.STALE_TRANSCRIPTION_MILLIS - 1000;
+    assertTrue(service.canRequestRetry(DOCUMENT_ID, stateOf(TranscriptionStatus.PROCESSING, lost), VIEWER_ID));
+  }
+
+  /**
+   * A browser whose clock is a little ahead takes a run as lost, and stops
+   * reading its state, before the server does: the answer it read last already
+   * offers the new try (EXO-98772). Mutant: no margin.
+   */
+  @Test
+  void aRunAboutToBeTakenAsLostAlreadyOffersANewTry() throws Exception {
+    mockServedEditor();
+    long nearlyLost = System.currentTimeMillis() - DocumentTranscriptionService.STALE_TRANSCRIPTION_MILLIS
+        + DocumentTranscriptionService.CLOCK_MARGIN_MILLIS / 2;
+
+    assertTrue(service.canRequestRetry(DOCUMENT_ID, stateOf(TranscriptionStatus.PROCESSING, nearlyLost), VIEWER_ID));
+  }
+
+  /**
+   * The server refuses what the hidden button no longer offers (EXO-98772).
+   * Mutant: the file queued all the same.
+   */
+  @Test
+  void retryIsRefusedToAnEditorTheTranscriberDoesNotServe() throws Exception {
+    mockEditorState(TranscriptionState.builder().status(TranscriptionStatus.FAILED).error("transcription.disabled").media(true).build());
+    when(capabilityRegistry.isServed(DOCUMENT_ID, VIEWER)).thenReturn(false);
 
     assertThrows(IllegalAccessException.class, () -> service.requestRetry(DOCUMENT_ID, VIEWER_ID, VIEWER));
 
@@ -116,6 +201,7 @@ class DocumentTranscriptionServiceTest {
   @Test
   void retryIsRefusedForATranscribedFile() throws Exception {
     mockEditorState(TranscriptionState.builder().status(TranscriptionStatus.DONE).media(true).build());
+    lenient().when(capabilityRegistry.isServed(DOCUMENT_ID, VIEWER)).thenReturn(false);
 
     IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                                               () -> service.requestRetry(DOCUMENT_ID, VIEWER_ID, VIEWER));
@@ -146,9 +232,11 @@ class DocumentTranscriptionServiceTest {
   void retryLeavesAQueuedOrRunningTranscriptionAlone() throws Exception {
     long now = System.currentTimeMillis();
     mockEditorState(TranscriptionState.builder().status(TranscriptionStatus.QUEUED).updated(now).media(true).build());
+    lenient().when(capabilityRegistry.isServed(DOCUMENT_ID, VIEWER)).thenReturn(false);
     assertFalse(service.requestRetry(DOCUMENT_ID, VIEWER_ID, VIEWER));
 
     mockEditorState(TranscriptionState.builder().status(TranscriptionStatus.PROCESSING).progress("3/9").updated(now).media(true).build());
+    lenient().when(capabilityRegistry.isServed(DOCUMENT_ID, VIEWER)).thenReturn(false);
     assertFalse(service.requestRetry(DOCUMENT_ID, VIEWER_ID, VIEWER));
 
     verify(listenerService, never()).broadcast(anyString(), any(), any());
@@ -432,7 +520,20 @@ class DocumentTranscriptionServiceTest {
 
   private void mockEditorState(TranscriptionState state) throws Exception {
     mockState(state);
-    when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, VIEWER_ID)).thenReturn(true);
+    mockServedEditor();
+  }
+
+  /** A viewer with every right; lenient, since what is refused earlier reads none. */
+  private void mockServedEditor() throws Exception {
+    lenient().when(documentFileService.hasEditPermissionOnDocument(DOCUMENT_ID, VIEWER_ID)).thenReturn(true);
+    Identity viewer = mock(Identity.class);
+    lenient().when(viewer.getRemoteId()).thenReturn(VIEWER);
+    lenient().when(identityManager.getIdentity(String.valueOf(VIEWER_ID))).thenReturn(viewer);
+    lenient().when(capabilityRegistry.isServed(DOCUMENT_ID, VIEWER)).thenReturn(true);
+  }
+
+  private static TranscriptionState stateOf(TranscriptionStatus status, long updated) {
+    return TranscriptionState.builder().status(status).updated(updated).media(true).build();
   }
 
   private void mockState(TranscriptionState state) throws Exception {

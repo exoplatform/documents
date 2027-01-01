@@ -16,10 +16,13 @@
  */
 package org.exoplatform.documents.service;
 
-import java.util.Set;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.stereotype.Service;
+
+import org.exoplatform.services.log.ExoLogger;
+import org.exoplatform.services.log.Log;
 
 /**
  * Where a transcription engine says it is installed (EXO-92097). Documents is
@@ -31,15 +34,28 @@ import org.springframework.stereotype.Service;
 @Service
 public class MediaTranscriptionCapabilityRegistry {
 
-  private final Set<String> transcribers = ConcurrentHashMap.newKeySet();
+  private static final Log                              LOG          = ExoLogger.getLogger(MediaTranscriptionCapabilityRegistry.class);
+
+  private final Map<String, MediaTranscriptionAudience> transcribers = new ConcurrentHashMap<>();
 
   /**
-   * Records that a transcription engine is installed.
+   * Records that a transcription engine is installed, which serves everyone.
    *
    * @param transcriberId a name for the engine
    */
   public void register(String transcriberId) {
-    transcribers.add(transcriberId);
+    register(transcriberId, (documentId, username) -> true);
+  }
+
+  /**
+   * Records that a transcription engine is installed, and whom it serves
+   * (EXO-98772).
+   *
+   * @param transcriberId a name for the engine
+   * @param audience whom it makes transcripts for
+   */
+  public void register(String transcriberId, MediaTranscriptionAudience audience) {
+    transcribers.put(transcriberId, audience);
   }
 
   /**
@@ -58,6 +74,36 @@ public class MediaTranscriptionCapabilityRegistry {
    */
   public boolean isAvailable() {
     return !transcribers.isEmpty();
+  }
+
+  /**
+   * Tells whether an installed engine would transcribe a file when a user asks
+   * for it (EXO-98772). An engine that can't tell is taken for one that
+   * wouldn't.
+   *
+   * @param documentId the file's UUID
+   * @param username the login of the user who asks
+   * @return true when at least one engine would
+   */
+  public boolean isServed(String documentId, String username) {
+    return transcribers.entrySet().stream().anyMatch(transcriber -> isServed(transcriber, documentId, username));
+  }
+
+  /**
+   * Asks one engine whether it would transcribe a file.
+   *
+   * @param transcriber the engine's name and audience
+   * @param documentId the file's UUID
+   * @param username the login of the user who asks
+   * @return true when it would, false when it wouldn't or can't tell
+   */
+  private static boolean isServed(Map.Entry<String, MediaTranscriptionAudience> transcriber, String documentId, String username) {
+    try {
+      return transcriber.getValue().isServed(documentId, username);
+    } catch (RuntimeException e) {
+      LOG.warn("The transcription engine {} can't tell whether it would transcribe file {}", transcriber.getKey(), documentId, e);
+      return false;
+    }
   }
 
 }

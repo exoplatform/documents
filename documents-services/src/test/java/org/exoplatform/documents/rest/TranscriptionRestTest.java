@@ -103,17 +103,18 @@ class TranscriptionRestTest {
   @Test
   void theStateIsTheViewersReadOfTheFile() throws Exception {
     when(documentTranscriptionService.isAvailable()).thenReturn(true);
-    when(documentTranscriptionService.getState(DOCUMENT_ID, 7L)).thenReturn(TranscriptionState.builder()
-                                                                                              .status(TranscriptionStatus.FAILED)
-                                                                                              .progress("2/9")
-                                                                                              .error("provider.timeout")
-                                                                                              .language("en")
-                                                                                              .durationSeconds(5400L)
-                                                                                              .updated(1000L)
-                                                                                              .hasSegments(true)
-                                                                                              .hasChapters(true)
-                                                                                              .build());
-    when(documentTranscriptionService.canRequestRetry(DOCUMENT_ID, 7L)).thenReturn(true);
+    TranscriptionState failed = TranscriptionState.builder()
+                                                 .status(TranscriptionStatus.FAILED)
+                                                 .progress("2/9")
+                                                 .error("provider.timeout")
+                                                 .language("en")
+                                                 .durationSeconds(5400L)
+                                                 .updated(1000L)
+                                                 .hasSegments(true)
+                                                 .hasChapters(true)
+                                                 .build();
+    when(documentTranscriptionService.getState(DOCUMENT_ID, 7L)).thenReturn(failed);
+    when(documentTranscriptionService.canRequestRetry(DOCUMENT_ID, failed, 7L)).thenReturn(true);
 
     ResponseEntity<TranscriptionStateEntity> response = rest.getState(request, DOCUMENT_ID);
 

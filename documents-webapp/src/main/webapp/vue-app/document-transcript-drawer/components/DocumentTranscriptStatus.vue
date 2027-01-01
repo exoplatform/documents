@@ -33,7 +33,7 @@
   <div v-else class="d-flex flex-column">
     <div class="text-body-1">{{ message }}</div>
     <div v-if="reason" class="text-subtitle mt-1">{{ reason }}</div>
-    <div v-if="longQueued" class="text-subtitle mt-1">{{ $t('documents.transcript.status.longQueued') }}</div>
+    <div v-if="longQueued && canRetry" class="text-subtitle mt-1">{{ $t('documents.transcript.status.longQueued') }}</div>
     <v-progress-linear
       v-if="running"
       :value="progressValue"
@@ -148,7 +148,7 @@ export default {
      * @returns {string} the message, then the reason when there is one
      */
     tooltip() {
-      return [this.message, this.reason, this.longQueued && this.$t('documents.transcript.status.longQueued')].filter(Boolean).join(' ');
+      return [this.message, this.reason, this.longQueued && this.canRetry && this.$t('documents.transcript.status.longQueued')].filter(Boolean).join(' ');
     },
     reason() {
       if (this.unreadable || !(this.status === 'FAILED' || this.rescheduled)) {
