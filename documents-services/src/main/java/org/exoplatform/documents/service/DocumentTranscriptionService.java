@@ -84,6 +84,9 @@ public class DocumentTranscriptionService {
   /** How long a queued or running transcription may go unchanged before its run is taken as lost. */
   static final long                            STALE_TRANSCRIPTION_MILLIS          = TranscriptionState.STALE_MILLIS;
 
+  /** How far ahead of the server's clock a browser's may be for a lost run to be offered a new try. */
+  static final long                            CLOCK_MARGIN_MILLIS                 = 300_000L;
+
   /**
    * The most people taken as the possible speakers of a recording linked to no
    * meeting (EXO-92126): past it, a space's members are left out, a name said
@@ -337,20 +340,45 @@ public class DocumentTranscriptionService {
   }
 
   /**
-   * Tells whether a user may ask to transcribe a file again: anyone who can edit
-   * it, as for every other change of its transcript, each run being paid for.
+   * Tells whether a user may ask now to transcribe a file, or to transcribe it
+   * again: anyone who can edit it, as for every other change of its transcript,
+   * each run being paid for, when the transcriber would take the file from them
+   * (EXO-98772). No right is read for a file already transcribed or under way,
+   * which has nothing to ask for: the page reads the state of one under way again
+   * and again. A run is taken as lost {@link #CLOCK_MARGIN_MILLIS} early here, for
+   * a browser whose clock is ahead: it stops reading the state once it takes the
+   * run as lost, and must have had the answer by then.
    *
    * @param documentId the file's UUID
+   * @param state the file's transcription state
    * @param aclIdentity the identity id of the user
-   * @return true when the user can edit the file
+   * @return true when the file is neither transcribed nor under way, the user can
+   *         edit it and the transcriber would transcribe it for them
    * @throws IllegalAccessException when the user's identity cannot be resolved
    */
-  public boolean canRequestRetry(String documentId, long aclIdentity) throws IllegalAccessException {
-    return documentFileService.hasEditPermissionOnDocument(documentId, aclIdentity);
+  public boolean canRequestRetry(String documentId, TranscriptionState state, long aclIdentity) throws IllegalAccessException {
+    return state.status() != TranscriptionStatus.DONE
+           && !state.isInProgress(System.currentTimeMillis() + CLOCK_MARGIN_MILLIS)
+           && documentFileService.hasEditPermissionOnDocument(documentId, aclIdentity)
+           && isServed(documentId, aclIdentity);
   }
 
   /**
-   * Asks to transcribe a file again, for any user who can edit it. A failed file,
+   * Tells whether the transcriber would transcribe a file when a user asks for
+   * it.
+   *
+   * @param documentId the file's UUID
+   * @param aclIdentity the identity id of the user
+   * @return true when it would, false as well when the user is unknown
+   */
+  private boolean isServed(String documentId, long aclIdentity) {
+    Identity identity = identityManager.getIdentity(String.valueOf(aclIdentity));
+    return identity != null && capabilityRegistry.isServed(documentId, identity.getRemoteId());
+  }
+
+  /**
+   * Asks to transcribe a file again, for any user who can edit it and whom the
+   * transcriber serves (EXO-98772). A failed file,
    * or one never transcribed, is handed to the transcriber; one queued or being
    * transcribed is left as it is, unless its state has not changed for
    * {@link #STALE_TRANSCRIPTION_MILLIS}, when its run was lost; a transcribed one
@@ -361,7 +389,8 @@ public class DocumentTranscriptionService {
    * @param username the user's name
    * @return true when the file was handed to the transcriber, false when it was
    *         already queued or being transcribed
-   * @throws IllegalAccessException when the user may not read or edit the file
+   * @throws IllegalAccessException when the user may not read or edit the file,
+   *           or the transcriber would not transcribe it for them
    * @throws ObjectNotFoundException when the file does not exist or the user
    *           cannot see it
    * @throws IllegalArgumentException when no transcriber is installed, the file
@@ -373,7 +402,7 @@ public class DocumentTranscriptionService {
       throw new IllegalArgumentException(UNAVAILABLE_MESSAGE);
     }
     TranscriptionState state = getState(documentId, aclIdentity);
-    if (!canRequestRetry(documentId, aclIdentity)) {
+    if (!documentFileService.hasEditPermissionOnDocument(documentId, aclIdentity)) {
       throw new IllegalAccessException("User may not ask to transcribe file " + documentId + " again");
     }
     if (!state.media()) {
@@ -382,6 +411,8 @@ public class DocumentTranscriptionService {
       throw new IllegalArgumentException(ALREADY_DONE_MESSAGE);
     } else if (state.isInProgress(System.currentTimeMillis())) {
       return false;
+    } else if (!isServed(documentId, aclIdentity)) {
+      throw new IllegalAccessException("File " + documentId + " would not be transcribed for the user who asks");
     }
     try {
       listenerService.broadcast(TRANSCRIPTION_RETRY_REQUESTED_EVENT, username, documentId);

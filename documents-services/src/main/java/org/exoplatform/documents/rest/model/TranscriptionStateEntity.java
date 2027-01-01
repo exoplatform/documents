@@ -31,8 +31,10 @@ package org.exoplatform.documents.rest.model;
  * @param hasSegments whether the transcript has timed segments
  * @param hasChapters whether the transcript is grouped into chapters
  *          (EXO-92122)
- * @param canRetry whether the caller may ask to transcribe the file again:
- *          anyone who can edit it
+ * @param canRetry whether the caller may ask to transcribe the file, or to
+ *          transcribe it again: anyone who can edit it and whom the
+ *          transcription engine serves (EXO-98772), false for a file already
+ *          transcribed or under way
  */
 public record TranscriptionStateEntity(boolean available,
                                        String status,

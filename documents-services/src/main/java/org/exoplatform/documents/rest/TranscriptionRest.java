@@ -127,6 +127,7 @@ public class TranscriptionRest {
                                                               state.hasSegments(),
                                                               state.hasChapters(),
                                                               documentTranscriptionService.canRequestRetry(documentId,
+                                                                                                           state,
                                                                                                            getCurrentIdentityId(request))));
     } catch (IllegalAccessException e) {
       throw forbidden(documentId, e);
@@ -493,7 +494,7 @@ public class TranscriptionRest {
   @ApiResponses(value = {
     @ApiResponse(responseCode = "202", description = "Request accepted"),
     @ApiResponse(responseCode = "400", description = "No transcriber installed, not a media file, or already transcribed"),
-    @ApiResponse(responseCode = "403", description = "The file cannot be read or edited by the caller"),
+    @ApiResponse(responseCode = "403", description = "The file cannot be read or edited by the caller, or would not be transcribed for them"),
     @ApiResponse(responseCode = "404", description = "The file does not exist or the caller cannot see it"),
   })
   public ResponseEntity<Void> retry(HttpServletRequest request,
