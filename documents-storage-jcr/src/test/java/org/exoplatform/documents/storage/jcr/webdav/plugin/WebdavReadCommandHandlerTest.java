@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.util.Calendar;
+import java.util.GregorianCalendar;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -335,6 +336,31 @@ public class WebdavReadCommandHandlerTest {
   public void testIsFileFalse() {
     when(node.isNodeType(NodeTypeConstants.NT_FILE)).thenReturn(false);
     assertFalse(handler.isFile(session, WEBDAV_PATH));
+  }
+
+  /**
+   * WebDAV shows the creation date the Documents application shows: an
+   * imported document's {@code exo:dateCreated}, before the node's own
+   * {@code jcr:created}.
+   */
+  @Test
+  @SneakyThrows
+  public void testCreatedDatePrefersDateCreatedOverJcrCreated() {
+    Calendar dateCreated = new GregorianCalendar(2019, Calendar.MARCH, 12);
+    Calendar jcrCreated = new GregorianCalendar(2026, Calendar.DECEMBER, 22);
+    Property dateCreatedProperty = mock(Property.class);
+    Property jcrCreatedProperty = mock(Property.class);
+    when(dateCreatedProperty.getDate()).thenReturn(dateCreated);
+    when(jcrCreatedProperty.getDate()).thenReturn(jcrCreated);
+    when(node.hasProperty(NodeTypeConstants.EXO_DATE_CREATED)).thenReturn(true);
+    when(node.hasProperty(NodeTypeConstants.JCR_CREATED_DATE)).thenReturn(true);
+    when(node.getProperty(NodeTypeConstants.EXO_DATE_CREATED)).thenReturn(dateCreatedProperty);
+    when(node.getProperty(NodeTypeConstants.JCR_CREATED_DATE)).thenReturn(jcrCreatedProperty);
+
+    assertEquals(dateCreated, handler.getCreatedDate(node));
+
+    when(node.hasProperty(NodeTypeConstants.EXO_DATE_CREATED)).thenReturn(false);
+    assertEquals(jcrCreated, handler.getCreatedDate(node));
   }
 
   @Test

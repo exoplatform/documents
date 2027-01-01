@@ -102,6 +102,8 @@ public class NodeTypeConstants {
 
   public static final String EXO_DATE_CREATED          = "exo:dateCreated";
 
+  public static final String EXO_DATETIME              = "exo:datetime";
+
   public static final String EXO_DATE_MODIFIED         = "exo:dateModified";
 
   public static final String EXO_LAST_MODIFIED_DATE    = "exo:lastModifiedDate";

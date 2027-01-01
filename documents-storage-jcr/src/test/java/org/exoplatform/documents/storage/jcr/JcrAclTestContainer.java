@@ -85,7 +85,19 @@ public final class JcrAclTestContainer {
   }
 
   public static StandaloneContainer start() throws Exception {
-    StandaloneContainer.addConfigurationURL(JcrAclTestContainer.class.getResource("/jcr-acl/configuration.xml").toString());
+    return start("/jcr-acl/configuration.xml");
+  }
+
+  /**
+   * Starts the repository with a configuration of the test classpath, which
+   * may import {@code /jcr-acl/configuration.xml} and add components to it.
+   *
+   * @param configuration the configuration's path on the classpath
+   * @return the container
+   * @throws Exception when the container doesn't start
+   */
+  public static StandaloneContainer start(String configuration) throws Exception {
+    StandaloneContainer.addConfigurationURL(JcrAclTestContainer.class.getResource(configuration).toString());
     if (System.getProperty("java.security.auth.login.config") == null) {
       File login = File.createTempFile("login", ".conf");
       login.deleteOnExit();

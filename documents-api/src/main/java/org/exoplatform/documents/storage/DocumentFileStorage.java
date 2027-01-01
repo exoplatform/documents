@@ -19,6 +19,7 @@ package org.exoplatform.documents.storage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.util.Calendar;
 import java.util.List;
 import java.util.Map;
 
@@ -30,6 +31,7 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.documents.constant.TranscriptionStatus;
 import org.exoplatform.documents.constant.UploadConflictAction;
 import org.exoplatform.documents.model.*;
+import org.exoplatform.documents.service.DocumentImportConflictException;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.space.model.Space;
 
@@ -1157,5 +1159,57 @@ public interface DocumentFileStorage {
   }
 
   void clearSymlinksNavHistory();
+
+  /**
+   * Checks the name a document is imported under: a valid document title of
+   * at most 255 characters, with no unpaired surrogate, whose node name is a
+   * valid name of at most 510 characters.
+   *
+   * @param name the name sent
+   * @throws IllegalArgumentException with the code
+   *           {@code documents.import.nameInvalid} when the name is refused
+   */
+  default void checkImportName(String name) {
+    throw new UnsupportedOperationException();
+  }
+
+  /**
+   * Files a file into a folder as a document the author owns and the modifier
+   * last modified, with the dates given: the document is created in a session
+   * of the author, under the modifier's {@code ConversationState}, and the
+   * caller's state is restored after it. Nothing is created when it fails
+   * before the save; a failure of the first version is logged and the
+   * document kept. Each refusal carries a code of
+   * {@link org.exoplatform.documents.constant.DocumentImportError}.
+   *
+   * @param folderId the folder's id, or a shortcut's
+   * @param name the document's title, checked by {@link #checkImportName}
+   * @param file the file's content on disk
+   * @param createdDate the creation date written on the document
+   * @param modifiedDate the modification date written on the document and its
+   *          content
+   * @param authorIdentity the author's identity, whose rights apply
+   * @param modifierIdentity the last modifier's identity
+   * @return the id of the document created
+   * @throws ObjectNotFoundException when the folder, or a shortcut's target, is
+   *           missing, in the trash or the trash's own folder
+   * @throws IllegalArgumentException when the id names no folder, or when a
+   *           content check refuses the file
+   * @throws IllegalAccessException when the author can't read the folder or
+   *           add a document to it
+   * @throws DocumentImportConflictException when the folder already holds an
+   *           item of that title, whatever its case, or of that node name
+   */
+  default String importDocument(String folderId,
+                                String name,
+                                Path file,
+                                Calendar createdDate,
+                                Calendar modifiedDate,
+                                Identity authorIdentity,
+                                Identity modifierIdentity) throws ObjectNotFoundException,
+                                                           IllegalAccessException,
+                                                           DocumentImportConflictException {
+    throw new UnsupportedOperationException();
+  }
 
 }
